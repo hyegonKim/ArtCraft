@@ -4,10 +4,10 @@ These rules apply to every coding agent (Claude, Codex, Antigravity/Gemini) and 
 
 ## One working copy
 
-- The only working copy is `E:\Projects\AI_BibeCoding\ArtCraft`. Write code here and nowhere else.
-- Do not edit, build in, or copy files from any other checkout: `C:\Projects\AI_BibeCoding\ArtCraft`,
-  `*_C_residual\ArtCraft`, `ArtCraft-hevc-validation`, `ArtCraft-portable-fixtures-pr`,
-  `artcraft-github-integration-*`. They are retired.
+- The only working copy is `C:\ct\artcraft` (migrated 2026-11-28/29 after the external `E:` HDD failed with `0x800701B1` / `os error 433`). Write code here and nowhere else.
+- Do not edit, build in, or copy files from any retired checkout: `E:\Projects\AI_BibeCoding\ArtCraft`,
+  `C:\Projects\AI_BibeCoding\ArtCraft`, `*_C_residual\ArtCraft`, `ArtCraft-hevc-validation`,
+  `ArtCraft-portable-fixtures-pr`, `artcraft-github-integration-*`. They are retired.
 - Never copy files from one checkout into another. Copying carries edits but not deletions, which is
   how 1,510 deleted files came back and broke the soundcraft and lightcraft builds (2026-11-26).
 - Do not create extra clones or `git worktree`s. Use a branch in this checkout instead.
@@ -17,9 +17,8 @@ These rules apply to every coding agent (Claude, Codex, Antigravity/Gemini) and 
 - GitHub (`hyegonKim/ArtCraft`) is the source of truth; `main` is the integration branch.
 - Start work with `git pull` on `main`, then create a branch such as `claude/<topic>`,
   `codex/<topic>` or `agy/<topic>` so it is clear which agent owns it.
-- Commit small and push the branch the same day. The E: disk has bad sectors, so anything that
-  only exists on E: can be lost.
-- Merge through a pull request into `main`, then delete the branch.
+- Commit small and push the branch the same day.
+- Merge into `main`, push `main` to `origin`, then delete the topic branch cleanly.
 - Before staging, check for zero-filled or unreadable files; the disk has produced both.
 
 ## Builds

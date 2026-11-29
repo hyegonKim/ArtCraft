@@ -21,6 +21,7 @@ pub const LOW_FREE_BYTES: u64 = 20 << 30;
 /// drive: cheap, but not something for every frame or every write).
 pub const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// A read when the library opens that hasn't answered after this long shows in the activity stack.
+#[cfg(not(target_arch = "wasm32"))]
 const SHOW_ROW_AFTER: std::time::Duration = std::time::Duration::from_millis(200);
 /// A read whose thread couldn't start (the system out of threads for a moment) is tried again this
 /// soon, not after [`CHECK_EVERY`].

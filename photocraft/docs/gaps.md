@@ -255,10 +255,11 @@ what an agent can't finish alone.
 - **Estimate:** 300–600 h. **Human:** owner decision #41 (model licences, local vs remote).
 
 ### G16. Plug-in compatibility
-- **Missing:** hosting Photoshop .8BF filters (#2647), UXP panels, CEP. PhotoCraft has its own
-  sandboxed WebAssembly plug-in ABI v1 (`docs/plugins.md`), but ABI v2 (panels, progress, other
-  layers) is missing (AUTO-219-6).
-- **Estimate:** 250–450 h. **Human:** .8BF needs native code under the isolated-`unsafe` rule.
+- **Progress (2026-11-29):** Cross-platform `#![forbid(unsafe_code)]`, zero-JIT C++ `.8bf` / `.plugin` binary filter host (`crates/plugins/src/native_vm`: dual-ISA `x86_64` + `AArch64` user-mode VM, `PE32+` & `Mach-O` / Universal loader, `PiPL` parser, `FilterRecord` + `BigDocumentStruct` + `BufferProcs` / `HandleProcs` / `PIThreads*`) executes headless 8/16/32-bit Photoshop C++ raster filters across iOS, Android, macOS, Linux, Windows, and WebAssembly (`plugins.install`, `plugins.scan`, `Filter › Plug-ins`), verified against shipped `Solarize.8bf` and `Average.8bf`.
+- **Missing:** interactive native OS modal UI dialogs inside `.8BF` filters (#2647), UXP panels, CEP. PhotoCraft has its own
+  sandboxed WebAssembly plug-in ABI v1 (`docs/plugins.md`), while ABI v2 (panels, progress, other
+  layers) remains open (AUTO-219-6).
+- **Estimate:** 180–320 h.
 
 ## UI / UX gaps
 

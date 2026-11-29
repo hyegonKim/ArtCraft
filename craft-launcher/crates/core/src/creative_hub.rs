@@ -779,10 +779,10 @@ pub const SUITE_PLUGINS: [SuitePluginSpec; 13] = [
     },
     SuitePluginSpec {
         app_id: "lightcraft",
-        formats: &[".xmp", ".dng", ".cube", "MCP"],
-        runtime: "Non-Destructive Raw Preset & Profile Pipeline",
+        formats: &[".xmp", ".dng", ".cube", ".8bf", "MCP"],
+        runtime: "Cross-Platform Zero-JIT C++ .8bf Plug-in VM + Non-Destructive Raw Preset & Profile Pipeline",
         mcp_enabled: true,
-        summary: "Camera Raw develop presets (.xmp), dual-illuminant DNG profiles, creative LUTs, and catalog automation.",
+        summary: "Camera Raw develop presets (.xmp), dual-illuminant DNG profiles, creative LUTs, compiled C++ .8bf raster filters, and catalog automation.",
     },
     SuitePluginSpec {
         app_id: "soundcraft",

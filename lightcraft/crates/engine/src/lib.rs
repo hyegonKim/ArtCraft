@@ -62,9 +62,12 @@ pub mod media;
 pub mod memory;
 pub mod merge;
 mod model_download;
+#[allow(dead_code)]
+pub mod native_vm;
 pub mod open_path;
 pub mod originals;
 mod pdf;
+pub mod plugins_8bf;
 pub mod prep;
 pub mod preset_import;
 pub mod preset_luminar;

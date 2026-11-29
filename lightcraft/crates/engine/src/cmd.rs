@@ -191,6 +191,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(bridge::specs());
         v.extend(tether::specs());
         v.extend(video::specs());
+        v.extend(crate::plugins_8bf::specs());
         v
     })
 }

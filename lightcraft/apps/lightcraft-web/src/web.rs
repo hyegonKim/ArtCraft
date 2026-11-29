@@ -246,7 +246,6 @@ fn services(
     };
     Services {
         local_places: None,
-        local_places: None,
         picker: None,
         pick_display_profile: None,
         screen_profile: None,
@@ -505,33 +504,6 @@ struct WebApp {
     last_save: f64,
     ui_written: Vec<u8>,
     bridge: Option<crate::host::Bridge>,
-}
-
-/// The browser host's drop queues, taken only through the shared gate: a prompt or blocking
-/// library window leaves both untouched for a later UI pass.
-impl crate::drop_gate::QueuedDrops for WebApp {
-    type Dropped = egui::DroppedFileHandle;
-    type Pending = String;
-
-    fn drops_wait(&self) -> bool {
-        crate::drop_gate::drops_wait(&self.app)
-    }
-
-    fn defer_dropped(&mut self) {
-        self.app.defer_dropped_files();
-    }
-
-    fn take_dropped(&mut self) -> Vec<Self::Dropped> {
-        self.app.take_dropped_files()
-    }
-
-    fn take_unprotected_dropped(&mut self) -> Vec<Self::Dropped> {
-        self.app.take_unprotected_dropped_files()
-    }
-
-    fn take_pending(&mut self) -> Vec<Self::Pending> {
-        self.originals.take_pending()
-    }
 }
 
 /// The browser host's drop queues, taken only through the shared gate: a prompt or blocking

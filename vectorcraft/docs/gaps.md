@@ -795,10 +795,9 @@ macOS cursor delivery (#2292) is narrowed to a native host adapter using the exi
 
 ## G17 Ecosystem: third-party plug-ins
 
-- **Missing:** Illustrator's ecosystem is a C++ plug-in SDK and a large commercial plug-in market. VectorCraft
-  has sandboxed WebAssembly plug-ins for object filters, live effects and file formats it writes or reads
-  ([plugins.md](plugins.md)) and MCP; missing are tool plug-ins, panel plug-ins, a plug-in directory and
-  any third-party plug-ins (#710).
+- **Done (2026-11-29, cross-platform C++ `.aip` host):** `#![forbid(unsafe_code)]`, zero-JIT SweetPea / PICA + `PFW Basic Suite` C++ `.aip` binary host (`crates/plugins/src/native_vm`: dual-ISA `x86_64` + `AArch64` `PE32+` & `Mach-O` / Universal, `"SP Access"` / `"Reload"`, `"SP Interface"` / `"Startup"`, `AIFilterSuite`, `AILiveEffectSuite`, `AIMenuSuite`, `AIArtSuite`, `AIMatchingArtSuite`, `AIRealBezierSuite` de Casteljau subdivision, and `AIPathSuite`) executes compiled C++ `.aip` path filters and live effects across iOS, Android, macOS, Linux, Windows, and WebAssembly, verified against shipped `AddAnchor.aip`.
+- **Missing:** interactive tool `.aip` plug-ins, custom ADM/OS panel `.aip` plug-ins, a plug-in directory and
+  broader commercial `.aip` suite surface (#710), alongside VectorCraft's sandboxed WebAssembly plug-ins ([plugins.md](plugins.md)) and MCP.
 - **Done:** importer plug-ins (`"kind": "importer"`). A plug-in adds a read-only file format that File › Open lists
   and File › Open With names; `document.open` uses it for a file no built-in format reads, or when `importer` names it.
   It is given at most 128 MiB of the file and returns paths and compound paths, checked as a filter's output is, which

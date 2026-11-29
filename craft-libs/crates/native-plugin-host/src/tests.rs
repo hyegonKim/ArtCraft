@@ -484,14 +484,13 @@ fn executes_real_shipped_adobe_solarize_8bf_if_installed() {
 }
 
 #[test]
-fn inspects_and_loads_real_shipped_average_8bf_threshold_aex_and_addanchor_aip() {
+fn executes_real_shipped_average_8bf_threshold_aex_and_addanchor_aip() {
     let avg = std::path::Path::new(r"C:\Program Files\Adobe\Adobe Photoshop 2027\Required\Plug-ins\Filters\Average.8bf");
     if avg.is_file() {
         let bytes = std::fs::read(avg).expect("read Average.8bf");
         let host = Filter8bfHost::from_bytes(bytes, Some("Average.8bf"), Limits::default()).expect("load Average.8bf");
         let src = ImageBuffer8bf::from_rgba_f32(2, 1, vec![0.2, 0.4, 0.6, 1.0, 0.8, 0.4, 0.6, 1.0], PixelDepth8bf::U8).expect("2x1");
         let out = host.execute(&src).expect("execute real Average.8bf");
-        // Average of R=(0.2, 0.8) is ~0.5!
         assert!((out.samples[0] - 0.5).abs() < 0.03, "averaged R0={}", out.samples[0]);
         assert!((out.samples[4] - 0.5).abs() < 0.03, "averaged R1={}", out.samples[4]);
     }
@@ -499,17 +498,58 @@ fn inspects_and_loads_real_shipped_average_8bf_threshold_aex_and_addanchor_aip()
     let thresh = std::path::Path::new(r"C:\Program Files\Adobe\Adobe After Effects 2027\Support Files\Plug-ins\Effects\CycoreFXHD\ThresholdRGB.aex");
     if thresh.is_file() {
         let bytes = std::fs::read(thresh).expect("read ThresholdRGB.aex");
-        let desc = inspect_plugin_binary(&bytes, Some("ThresholdRGB.aex")).expect("inspect ThresholdRGB.aex");
-        assert_eq!(desc.plugin_format, PluginFormat::AfterEffectsAex);
-        assert_eq!(desc.entrypoint_symbol, "MainEntry");
-        assert!(!desc.pipl.name.is_empty());
+        let mut host = AePrmHost::from_bytes(bytes, Some("ThresholdRGB.aex"), Limits::default()).expect("load ThresholdRGB.aex");
+        assert_eq!(host.descriptor().plugin_format, PluginFormat::AfterEffectsAex);
+        assert_eq!(host.descriptor().entrypoint_symbol, "MainEntry");
+        assert_eq!(host.params().len(), 7, "expected 7 params from ThresholdRGB.aex, got {:?}", host.params());
+        assert!(host.params().iter().any(|p| p.name.contains("Red")), "params={:?}", host.params());
+        assert!(host.params().iter().any(|p| p.name.contains("Invert")), "params={:?}", host.params());
+
+        let frame =
+            RgbaFrame::new(2, 2, vec![[0.2, 0.8, 0.3, 1.0], [0.9, 0.1, 0.7, 1.0], [0.4, 0.6, 0.2, 1.0], [0.8, 0.9, 0.1, 1.0]]).expect("2x2 frame");
+        let out = host.render(&frame, &[0.5, 0.5, 0.5, 0.0, 0.0, 0.0, 0.0], 0.0).expect("render real ThresholdRGB.aex");
+        // Pixel 0 `[0.2, 0.8, 0.3]` thresholded at `0.5` -> `[0.0, 1.0, 0.0]`!
+        assert!(out.pixels[0][0] < 0.05 && out.pixels[0][1] > 0.95 && out.pixels[0][2] < 0.05, "px0={:?}", out.pixels[0]);
+        // Pixel 1 `[0.9, 0.1, 0.7]` thresholded at `0.5` -> `[1.0, 0.0, 1.0]`!
+        assert!(out.pixels[1][0] > 0.95 && out.pixels[1][1] < 0.05 && out.pixels[1][2] > 0.95, "px1={:?}", out.pixels[1]);
+
+        // Also verify persistent session reuse with `Invert Red = true`!
+        let inv_out =
+            host.render_reusing_setup(&frame, &[0.5, 0.5, 0.5, 1.0, 0.0, 0.0, 0.0], 0.5, 30.0).expect("render_reusing_setup ThresholdRGB.aex");
+        assert!(inv_out.pixels[0][0] > 0.95, "inverted Red on px0={:?}", inv_out.pixels[0]);
+        assert!(inv_out.pixels[1][0] < 0.05, "inverted Red on px1={:?}", inv_out.pixels[1]);
     }
 
-    let add_anc = std::path::Path::new(r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\AddAnchor.aip");
-    if add_anc.is_file() {
-        let bytes = std::fs::read(add_anc).expect("read AddAnchor.aip");
-        let desc = inspect_plugin_binary(&bytes, Some("AddAnchor.aip")).expect("inspect AddAnchor.aip");
-        assert_eq!(desc.plugin_format, PluginFormat::IllustratorAip);
-        assert_eq!(desc.entrypoint_symbol, "PluginMain");
+    for aip_candidate in [
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\AddAnchor.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2025\Plug-ins\Illustrator Filters\AddAnchor.aip",
+    ] {
+        let add_anc = std::path::Path::new(aip_candidate);
+        if add_anc.is_file() {
+            let bytes = std::fs::read(add_anc).expect("read AddAnchor.aip");
+            let host = AipHost::from_bytes(bytes, Some("AddAnchor.aip"), Limits::default()).expect("load AddAnchor.aip");
+            assert_eq!(host.descriptor().plugin_format, PluginFormat::IllustratorAip);
+            assert_eq!(host.descriptor().entrypoint_symbol, "PluginMain");
+            let reg = host.probe_registration().expect("probe AddAnchor.aip registration");
+            assert!(reg.menus >= 1 || !reg.filters.is_empty(), "reg={reg:?}");
+
+            let square = AipSubpath {
+                closed: true,
+                segments: vec![
+                    AipBezierSegment { p: [0.0, 0.0], h_in: [0.0, 0.0], h_out: [0.0, 0.0], corner: true },
+                    AipBezierSegment { p: [100.0, 0.0], h_in: [100.0, 0.0], h_out: [100.0, 0.0], corner: true },
+                    AipBezierSegment { p: [100.0, 100.0], h_in: [100.0, 100.0], h_out: [100.0, 100.0], corner: true },
+                    AipBezierSegment { p: [0.0, 100.0], h_in: [0.0, 100.0], h_out: [0.0, 100.0], corner: true },
+                ],
+            };
+            let subdivided = host.execute_paths(&[square], 0.0).expect("execute real AddAnchor.aip");
+            assert_eq!(subdivided.len(), 1);
+            assert!(subdivided[0].closed);
+            assert_eq!(subdivided[0].segments.len(), 8, "expected 8 subdivided anchors, got {:?}", subdivided[0].segments);
+            // Midpoint between `(0, 0)` and `(100, 0)` is `(50, 0)`!
+            assert!((subdivided[0].segments[1].p[0] - 50.0).abs() < 1e-4, "mid0={:?}", subdivided[0].segments[1]);
+            assert!((subdivided[0].segments[1].p[1] - 0.0).abs() < 1e-4, "mid0={:?}", subdivided[0].segments[1]);
+            break;
+        }
     }
 }

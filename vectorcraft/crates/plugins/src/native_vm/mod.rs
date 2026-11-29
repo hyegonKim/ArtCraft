@@ -205,7 +205,11 @@ pub(crate) fn load_any_image<'a>(bytes: &'a [u8], mem: &mut mem::PagedMemory) ->
 }
 
 fn infer_format_from_exports(exports: &BTreeMap<String, u64>) -> PluginFormat {
-    if exports.contains_key("EntryPointFunc") || exports.contains_key("EffectMain") || exports.contains_key("MainEntry") {
+    if exports.contains_key("EntryPointFunc")
+        || exports.contains_key("EffectMain")
+        || exports.contains_key("EffectMainExtra")
+        || exports.contains_key("MainEntry")
+    {
         PluginFormat::AfterEffectsAex
     } else if exports.contains_key("xFilter") || exports.contains_key("xGPUFilterEntry") {
         PluginFormat::PremierePrm
@@ -241,8 +245,8 @@ pub(crate) fn resolve_plugin_entrypoint(info: &LoadedImageInfo, pipl: &PiplMetad
     }
     let defaults: &[&str] = match format {
         PluginFormat::Photoshop8bf => &["PluginMain", "_PluginMain", "FilterMain"],
-        PluginFormat::PremierePrm => &["EffectMain", "EntryPointFunc", "MainEntry", "xFilter", "PluginMain"],
-        PluginFormat::AfterEffectsAex => &["EntryPointFunc", "EffectMain", "MainEntry", "PluginMain"],
+        PluginFormat::PremierePrm => &["EffectMain", "EffectMainExtra", "EntryPointFunc", "MainEntry", "xFilter", "PluginMain"],
+        PluginFormat::AfterEffectsAex => &["EntryPointFunc", "EffectMain", "EffectMainExtra", "MainEntry", "PluginMain"],
         PluginFormat::IllustratorAip => &["PluginMain", "_PluginMain", "Main"],
     };
     candidates.extend_from_slice(defaults);
