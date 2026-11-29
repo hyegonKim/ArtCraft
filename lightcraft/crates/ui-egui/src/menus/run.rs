@@ -1322,6 +1322,35 @@ fn ui_commands_10(app: &mut LightcraftApp, ctx: &egui::Context, id: &str, p: &Va
         "photo.editInPhotoCraft" => edit_in(app, ctx, p, true),
         "photo.editInExternal" => edit_in(app, ctx, p, false),
         "photo.openOriginalInExternal" => open_original_in(app, ctx, p),
+        "photo.apply8bf" => {
+            if p.get("path").and_then(Value::as_str).is_none() && p.get("hex").and_then(Value::as_str).is_none() {
+                let req = PickRequest::file(
+                    crate::i18n::tr("Apply Photoshop Plug-in (.8bf)"),
+                    crate::i18n::tr("Photoshop Filter Plug-in"),
+                    &["8bf", "plugin", "so"],
+                );
+                let picked = match crate::pick::ask(app, id, p, "path", req, |s| s.pick_files.as_mut().map(|f| f())) {
+                    Picked::Now(paths) => paths.into_iter().next(),
+                    Picked::Later => return Some(Ok(Value::Null)),
+                    Picked::Unavailable => return Some(Err("no file dialog on this platform".into())),
+                };
+                let Some(chosen) = picked else { return Some(Ok(Value::Null)) };
+                let mut params = p.as_object().cloned().unwrap_or_default();
+                params.insert("path".into(), json!(chosen));
+                let out = app.session.execute("photo.apply8bf", &Value::Object(params)).map_err(|e| e.to_string());
+                if let Ok(v) = &out {
+                    let name = v["plugin"].as_str().unwrap_or("Plug-in");
+                    app.toast(ctx, crate::i18n::tr_format!("Applied {name} (.8bf); stacked with the original", name = name));
+                }
+                return Some(out);
+            }
+            let out = app.session.execute("photo.apply8bf", p).map_err(|e| e.to_string());
+            if let Ok(v) = &out {
+                let name = v["plugin"].as_str().unwrap_or("Plug-in");
+                app.toast(ctx, crate::i18n::tr_format!("Applied {name} (.8bf); stacked with the original", name = name));
+            }
+            out
+        }
         "dialog.cull" => {
             let (burst_gap, similarity) = app.ui.cull_burst.unwrap_or((10.0, 0.93));
             app.ui.dialog = Some(Dialog::Cull { reject_below: 0.0, pick_best: true, burst_gap, similarity });

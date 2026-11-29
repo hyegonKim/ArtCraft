@@ -41,7 +41,6 @@ pub mod export;
 pub mod host;
 pub mod import;
 pub mod manifest;
-#[allow(dead_code)]
 pub mod native_vm;
 pub mod objects;
 pub mod painted;

@@ -57,11 +57,14 @@ pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
             return true;
         }
     }
+    if native_vm::elf::is_elf64(bytes) {
+        return true;
+    }
     if let Some(hint) = file_hint {
         let lower = hint.trim().to_ascii_lowercase();
         if !bytes.starts_with(b"\0asm")
             && !bytes.starts_with(b"(module")
-            && (lower.ends_with(".aex") || lower.ends_with(".prm") || lower.ends_with(".plugin") || lower.ends_with(".bundle"))
+            && (lower.ends_with(".aex") || lower.ends_with(".prm") || lower.ends_with(".plugin") || lower.ends_with(".bundle") || lower.ends_with(".so"))
         {
             return true;
         }

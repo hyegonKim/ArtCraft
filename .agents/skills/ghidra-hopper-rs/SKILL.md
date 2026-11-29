@@ -14,26 +14,26 @@ Use `ghidra-hopper-rs` for high-speed Zero-IPC Mach-O / PE64 / ARM64 / Objective
 
 ## Locations
 
-- **Repository**: `E:\Projects\AI_BibeCoding\ArtCraft\ghidra-hopper-rs`
-- **Main Release Binary (PE64 + Hybrid + 9-tool MCP)**: `E:\Projects\AI_BibeCoding\ArtCraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe`
-- **SDK Engine Release Binary (ARM64 Verifier + Headless Ghidra Provider)**: `E:\Projects\AI_BibeCoding\ArtCraft\ghidra-hopper-rs\sdk-engine\target\release\ghidra-hopper-rs.exe`
-- **Ghidra 12.3 Java Extension**: `E:\Projects\AI_BibeCoding\ArtCraft\ghidra-hopper-rs\sdk-engine\ghidra-extension\`
+- **Repository**: `C:\ct\artcraft\ghidra-hopper-rs`
+- **Main Release Binary (PE64 + Hybrid + 9-tool MCP)**: `C:\ct\artcraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe`
+- **SDK Engine Release Binary (ARM64 Verifier + Headless Ghidra Provider)**: `C:\ct\artcraft\ghidra-hopper-rs\sdk-engine\target\release\ghidra-hopper-rs.exe`
+- **Ghidra 12.3 Java Extension**: `C:\ct\artcraft\ghidra-hopper-rs\sdk-engine\ghidra-extension\`
 
 ## CLI Usage
 
 1. **Run 4-Mode Hybrid Demo / Analyze Mach-O or PE64 Binary**:
    ```powershell
-   & "E:\Projects\AI_BibeCoding\ArtCraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe" demo "<path-to-binary>"
+   & "C:\ct\artcraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe" demo "<path-to-binary>"
    ```
 
 2. **Run Headless External Ghidra 12.2/12.3 Decompiler (`sdk-engine`, Windows x86_64 & macOS arm64)**:
    ```powershell
-   & "E:\Projects\AI_BibeCoding\ArtCraft\ghidra-hopper-rs\sdk-engine\target\release\ghidra-hopper-rs.exe" ghidra-decompile "<arm64-macho>" 0x100001000 --ghidra-home "E:\Projects\AI_BibeCoding\ArtCraft\.toolchain\ghidra\ghidra_12.2_PUBLIC" --java-home "E:\Projects\AI_BibeCoding\ArtCraft\.toolchain\jdk\jdk-25"
+   & "C:\ct\artcraft\ghidra-hopper-rs\sdk-engine\target\release\ghidra-hopper-rs.exe" ghidra-decompile "<arm64-macho>" 0x100001000 --ghidra-home "C:\ct\artcraft\.toolchain\ghidra\ghidra_12.2_PUBLIC" --java-home "C:\ct\artcraft\.toolchain\jdk\jdk-25"
    ```
 
 3. **Run Built-in STDIO MCP Server**:
    ```powershell
-   & "E:\Projects\AI_BibeCoding\ArtCraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe" mcp
+   & "C:\ct\artcraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe" mcp
    ```
    Exposes MCP tools:
    - `binary_overview`: Return Hopper Byte-State + Ghidra 12.3 P-Code + REA 6.10.1 hybrid overview

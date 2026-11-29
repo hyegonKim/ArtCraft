@@ -203,3 +203,34 @@ fn engine_installs_stores_and_runs_aip_filter_and_live_effect() {
     let _ = registry::remove(&fx_id);
     let _ = std::fs::remove_dir_all(&store_dir);
 }
+
+#[test]
+fn executes_real_shipped_add_anchor_aip_in_session_if_installed() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    vectorcraft_plugins::safe_mode::set_active(None);
+
+    for cand in [
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\AddAnchor.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2025\Plug-ins\Illustrator Filters\AddAnchor.aip",
+    ] {
+        let p = std::path::Path::new(cand);
+        if !p.is_file() {
+            continue;
+        }
+        let mut s = Session::new();
+        let inst = s.execute("plugin.install", &json!({ "path": cand })).expect("plugin.install real AddAnchor.aip");
+        let id = inst["id"].as_str().expect("id").to_string();
+        s.execute("file.new", &json!({ "width": 200, "height": 200 })).unwrap();
+        let node_id = s.execute("path.create", &json!({ "d": "M0 0L100 0L100 100L0 100Z" })).unwrap()["id"].as_u64().unwrap();
+        s.execute("select.all", &json!({})).unwrap();
+        s.execute("plugin.run", &json!({ "id": id })).expect("plugin.run real AddAnchor.aip");
+
+        let anchors = &s.active().unwrap().doc.node(NodeId(node_id)).unwrap().path_data().unwrap().subpaths[0].anchors;
+        assert_eq!(anchors.len(), 8, "expected 8 subdivided anchors from real AddAnchor.aip, got {}", anchors.len());
+        assert!((anchors[1].p.x - 50.0).abs() < 1e-3 && anchors[1].p.y.abs() < 1e-3, "mid0={:?}", anchors[1].p);
+
+        let _ = s.execute("plugin.remove", &json!({ "id": id }));
+        let _ = registry::remove(&id);
+        break;
+    }
+}

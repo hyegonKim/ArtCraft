@@ -459,3 +459,22 @@ fn native_8bf_plugin_installs_runs_and_records_as_smart_filter() {
 
     Session::new().execute("plugin.remove", json!({"id": id})).unwrap();
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn executes_real_shipped_solarize_8bf_via_session_if_installed() {
+    let cand = std::path::Path::new(r"C:\Program Files\Adobe\Adobe Photoshop 2027\Required\Plug-ins\Filters\Solarize.8bf");
+    if !cand.is_file() {
+        return;
+    }
+    let inst = Session::new().execute("plugin.install", json!({"path": cand.to_string_lossy()})).expect("plugin.install Solarize.8bf");
+    let id = inst["id"].as_str().expect("id").to_string();
+    assert_eq!(inst["format"], "8bf");
+
+    let mut s = doc(8);
+    let before = pixels(&s);
+    s.execute("plugin.run", json!({"id": id})).expect("plugin.run Solarize.8bf");
+    let after = pixels(&s);
+    assert_ne!(after, before, "real Solarize.8bf modified pixels");
+    Session::new().execute("plugin.remove", json!({"id": id})).expect("plugin.remove");
+}

@@ -54,7 +54,7 @@ pub fn heavy_terms() -> (u64, u64) {
 /// Whether `bytes` has a 64-bit PE32+ or Mach-O / Universal Fat binary header supported by the
 /// zero-JIT `.aip` C++ host.
 pub fn is_native_plugin_bytes(bytes: &[u8]) -> bool {
-    crate::native_vm::pe::is_pe_binary(bytes) || crate::native_vm::macho::is_macho_or_fat(bytes)
+    crate::native_vm::pe::is_pe_binary(bytes) || crate::native_vm::macho::is_macho_or_fat(bytes) || crate::native_vm::elf::is_elf64(bytes)
 }
 
 /// Resource limits for running plug-ins.

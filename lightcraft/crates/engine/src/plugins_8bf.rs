@@ -1,8 +1,9 @@
-//! Cross-platform zero-JIT C++ Photoshop `.8bf` / `.plugin` binary filter execution for LightCraft.
+//! Cross-platform zero-JIT C++ Photoshop `.8bf` / `.plugin` / `.so` binary filter execution for LightCraft.
 //!
-//! Executes third-party compiled `PE32+` (`x86_64`) and `Mach-O` / Universal (`AArch64` + `x86_64`)
-//! `.8bf` raster filters directly over [`lightcraft_raster::Rgba8`] and [`lightcraft_raster::Rgb32f`]
-//! buffers across **iOS, Android, macOS, Linux, Windows, and WebAssembly** without `unsafe` or JIT.
+//! Executes third-party compiled `PE32+` (`x86_64`), `Mach-O` / Universal (`AArch64` + `x86_64`),
+//! and `ELF64` (`x86_64` + `AArch64`) `.8bf` raster filters directly over [`lightcraft_raster::Rgba8`]
+//! and [`lightcraft_raster::Rgb32f`] buffers across **iOS, Android, macOS, Linux, Windows, and WebAssembly**
+//! without `unsafe` or JIT.
 
 use lightcraft_raster::{Rgb32f, Rgba8};
 use serde_json::{Value, json};
@@ -147,6 +148,116 @@ fn run_apply(_s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({ "width": out.width, "height": out.height, "rgba8": flat_out }))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn clean_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() { "8bf".to_string() } else { trimmed.to_string() }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn unique_output_path(dir: &str, stem: &str, slug: &str) -> String {
+    let base = std::path::Path::new(dir);
+    let first = base.join(format!("{stem}-{slug}.png"));
+    if !first.exists() {
+        return first.to_string_lossy().into_owned();
+    }
+    for seq in 2..=9999u32 {
+        let cand = base.join(format!("{stem}-{slug}-{seq}.png"));
+        if !cand.exists() {
+            return cand.to_string_lossy().into_owned();
+        }
+    }
+    base.join(format!("{stem}-{slug}-copy.png")).to_string_lossy().into_owned()
+}
+
+fn run_photo_apply(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "photo.apply8bf";
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, p);
+        Err(bad(C, "saving a filtered derivative file requires the desktop build; use `plugin.apply8bf` in memory on web"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (bytes, hint) = load_plugin_payload(p, C)?;
+        let desc = inspect_8bf_bytes(&bytes, hint.as_deref()).map_err(|e| bad(C, e))?;
+        let plugin_label = if !desc.pipl.name.trim().is_empty() {
+            desc.pipl.name.trim().to_string()
+        } else {
+            hint.as_deref()
+                .and_then(|h| std::path::Path::new(h).file_stem())
+                .map(|st| st.to_string_lossy().into_owned())
+                .filter(|st| !st.is_empty())
+                .unwrap_or_else(|| "8bf".to_string())
+        };
+        let slug = clean_slug(&plugin_label);
+
+        let mut ids = s.targets(p)?;
+        ids.dedup();
+        if ids.is_empty() {
+            return Err(bad(C, "no active photo"));
+        }
+        if ids.len() > 50 {
+            return Err(bad(C, format!("{} photos selected: apply .8bf to at most 50 at a time", ids.len())));
+        }
+
+        let mut copies = Vec::with_capacity(ids.len());
+        for id in ids {
+            let ph = s.catalog.photo(id).cloned().ok_or_else(|| bad(C, format!("no photo {}", id.0)))?;
+            let dir = match &ph.source {
+                crate::catalog::Source::File { path } => {
+                    std::path::Path::new(path).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()
+                }
+                crate::catalog::Source::Demo { .. } => match str_param(p, "dir") {
+                    Some(d) => d.to_string(),
+                    None => return Err(bad(C, "a generated demo photo has no folder: give `dir`")),
+                },
+            };
+            let max_edge = ph.width.max(ph.height).clamp(1, 16384) as usize;
+            let job = s.render_job(id, max_edge, max_edge, false, true).ok_or_else(|| bad(C, "photo cannot be rendered"))?;
+            let rendered = job.run().rendered.map_err(|e| bad(C, e))?;
+            let filtered = apply_8bf_rgba8(&bytes, hint.as_deref(), &rendered.image).map_err(|e| bad(C, e))?;
+            let png_bytes =
+                lightcraft_codecs::encode_png(&lightcraft_codecs::EncodeImage::rgba8(&filtered), &lightcraft_codecs::EncodeMeta::default())
+                    .map_err(|e| bad(C, e.to_string()))?;
+
+            let stem = std::path::Path::new(&ph.file_name)
+                .file_stem()
+                .map(|st| st.to_string_lossy().into_owned())
+                .filter(|st| !st.is_empty())
+                .unwrap_or_else(|| format!("Photo-{}", id.0));
+            let out_path = unique_output_path(&dir, &stem, &slug);
+            crate::export::write_file_durable(&out_path, &png_bytes).map_err(|e| bad(C, e))?;
+            let imp = s.execute("library.import", &json!({"paths": [out_path]}))?;
+            let new_id = imp["imported"].get(0).and_then(Value::as_u64).ok_or_else(|| bad(C, "the filtered copy could not be added"))?;
+            let _ = s.execute("stack.group", &json!({"ids": [new_id, id.0], "top": new_id, "collapsed": false}));
+            copies.push(json!({"path": out_path, "id": new_id, "original": id.0}));
+        }
+
+        let new_ids: Vec<lightcraft_catalog::PhotoId> = copies.iter().filter_map(|c| c["id"].as_u64()).map(lightcraft_catalog::PhotoId).collect();
+        s.selection = crate::Selection { active: new_ids.first().copied(), ids: new_ids };
+        let first = copies.first().cloned().unwrap_or(Value::Null);
+        Ok(json!({
+            "plugin": plugin_label,
+            "path": first["path"],
+            "id": first["id"],
+            "original": first["original"],
+            "copies": copies,
+        }))
+    }
+}
+
 pub(crate) fn specs() -> Vec<CommandSpec> {
     vec![
         cmd!(
@@ -154,7 +265,7 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Inspect Photoshop .8bf Plug-in",
             [],
             None,
-            "{path | hex, name?} — inspect a compiled C++ Photoshop .8bf / .plugin binary (PE32+ x86_64 or Mach-O/Universal AArch64/x86_64) without executing it",
+            "{path | hex, name?} — inspect a compiled C++ Photoshop .8bf / .plugin / .so binary (PE32+ x86_64, Mach-O/Universal, or ELF64) without executing it",
             always,
             run_inspect
         ),
@@ -163,9 +274,18 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "Run Photoshop .8bf Filter on RGBA Buffer",
             [],
             None,
-            "{path | hex, name?, width, height, rgba8: [u8, …]} — execute a compiled C++ .8bf / .plugin filter in LightCraft's zero-JIT sandboxed VM",
+            "{path | hex, name?, width, height, rgba8: [u8, …]} — execute a compiled C++ .8bf / .plugin / .so filter in LightCraft's zero-JIT sandboxed VM",
             always,
             run_apply
+        ),
+        cmd!(
+            "photo.apply8bf",
+            "Apply Photoshop .8bf Filter to Photo",
+            [],
+            None,
+            "{path | hex, name?, ids?, dir?} — develop the selected photo(s), apply a compiled C++ .8bf / .plugin / .so filter, and stack the filtered PNG copy on the original",
+            crate::cmd::has_active,
+            run_photo_apply
         ),
     ]
 }
@@ -273,6 +393,18 @@ mod tests {
             .execute("plugin.apply8bf", &json!({"hex": hex, "name": "Invert.8bf", "width": 1, "height": 1, "rgba8": [10, 20, 30, 255]}))
             .expect("cmd apply8bf");
         assert_eq!(applied["rgba8"], json!([245, 235, 225, 255]));
+
+        let tmp = std::env::temp_dir().join(format!("lc-photo-apply8bf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir");
+        let mut demo = Session::with_demo();
+        let orig_count = demo.catalog.len();
+        let res = demo
+            .execute("photo.apply8bf", &json!({"hex": hex, "name": "Invert.8bf", "dir": tmp.to_string_lossy()}))
+            .expect("photo.apply8bf on demo photo");
+        assert_eq!(demo.catalog.len(), orig_count + 1);
+        assert!(res["id"].as_u64().is_some());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

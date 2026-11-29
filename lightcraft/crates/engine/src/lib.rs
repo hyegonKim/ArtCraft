@@ -62,7 +62,6 @@ pub mod media;
 pub mod memory;
 pub mod merge;
 mod model_download;
-#[allow(dead_code)]
 pub mod native_vm;
 pub mod open_path;
 pub mod originals;

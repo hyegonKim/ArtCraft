@@ -43,6 +43,9 @@ pub fn ui_enabled(app: &LightcraftApp, id: &str) -> bool {
         }
         "photo.tagFromTracklog" => app.session.active().is_some() && app.services.pick_tracklog.is_some(),
         "photo.editInPhotoCraft" | "photo.editInExternal" => app.session.active().is_some() && app.services.open_with.is_some(),
+        "photo.apply8bf" => {
+            !cfg!(target_arch = "wasm32") && app.session.active().is_some() && (app.services.picker.is_some() || app.services.pick_files.is_some())
+        }
         "app.exportPrevious" => app.session.active().is_some() && app.session.last_export.is_some(),
         "dialog.pasteSettings" => app.session.active().is_some() && app.session.clipboard.is_some(),
         "photo.openOriginalInExternal" => {

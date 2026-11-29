@@ -323,7 +323,7 @@ impl Plugin {
         if bytes.starts_with(b"\0asm") {
             return Self::load_wasm(bytes, limits);
         }
-        if crate::native_vm::pe::is_pe_binary(bytes) || crate::native_vm::macho::is_macho_or_fat(bytes) {
+        if crate::native_vm::pe::is_pe_binary(bytes) || crate::native_vm::macho::is_macho_or_fat(bytes) || crate::native_vm::elf::is_elf64(bytes) {
             return Self::load_native_8bf(bytes, file_hint, limits);
         }
         let msg = "not a WebAssembly binary (missing \\0asm header)";

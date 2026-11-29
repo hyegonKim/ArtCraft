@@ -5,8 +5,8 @@
 //!   `AddAnchor.aip`) when present in `C:\Program Files\Adobe`.
 
 use super::{
-    AeParamKind, AePrmHost, AipBezierSegment, AipHost, AipSubpath, BinaryFormat, Filter8bfHost, GuestArch, ImageBuffer8bf, Limits, PixelDepth8bf,
-    PluginFormat, RgbaFrame, inspect_plugin_binary,
+    AeParamKind, AePrmHost, AipBezierSegment, AipHost, AipSubpath, BinaryFormat, Filter8bfHost, GuestArch, GuestOs, ImageBuffer8bf, Limits,
+    PixelDepth8bf, PluginFormat, RgbaFrame, inspect_plugin_binary,
 };
 
 /// Builds a minimal, spec-valid 64-bit PE32+ (`x86_64`) DLL exporting `export_name` with `code`
@@ -552,4 +552,191 @@ fn executes_real_shipped_average_8bf_threshold_aex_and_addanchor_aip() {
             break;
         }
     }
+}
+
+/// Builds a minimal, spec-valid 64-bit little-endian ELF (`ET_DYN`) shared object exporting
+/// `export_name` at `0x1000`, importing `import_name` into a GOT slot at `0x2000` via `SHT_RELA`,
+/// and optionally adding `.note.android.ident` to mark Android ABI.
+fn build_test_elf64(e_machine: u16, export_name: &str, code: &[u8], import_name: Option<&str>, android_note: bool) -> Vec<u8> {
+    let mut img = vec![0u8; 0x3800];
+    // Elf64_Ehdr (64 bytes)
+    img[0..4].copy_from_slice(b"\x7FELF");
+    img[4] = 2; // ELFCLASS64
+    img[5] = 1; // ELFDATA2LSB
+    img[6] = 1; // EV_CURRENT
+    img[16..18].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
+    img[18..20].copy_from_slice(&e_machine.to_le_bytes());
+    img[20..24].copy_from_slice(&1u32.to_le_bytes());
+    img[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff = 64
+    img[40..48].copy_from_slice(&0x3000u64.to_le_bytes()); // e_shoff = 0x3000
+    img[52..54].copy_from_slice(&64u16.to_le_bytes()); // e_ehsize
+    img[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    img[56..58].copy_from_slice(&2u16.to_le_bytes()); // e_phnum = 2
+    img[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+    let shnum: u16 = if android_note { 7 } else { 6 };
+    img[60..62].copy_from_slice(&shnum.to_le_bytes());
+    img[62..64].copy_from_slice(&5u16.to_le_bytes()); // e_shstrndx = 5
+
+    // Program Header 0: PT_LOAD [0x0000..0x2000] (code at 0x1000)
+    let ph0 = 64usize;
+    img[ph0..ph0 + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+    img[ph0 + 4..ph0 + 8].copy_from_slice(&5u32.to_le_bytes()); // PF_R | PF_X
+    img[ph0 + 8..ph0 + 16].copy_from_slice(&0u64.to_le_bytes()); // p_offset
+    img[ph0 + 16..ph0 + 24].copy_from_slice(&0u64.to_le_bytes()); // p_vaddr
+    img[ph0 + 32..ph0 + 40].copy_from_slice(&0x2000u64.to_le_bytes()); // p_filesz
+    img[ph0 + 40..ph0 + 48].copy_from_slice(&0x2000u64.to_le_bytes()); // p_memsz
+
+    // Program Header 1: PT_LOAD [0x2000..0x2800] (GOT + static data)
+    let ph1 = ph0 + 56;
+    img[ph1..ph1 + 4].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+    img[ph1 + 4..ph1 + 8].copy_from_slice(&6u32.to_le_bytes()); // PF_R | PF_W
+    img[ph1 + 8..ph1 + 16].copy_from_slice(&0x2000u64.to_le_bytes());
+    img[ph1 + 16..ph1 + 24].copy_from_slice(&0x2000u64.to_le_bytes());
+    img[ph1 + 32..ph1 + 40].copy_from_slice(&0x0800u64.to_le_bytes());
+    img[ph1 + 40..ph1 + 48].copy_from_slice(&0x0800u64.to_le_bytes());
+
+    // Machine code at file/vaddr 0x1000
+    img[0x1000..0x1000 + code.len()].copy_from_slice(code);
+
+    // .dynstr at 0x2400
+    let mut dynstr = vec![0u8];
+    let exp_off = dynstr.len() as u32;
+    dynstr.extend_from_slice(export_name.as_bytes());
+    dynstr.push(0);
+    let imp_off = dynstr.len() as u32;
+    if let Some(imp) = import_name {
+        dynstr.extend_from_slice(imp.as_bytes());
+    }
+    dynstr.push(0);
+    img[0x2400..0x2400 + dynstr.len()].copy_from_slice(&dynstr);
+
+    // .dynsym at 0x2500: [0]=null, [1]=export (defined at 0x1000), [2]=import (SHN_UNDEF)
+    let sym1 = 0x2500 + 24;
+    img[sym1..sym1 + 4].copy_from_slice(&exp_off.to_le_bytes());
+    img[sym1 + 4] = 0x12; // STB_GLOBAL | STT_FUNC
+    img[sym1 + 6..sym1 + 8].copy_from_slice(&1u16.to_le_bytes()); // shndx = 1 (.text)
+    img[sym1 + 8..sym1 + 16].copy_from_slice(&0x1000u64.to_le_bytes()); // st_value = 0x1000
+
+    let sym2 = 0x2500 + 48;
+    if import_name.is_some() {
+        img[sym2..sym2 + 4].copy_from_slice(&imp_off.to_le_bytes());
+        img[sym2 + 4] = 0x12; // STB_GLOBAL | STT_FUNC
+        img[sym2 + 6..sym2 + 8].copy_from_slice(&0u16.to_le_bytes()); // SHN_UNDEF
+    }
+
+    // .rela.plt at 0x2600: relocate GOT slot 0x2000 to symbol #2
+    let mut rela_size = 0u64;
+    if import_name.is_some() {
+        let r_type: u64 = if e_machine == 62 { 7 } else { 1026 }; // JUMP_SLOT
+        let r_info = (2u64 << 32) | r_type;
+        img[0x2600..0x2608].copy_from_slice(&0x2000u64.to_le_bytes());
+        img[0x2608..0x2610].copy_from_slice(&r_info.to_le_bytes());
+        rela_size = 24;
+    }
+
+    // .shstrtab at 0x2700
+    let shstr = b"\0.text\0.dynsym\0.dynstr\0.rela.plt\0.shstrtab\0.note.android.ident\0";
+    img[0x2700..0x2700 + shstr.len()].copy_from_slice(shstr);
+    if android_note {
+        img[0x2780..0x2788].copy_from_slice(b"Android\0");
+    }
+
+    let write_shdr = |buf: &mut [u8], idx: usize, name: u32, sh_type: u32, addr: u64, off: u64, sz: u64, link: u32, entsz: u64| {
+        let o = 0x3000 + idx * 64;
+        buf[o..o + 4].copy_from_slice(&name.to_le_bytes());
+        buf[o + 4..o + 8].copy_from_slice(&sh_type.to_le_bytes());
+        buf[o + 16..o + 24].copy_from_slice(&addr.to_le_bytes());
+        buf[o + 24..o + 32].copy_from_slice(&off.to_le_bytes());
+        buf[o + 32..o + 40].copy_from_slice(&sz.to_le_bytes());
+        buf[o + 40..o + 44].copy_from_slice(&link.to_le_bytes());
+        buf[o + 56..o + 64].copy_from_slice(&entsz.to_le_bytes());
+    };
+    write_shdr(&mut img, 1, 1, 1, 0x1000, 0x1000, code.len() as u64, 0, 0); // .text
+    write_shdr(&mut img, 2, 7, 11, 0x2500, 0x2500, 72, 3, 24); // .dynsym -> link=3
+    write_shdr(&mut img, 3, 15, 3, 0x2400, 0x2400, dynstr.len() as u64, 0, 0); // .dynstr
+    write_shdr(&mut img, 4, 23, 4, 0x2600, 0x2600, rela_size, 2, 24); // .rela.plt -> link=2
+    write_shdr(&mut img, 5, 33, 3, 0x2700, 0x2700, shstr.len() as u64, 0, 0); // .shstrtab
+    if android_note {
+        write_shdr(&mut img, 6, 43, 7, 0x2780, 0x2780, 8, 0, 0); // .note.android.ident
+    }
+    img
+}
+
+#[test]
+fn executes_linux_x86_64_and_android_arm64_elf64_plugins_with_tls_and_plt_imports() {
+    // 1. Linux x86_64 ELF64 `.8bf` (`SysV AMD64`: selector=edi, record=rsi, data=rdx, result=rcx):
+    //    - Reads stack canary from `fs:[0x28]` (`64 48 8B 04 25 28 00 00 00`),
+    //    - Calls `__cxa_guard_acquire(&guard)` via GOT slot `0x2000` (guard at `0x2010`),
+    //    - Inverts RGB of pixel 0 (`inData` @ `[rsi+0x60]`, `outData` @ `[rsi+0x70]`, `outRect` @ `[rsi+0x50]`),
+    //    - Verifies `fs:[0x28]` stack canary matches before returning!
+    let linux_x64_code: &[u8] = &[
+        0x66, 0xC7, 0x01, 0x00, 0x00, // 0x00: mov word ptr [rcx], 0 (*result = 0)
+        0x66, 0x83, 0xFF, 0x03, // 0x05: cmp di, 3 (filterSelectorStart)
+        0x75, 0x40, // 0x09: jne done (+0x40 -> 0x4B)
+        0x53, // 0x0B: push rbx
+        0x48, 0x89, 0xF3, // 0x0C: mov rbx, rsi (save FilterRecord*)
+        0x64, 0x48, 0x8B, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, // 0x0F: mov rax, qword ptr fs:[0x28]
+        0x50, // 0x18: push rax (stack canary)
+        0x48, 0x8D, 0x3D, 0xF0, 0x0F, 0x00, 0x00, // 0x19: lea rdi, [rip + 0x0FF0] (0x1020 + 0xFF0 = 0x2010)
+        0xFF, 0x15, 0xDA, 0x0F, 0x00, 0x00, // 0x20: call qword ptr [rip + 0x0FDA] (0x1026 + 0xFDA = 0x2000)
+        // Invert RGB of pixel 0
+        0x48, 0x8B, 0x43, 0x60, // 0x26: mov rax, [rbx + 0x60] (inData)
+        0x48, 0x8B, 0x53, 0x70, // 0x2A: mov rdx, [rbx + 0x70] (outData)
+        0x8B, 0x08, // 0x2E: mov ecx, [rax]
+        0x81, 0xF1, 0xFF, 0xFF, 0xFF, 0x00, // 0x30: xor ecx, 0x00FF_FFFF
+        0x89, 0x0A, // 0x36: mov [rdx], ecx
+        0x48, 0xC7, 0x43, 0x50, 0x00, 0x00, 0x00, 0x00, // 0x38: mov qword ptr [rbx + 0x50], 0 (outRect = 0)
+        0x58, // 0x40: pop rax (saved canary)
+        0x64, 0x48, 0x3B, 0x04, 0x25, 0x28, 0x00, 0x00, 0x00, // 0x41: cmp rax, qword ptr fs:[0x28]
+        0x5B, // 0x4A: pop rbx
+        // 0x4B done:
+        0xC3, // ret
+    ];
+    let elf_x64 = build_test_elf64(62, "PluginMain", linux_x64_code, Some("__cxa_guard_acquire@CXXABI_1.3"), false);
+    let desc_x64 = inspect_plugin_binary(&elf_x64, Some("LinuxInvert.8bf")).expect("inspect Linux ELF64 x86_64");
+    assert_eq!(desc_x64.binary_format, BinaryFormat::Elf64);
+    assert_eq!(desc_x64.arch, GuestArch::X86_64);
+    assert_eq!(desc_x64.guest_os, GuestOs::Linux);
+
+    let host_x64 = Filter8bfHost::from_bytes(elf_x64, Some("LinuxInvert.8bf"), Limits::default()).expect("load Linux ELF64 .8bf");
+    let src = ImageBuffer8bf::from_rgba_f32(1, 1, vec![0.2, 0.6, 0.8, 1.0], PixelDepth8bf::U8).expect("1x1");
+    let out_x64 = host_x64.execute(&src).expect("execute Linux ELF64 .8bf");
+    assert!((out_x64.samples[0] - 0.8).abs() < 0.02, "out_x64={:?}", out_x64.samples);
+    assert!((out_x64.samples[1] - 0.4).abs() < 0.02, "out_x64={:?}", out_x64.samples);
+    assert!((out_x64.samples[2] - 0.2).abs() < 0.02, "out_x64={:?}", out_x64.samples);
+
+    // 2. Android AArch64 ELF64 `.8bf` (`AAPCS64` + `MRS X9, TPIDR_EL0` TLS canary check):
+    let android_arm64_insns: &[u32] = &[
+        0x7900_007F, // 0x00: strh wzr, [x3] (*result = 0)
+        0xD53B_D049, // 0x04: mrs x9, tpidr_el0
+        0xF940_152A, // 0x08: ldr x10, [x9, #0x28] (__stack_chk_guard)
+        0xB400_016A, // 0x0C: cbz x10, +0x2C (0x38 = ret if canary were zero)
+        0x7100_0C1F, // 0x10: cmp w0, #3 (filterSelectorStart)
+        0x5400_0121, // 0x14: b.ne +0x24 (0x38 = ret)
+        0xF940_3024, // 0x18: ldr x4, [x1, #0x60] (inData)
+        0xF940_3825, // 0x1C: ldr x5, [x1, #0x70] (outData)
+        0xB940_0089, // 0x20: ldr w9, [x4]
+        0x2A3F_03EC, // 0x24: mvn w12, wzr (0xFFFF_FFFF)
+        0x5308_7D8C, // 0x28: lsr w12, w12, #8 (0x00FF_FFFF)
+        0x4A0C_0129, // 0x2C: eor w9, w9, w12 (invert RGB, preserve A)
+        0xB900_00A9, // 0x30: str w9, [x5]
+        0xF900_283F, // 0x34: str xzr, [x1, #0x50] (outRect = 0)
+        0xD65F_03C0, // 0x38: ret
+    ];
+    let mut arm64_bytes = Vec::with_capacity(android_arm64_insns.len() * 4);
+    for &w in android_arm64_insns {
+        arm64_bytes.extend_from_slice(&w.to_le_bytes());
+    }
+    let elf_arm64 = build_test_elf64(183, "PluginMain", &arm64_bytes, Some("__android_log_print"), true);
+    let desc_arm64 = inspect_plugin_binary(&elf_arm64, Some("AndroidInvert.8bf")).expect("inspect Android ELF64 AArch64");
+    assert_eq!(desc_arm64.binary_format, BinaryFormat::Elf64);
+    assert_eq!(desc_arm64.arch, GuestArch::AArch64);
+    assert_eq!(desc_arm64.guest_os, GuestOs::Android);
+
+    let host_arm64 = Filter8bfHost::from_bytes(elf_arm64, Some("AndroidInvert.8bf"), Limits::default()).expect("load Android ELF64 .8bf");
+    let out_arm64 = host_arm64.execute(&src).expect("execute Android ELF64 AArch64 .8bf");
+    assert!((out_arm64.samples[0] - 0.8).abs() < 0.02, "out_arm64={:?}", out_arm64.samples);
+    assert!((out_arm64.samples[1] - 0.4).abs() < 0.02, "out_arm64={:?}", out_arm64.samples);
+    assert!((out_arm64.samples[2] - 0.2).abs() < 0.02, "out_arm64={:?}", out_arm64.samples);
+    assert!((out_arm64.samples[3] - 1.0).abs() < 0.02, "out_arm64={:?}", out_arm64.samples);
 }

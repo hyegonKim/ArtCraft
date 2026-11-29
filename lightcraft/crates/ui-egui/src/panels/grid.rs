@@ -1337,6 +1337,12 @@ fn context_menu_open_and_edit(app: &mut LightcraftApp, ui: &mut egui::Ui, id: Ph
             {
                 let _ = app.run("photo.openOriginalInExternal", json!({}));
             }
+            if ui
+                .add_enabled(crate::menus::ui_enabled(app, "photo.apply8bf"), egui::Button::new(crate::i18n::tr("Apply Photoshop Plug-in (.8bf)…")))
+                .clicked()
+            {
+                let _ = app.run("photo.apply8bf", json!({}));
+            }
         });
     });
     let can_search = lightcraft_engine::cmd::similar::no_search_running(&app.session).is_ok();
