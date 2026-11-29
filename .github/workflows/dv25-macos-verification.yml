@@ -27,8 +27,8 @@ jobs:
         fi
         uname -sm
         rustc -vV
-        test "$(git rev-parse HEAD:filmcraft)" = "67e7ecd83d52bfa81a2d7fcf5cb56d060cf6a928"
-        printf '%s\n' "Testing FilmCraft tree from 24bad84f4033a06035c0412b43a8956b7b800528"
+        test "$(git rev-parse HEAD:filmcraft)" = "ab1295e47931d5e23c3defd3a8988a6bc3052df0"
+        printf '%s\n' "Testing FilmCraft tree from 7cb5fba94147d53ea5dfe8c4edaaf99dba552e99"
         git rev-parse HEAD:filmcraft
         cd filmcraft
         cargo fmt --all -- --check
@@ -40,6 +40,5 @@ jobs:
         export FILMCRAFT_FFPROBE="$(command -v ffprobe)"
         export FILMCRAFT_REQUIRE_ORACLES=1
         "$FILMCRAFT_FFMPEG" -version | sed -n '1p'
-        cargo test --locked -p filmcraft-codecs --lib dv:: -- --test-threads=1 --nocapture
-        cargo test --locked -p filmcraft-export --test it raw_dv:: -- --test-threads=1 --nocapture
+        cargo test --locked -p filmcraft-codecs -p filmcraft-export --lib --test it dv:: -- --test-threads=1 --nocapture
         git diff --exit-code -- Cargo.lock
