@@ -27,10 +27,11 @@ jobs:
         fi
         uname -sm
         rustc -vV
-        test "$(git rev-parse HEAD:filmcraft)" = "87ac916625cad648e022433fcc5b2f14ae63af1e"
-        printf '%s\n' "Testing FilmCraft tree from 73346a1edbed5878b260d4a251200c7c2fb067b3"
+        test "$(git rev-parse HEAD:filmcraft)" = "67e7ecd83d52bfa81a2d7fcf5cb56d060cf6a928"
+        printf '%s\n' "Testing FilmCraft tree from 24bad84f4033a06035c0412b43a8956b7b800528"
         git rev-parse HEAD:filmcraft
         cd filmcraft
+        cargo fmt --all -- --check
         git hash-object Cargo.lock
         if [ "$RUNNER_OS" = macOS ] && { ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; }; then
           HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
