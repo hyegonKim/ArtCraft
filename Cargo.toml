@@ -1,0 +1,5 @@
+# The shared gate needs a root manifest for its cache profile.
+# The validation commands use the independent workspace under filmcraft/.
+[workspace]
+members = []
+resolver = "3"
