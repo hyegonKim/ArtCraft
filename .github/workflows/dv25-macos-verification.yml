@@ -1,0 +1,38 @@
+name: DV25 macOS verification
+on:
+  push:
+    branches: [codex/validate-dv25-macos]
+permissions:
+  contents: read
+jobs:
+  verify:
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      os: '["macos-15"]'
+      craft-fonts-ref: ''
+      require-craft-fonts: false
+      targets: ''
+      tools: ''
+      dev-strip: true
+      timeout-minutes: 40
+      command: |
+        test "$(uname -s)" = Darwin
+        test "$(uname -m)" = arm64
+        sw_vers
+        uname -m
+        sysctl -n machdep.cpu.brand_string || true
+        rustc -vV
+        test "$(git rev-parse HEAD:filmcraft)" = "87ac916625cad648e022433fcc5b2f14ae63af1e"
+        printf '%s\n' "Testing FilmCraft tree from 73346a1edbed5878b260d4a251200c7c2fb067b3"
+        git rev-parse HEAD:filmcraft
+        cd filmcraft
+        shasum -a 256 Cargo.lock
+        if ! command -v ffmpeg >/dev/null || ! command -v ffprobe >/dev/null; then
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ffmpeg
+        fi
+        export FILMCRAFT_FFMPEG="$(command -v ffmpeg)"
+        export FILMCRAFT_FFPROBE="$(command -v ffprobe)"
+        export FILMCRAFT_REQUIRE_ORACLES=1
+        "$FILMCRAFT_FFMPEG" -version | sed -n '1p'
+        cargo test --locked -p filmcraft-codecs --lib dv:: -- --test-threads=1 --nocapture
+        cargo test --locked -p filmcraft-export --test it raw_dv:: -- --test-threads=1 --nocapture
