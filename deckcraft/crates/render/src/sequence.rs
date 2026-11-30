@@ -105,7 +105,7 @@ impl RenderedSequence {
 
 /// Resolve output `(width, height)` in pixels for `pres` and `opts`.
 pub fn sequence_dimensions(pres: &Presentation, opts: &SequenceOptions) -> (u32, u32) {
-    let max = u32::from(MAX_SIDE).min(4096);
+    let max = MAX_SIDE.min(4096);
     let mut w = opts.width.clamp(64, max);
     let sw = pres.slide_size.width.max(1.0);
     let sh = pres.slide_size.height.max(1.0);

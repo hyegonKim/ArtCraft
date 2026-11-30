@@ -272,9 +272,17 @@ pub(crate) fn settle_mind_maps(doc: &mut Document, before: &Document, touched: &
     if !is_board(doc) {
         return;
     }
+    let extra_dirty = prune_broken_mind_branches(doc, before, touched);
+    if touched.is_empty() && extra_dirty.is_empty() {
+        return;
+    }
 
-    // 1. Delete branches whose attached MindNode was deleted; clear `branch` on connectors no
-    // longer joining two distinct MindNodes on the same page.
+    for &page in &doc.pages.clone() {
+        settle_mind_maps_on_page(doc, before, page, touched, &extra_dirty);
+    }
+}
+
+fn prune_broken_mind_branches(doc: &mut Document, before: &Document, touched: &BTreeSet<NodeId>) -> BTreeSet<NodeId> {
     let mut to_remove = Vec::new();
     let mut to_unbranch = Vec::new();
     for n in doc.nodes() {
@@ -282,30 +290,9 @@ pub(crate) fn settle_mind_maps(doc: &mut Document, before: &Document, touched: &
         if !c.branch {
             continue;
         }
-        let had_mind_end_deleted = before.node(n.id).and_then(|bn| match &bn.board {
-            Some(BoardItem::Connector(bc)) => Some(
-                [bc.from.node(), bc.to.node()]
-                    .into_iter()
-                    .flatten()
-                    .any(|end_id| !doc.contains(end_id) && before.node(end_id).is_some_and(|m| m.board == Some(BoardItem::MindNode))),
-            ),
-            _ => None,
-        });
-        let missing_end = [c.from.node(), c.to.node()].into_iter().flatten().any(|end_id| !doc.contains(end_id));
-        if had_mind_end_deleted == Some(true) || missing_end {
+        if branch_lost_mind_end(doc, before, n.id, c) {
             to_remove.push(n.id);
-            continue;
-        }
-        let page = doc.page_of(n.id);
-        let valid = match (&c.from, &c.to) {
-            (End::Node { node: a, .. }, End::Node { node: b, .. }) => {
-                *a != *b
-                    && doc.node(*a).is_some_and(|m| m.board == Some(BoardItem::MindNode) && doc.page_of(*a) == page)
-                    && doc.node(*b).is_some_and(|m| m.board == Some(BoardItem::MindNode) && doc.page_of(*b) == page)
-            }
-            _ => false,
-        };
-        if !valid {
+        } else if !branch_joins_two_mind_nodes(doc, n.id, c) {
             to_unbranch.push(n.id);
         }
     }
@@ -313,23 +300,13 @@ pub(crate) fn settle_mind_maps(doc: &mut Document, before: &Document, touched: &
     let mut extra_dirty: BTreeSet<NodeId> = BTreeSet::new();
     for cid in to_remove {
         if let Some(BoardItem::Connector(c)) = doc.node(cid).and_then(|n| n.board.clone()) {
-            for e in [c.from.node(), c.to.node()].into_iter().flatten() {
-                if doc.contains(e) {
-                    extra_dirty.insert(e);
-                }
-            }
+            record_existing_ends(doc, &c, &mut extra_dirty);
         }
         let _ = doc.remove(cid);
     }
     for cid in to_unbranch {
-        if let Some(bn) = before.node(cid)
-            && let Some(BoardItem::Connector(bc)) = &bn.board
-        {
-            for e in [bc.from.node(), bc.to.node()].into_iter().flatten() {
-                if doc.contains(e) {
-                    extra_dirty.insert(e);
-                }
-            }
+        if let Some(BoardItem::Connector(bc)) = before.node(cid).and_then(|bn| bn.board.as_ref()) {
+            record_existing_ends(doc, bc, &mut extra_dirty);
         }
         let mut cur_ends = [None, None];
         if let Some(n) = doc.node_mut(cid)
@@ -345,26 +322,55 @@ pub(crate) fn settle_mind_maps(doc: &mut Document, before: &Document, touched: &
             }
         }
     }
+    collect_touched_branch_ends(doc, before, touched, &mut extra_dirty);
+    extra_dirty
+}
 
-    // Also mark parents/siblings when a mind node or branch present in `before` was removed or reattached.
+fn branch_lost_mind_end(doc: &Document, before: &Document, nid: NodeId, c: &figcraft_doc::Connector) -> bool {
+    let had_mind_end_deleted = before.node(nid).and_then(|bn| match &bn.board {
+        Some(BoardItem::Connector(bc)) => Some(
+            [bc.from.node(), bc.to.node()]
+                .into_iter()
+                .flatten()
+                .any(|end_id| !doc.contains(end_id) && before.node(end_id).is_some_and(|m| m.board == Some(BoardItem::MindNode))),
+        ),
+        _ => None,
+    });
+    let missing_end = [c.from.node(), c.to.node()].into_iter().flatten().any(|end_id| !doc.contains(end_id));
+    had_mind_end_deleted == Some(true) || missing_end
+}
+
+fn branch_joins_two_mind_nodes(doc: &Document, nid: NodeId, c: &figcraft_doc::Connector) -> bool {
+    let page = doc.page_of(nid);
+    match (&c.from, &c.to) {
+        (End::Node { node: a, .. }, End::Node { node: b, .. }) => {
+            *a != *b
+                && doc.node(*a).is_some_and(|m| m.board == Some(BoardItem::MindNode) && doc.page_of(*a) == page)
+                && doc.node(*b).is_some_and(|m| m.board == Some(BoardItem::MindNode) && doc.page_of(*b) == page)
+        }
+        _ => false,
+    }
+}
+
+fn record_existing_ends(doc: &Document, c: &figcraft_doc::Connector, extra_dirty: &mut BTreeSet<NodeId>) {
+    for e in [c.from.node(), c.to.node()].into_iter().flatten() {
+        if doc.contains(e) {
+            extra_dirty.insert(e);
+        }
+    }
+}
+
+fn collect_touched_branch_ends(doc: &Document, before: &Document, touched: &BTreeSet<NodeId>, extra_dirty: &mut BTreeSet<NodeId>) {
     for &cid in touched {
         if let Some(BoardItem::Connector(bc)) = before.node(cid).and_then(|bn| bn.board.as_ref())
             && bc.branch
         {
-            for e in [bc.from.node(), bc.to.node()].into_iter().flatten() {
-                if doc.contains(e) {
-                    extra_dirty.insert(e);
-                }
-            }
+            record_existing_ends(doc, bc, extra_dirty);
         }
         if let Some(BoardItem::Connector(c)) = doc.node(cid).and_then(|n| n.board.as_ref())
             && c.branch
         {
-            for e in [c.from.node(), c.to.node()].into_iter().flatten() {
-                if doc.contains(e) {
-                    extra_dirty.insert(e);
-                }
-            }
+            record_existing_ends(doc, c, extra_dirty);
         }
     }
     for bn in before.nodes() {
@@ -372,120 +378,133 @@ pub(crate) fn settle_mind_maps(doc: &mut Document, before: &Document, touched: &
             && bc.branch
             && !doc.contains(bn.id)
         {
-            for e in [bc.from.node(), bc.to.node()].into_iter().flatten() {
-                if doc.contains(e) {
-                    extra_dirty.insert(e);
-                }
-            }
+            record_existing_ends(doc, bc, extra_dirty);
         }
     }
+}
 
-    if touched.is_empty() && extra_dirty.is_empty() {
-        return;
+fn settle_mind_maps_on_page(doc: &mut Document, before: &Document, page: NodeId, touched: &BTreeSet<NodeId>, extra_dirty: &BTreeSet<NodeId>) {
+    let incoming = incoming_branches(doc, page);
+    let mut children_of: BTreeMap<NodeId, Vec<(NodeId, bool, NodeId)>> = BTreeMap::new();
+    for (&child, &(par, left, cid)) in &incoming {
+        children_of.entry(par).or_default().push((child, left, cid));
     }
 
-    let is_hit = |doc: &Document, id: NodeId| {
+    let roots: Vec<NodeId> = doc
+        .nodes()
+        .filter(|n| n.board == Some(BoardItem::MindNode) && doc.page_of(n.id) == Some(page) && !incoming.contains_key(&n.id))
+        .map(|n| n.id)
+        .collect();
+
+    for root in roots {
+        let Some(mut tree) = collect_dirty_mind_tree(doc, root, &children_of, touched, extra_dirty) else {
+            continue;
+        };
+        flip_dragged_mind_sides(doc, before, page, &incoming, touched, &mut tree);
+        apply_mind_tree_layout(doc, &tree);
+    }
+}
+
+fn collect_dirty_mind_tree(
+    doc: &Document,
+    root: NodeId,
+    children_of: &BTreeMap<NodeId, Vec<(NodeId, bool, NodeId)>>,
+    touched: &BTreeSet<NodeId>,
+    extra_dirty: &BTreeSet<NodeId>,
+) -> Option<Vec<MindBox>> {
+    let is_hit = |id: NodeId| {
         touched.contains(&id)
             || extra_dirty.contains(&id)
             || doc.ancestors(id).iter().any(|a| touched.contains(a))
             || doc.node(id).is_some_and(|n| n.children.iter().any(|k| touched.contains(k)))
     };
 
-    for &page in &doc.pages.clone() {
-        let incoming = incoming_branches(doc, page);
-        let mut children_of: BTreeMap<NodeId, Vec<(NodeId, bool, NodeId)>> = BTreeMap::new();
-        for (&child, &(par, left, cid)) in &incoming {
-            children_of.entry(par).or_default().push((child, left, cid));
+    let mut tree = Vec::new();
+    let mut queue = std::collections::VecDeque::from([(root, None, false, 0usize)]);
+    let mut visited = BTreeSet::from([root]);
+    let mut tree_dirty = is_hit(root);
+
+    while let Some((nid, par, left, depth)) = queue.pop_front() {
+        if tree.len() >= figcraft_doc::MIND_MAX_NODES || depth > figcraft_doc::MIND_MAX_DEPTH {
+            break;
         }
-
-        let roots: Vec<NodeId> = doc
-            .nodes()
-            .filter(|n| n.board == Some(BoardItem::MindNode) && doc.page_of(n.id) == Some(page) && !incoming.contains_key(&n.id))
-            .map(|n| n.id)
-            .collect();
-
-        for root in roots {
-            // Collect BFS tree (acyclic and bounded).
-            let mut tree = Vec::new();
-            let mut queue = std::collections::VecDeque::from([(root, None, false, 0usize)]);
-            let mut visited = BTreeSet::from([root]);
-            let mut tree_dirty = is_hit(doc, root);
-
-            while let Some((nid, par, left, depth)) = queue.pop_front() {
-                if tree.len() >= figcraft_doc::MIND_MAX_NODES || depth > figcraft_doc::MIND_MAX_DEPTH {
-                    break;
-                }
-                let Some(rect) = doc.world_bounds(nid) else { continue };
-                let my_idx = tree.len();
-                tree.push(MindBox { id: nid, rect, parent: par, left });
-                if let Some(kids) = children_of.get(&nid) {
-                    for &(kid, kleft, cid) in kids {
-                        if !visited.insert(kid) {
-                            continue;
-                        }
-                        if is_hit(doc, kid) || touched.contains(&cid) {
-                            tree_dirty = true;
-                        }
-                        queue.push_back((kid, Some(my_idx), kleft, depth + 1));
-                    }
-                }
-            }
-
-            if !tree_dirty || tree.len() <= 1 {
-                continue;
-            }
-
-            // Detect whether a child was dragged across its parent's horizontal centre to flip sides.
-            let mut side_updates: Vec<(NodeId, bool)> = Vec::new();
-            for item in &tree {
-                let Some(par_idx) = item.parent else { continue };
-                let Some(par_box) = tree.get(par_idx) else { continue };
-                if !touched.contains(&item.id) {
+        let Some(rect) = doc.world_bounds(nid) else { continue };
+        let my_idx = tree.len();
+        tree.push(MindBox { id: nid, rect, parent: par, left });
+        if let Some(kids) = children_of.get(&nid) {
+            for &(kid, kleft, cid) in kids {
+                if !visited.insert(kid) {
                     continue;
                 }
-                let moved = before.node(item.id).zip(doc.node(item.id)).is_some_and(|(b, n)| b.transform != n.transform);
-                if moved && let Some(&(_, old_left, cid)) = incoming.get(&item.id) {
-                    let now_left = item.rect.center().x < par_box.rect.center().x;
-                    if now_left != old_left {
-                        side_updates.push((cid, now_left));
-                    }
+                if is_hit(kid) || touched.contains(&cid) {
+                    tree_dirty = true;
                 }
+                queue.push_back((kid, Some(my_idx), kleft, depth + 1));
             }
-            if !side_updates.is_empty() {
-                for (cid, now_left) in side_updates {
-                    if let Some(n) = doc.node_mut(cid)
-                        && let Some(BoardItem::Connector(mut c)) = n.board.clone()
-                    {
-                        let (fs, ts) = if now_left { (Side::Left, Side::Right) } else { (Side::Right, Side::Left) };
-                        if let End::Node { side, .. } = &mut c.from {
-                            *side = fs;
-                        }
-                        if let End::Node { side, .. } = &mut c.to {
-                            *side = ts;
-                        }
-                        n.board = Some(BoardItem::Connector(c));
-                    }
-                }
-                // Re-read left/right with updated branch sides.
-                let updated_incoming = incoming_branches(doc, page);
-                for item in &mut tree {
-                    if let Some(&(_, l, _)) = updated_incoming.get(&item.id) {
-                        item.left = l;
-                    }
-                }
-            }
+        }
+    }
 
-            for (nid, target_origin) in mind_layout(&tree) {
-                let Some(cur_bounds) = doc.world_bounds(nid) else { continue };
-                if (cur_bounds.x0 - target_origin.x).abs() <= 1e-6 && (cur_bounds.y0 - target_origin.y).abs() <= 1e-6 {
-                    continue;
-                }
-                let parent_tf = doc.node(nid).and_then(|n| n.parent).map_or(Affine::IDENTITY, |p| doc.world_transform(p));
-                let local = parent_tf.inverse() * target_origin;
-                if let Some(n) = doc.node_mut(nid) {
-                    n.transform = Affine::translate((local.x, local.y));
-                }
+    (tree_dirty && tree.len() > 1).then_some(tree)
+}
+
+fn flip_dragged_mind_sides(
+    doc: &mut Document,
+    before: &Document,
+    page: NodeId,
+    incoming: &BTreeMap<NodeId, (NodeId, bool, NodeId)>,
+    touched: &BTreeSet<NodeId>,
+    tree: &mut [MindBox],
+) {
+    let mut side_updates: Vec<(NodeId, bool)> = Vec::new();
+    for item in tree.iter() {
+        let Some(par_idx) = item.parent else { continue };
+        let Some(par_box) = tree.get(par_idx) else { continue };
+        if !touched.contains(&item.id) {
+            continue;
+        }
+        let moved = before.node(item.id).zip(doc.node(item.id)).is_some_and(|(b, n)| b.transform != n.transform);
+        if moved && let Some(&(_, old_left, cid)) = incoming.get(&item.id) {
+            let now_left = item.rect.center().x < par_box.rect.center().x;
+            if now_left != old_left {
+                side_updates.push((cid, now_left));
             }
+        }
+    }
+    if side_updates.is_empty() {
+        return;
+    }
+    for (cid, now_left) in side_updates {
+        if let Some(n) = doc.node_mut(cid)
+            && let Some(BoardItem::Connector(mut c)) = n.board.clone()
+        {
+            let (fs, ts) = if now_left { (Side::Left, Side::Right) } else { (Side::Right, Side::Left) };
+            if let End::Node { side, .. } = &mut c.from {
+                *side = fs;
+            }
+            if let End::Node { side, .. } = &mut c.to {
+                *side = ts;
+            }
+            n.board = Some(BoardItem::Connector(c));
+        }
+    }
+    let updated_incoming = incoming_branches(doc, page);
+    for item in tree.iter_mut() {
+        if let Some(&(_, l, _)) = updated_incoming.get(&item.id) {
+            item.left = l;
+        }
+    }
+}
+
+fn apply_mind_tree_layout(doc: &mut Document, tree: &[MindBox]) {
+    for (nid, target_origin) in mind_layout(tree) {
+        let Some(cur_bounds) = doc.world_bounds(nid) else { continue };
+        if (cur_bounds.x0 - target_origin.x).abs() <= 1e-6 && (cur_bounds.y0 - target_origin.y).abs() <= 1e-6 {
+            continue;
+        }
+        let parent_tf = doc.node(nid).and_then(|n| n.parent).map_or(Affine::IDENTITY, |p| doc.world_transform(p));
+        let local = parent_tf.inverse() * target_origin;
+        if let Some(n) = doc.node_mut(nid) {
+            n.transform = Affine::translate((local.x, local.y));
         }
     }
 }

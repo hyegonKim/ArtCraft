@@ -478,3 +478,295 @@ fn executes_real_shipped_solarize_8bf_via_session_if_installed() {
     assert_ne!(after, before, "real Solarize.8bf modified pixels");
     Session::new().execute("plugin.remove", json!({"id": id})).expect("plugin.remove");
 }
+
+fn build_synthetic_pe64_dll(export_name: &str, export_off: u32, entry_rva: u32, code: &[u8], import: Option<(&str, &str)>) -> Vec<u8> {
+    let mut img = vec![0u8; 0x5000];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    let pe = 0x80usize;
+    img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    let nsec: u16 = if import.is_some() { 4 } else { 3 };
+    img[pe + 6..pe + 8].copy_from_slice(&nsec.to_le_bytes());
+    img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+    img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+    let opt = pe + 24;
+    img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+    img[opt + 16..opt + 20].copy_from_slice(&entry_rva.to_le_bytes());
+    img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 56..opt + 60].copy_from_slice(&0x6000u32.to_le_bytes());
+    img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    let dd = opt + 112;
+    img[dd..dd + 4].copy_from_slice(&0x3000u32.to_le_bytes());
+    img[dd + 4..dd + 8].copy_from_slice(&0x0200u32.to_le_bytes());
+    if import.is_some() {
+        img[dd + 8..dd + 12].copy_from_slice(&0x4000u32.to_le_bytes());
+        img[dd + 12..dd + 16].copy_from_slice(&0x0200u32.to_le_bytes());
+    }
+    let sh = opt + 0xF0;
+    let write_sec = |buf: &mut [u8], idx: usize, name: &[u8], rva: u32, raw_off: u32| {
+        let o = sh + idx * 40;
+        buf[o..o + name.len()].copy_from_slice(name);
+        buf[o + 8..o + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+        buf[o + 12..o + 16].copy_from_slice(&rva.to_le_bytes());
+        buf[o + 16..o + 20].copy_from_slice(&0x0800u32.to_le_bytes());
+        buf[o + 20..o + 24].copy_from_slice(&raw_off.to_le_bytes());
+    };
+    write_sec(&mut img, 0, b".text", 0x1000, 0x0400);
+    write_sec(&mut img, 1, b".data", 0x2000, 0x0C00);
+    write_sec(&mut img, 2, b".edata", 0x3000, 0x1400);
+    if import.is_some() {
+        write_sec(&mut img, 3, b".idata", 0x4000, 0x1C00);
+    }
+    img[0x0400..0x0400 + code.len()].copy_from_slice(code);
+    let eo = 0x1400usize;
+    img[eo + 16..eo + 20].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 20..eo + 24].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 24..eo + 28].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 28..eo + 32].copy_from_slice(&0x3040u32.to_le_bytes());
+    img[eo + 32..eo + 36].copy_from_slice(&0x3044u32.to_le_bytes());
+    img[eo + 36..eo + 40].copy_from_slice(&0x3048u32.to_le_bytes());
+    img[eo + 0x40..eo + 0x44].copy_from_slice(&(0x1000u32 + export_off).to_le_bytes());
+    img[eo + 0x44..eo + 0x48].copy_from_slice(&0x3050u32.to_le_bytes());
+    let nb = export_name.as_bytes();
+    img[eo + 0x50..eo + 0x50 + nb.len()].copy_from_slice(nb);
+    if let Some((dll_name, fn_name)) = import {
+        let io = 0x1C00usize;
+        img[io..io + 4].copy_from_slice(&0x4040u32.to_le_bytes());
+        img[io + 12..io + 16].copy_from_slice(&0x40A0u32.to_le_bytes());
+        img[io + 16..io + 20].copy_from_slice(&0x4080u32.to_le_bytes());
+        img[io + 0x40..io + 0x48].copy_from_slice(&0x40E0u64.to_le_bytes());
+        img[io + 0x80..io + 0x88].copy_from_slice(&0x40E0u64.to_le_bytes());
+        img[io + 0xA0..io + 0xA0 + dll_name.len()].copy_from_slice(dll_name.as_bytes());
+        img[io + 0xE2..io + 0xE2 + fn_name.len()].copy_from_slice(fn_name.as_bytes());
+    }
+    img
+}
+
+fn build_synthetic_ac8i_8bi() -> Vec<u8> {
+    let mut c: Vec<u8> = Vec::new();
+    c.extend_from_slice(&[0x66, 0x41, 0xC7, 0x01, 0x00, 0x00]);
+    c.extend_from_slice(&[0x83, 0xF9, 0x01]);
+    let je_rs = c.len();
+    c.extend_from_slice(&[0x0F, 0x84, 0, 0, 0, 0]);
+    c.extend_from_slice(&[0x83, 0xF9, 0x02]);
+    let je_rc = c.len();
+    c.extend_from_slice(&[0x0F, 0x84, 0, 0, 0, 0]);
+    c.extend_from_slice(&[0x83, 0xF9, 0x06]);
+    let je_ws = c.len();
+    c.extend_from_slice(&[0x0F, 0x84, 0, 0, 0, 0]);
+    c.push(0xC3);
+
+    let rs_pos = c.len();
+    c.extend_from_slice(&[0x48, 0x8B, 0x42, 0x70, 0x4C, 0x8B, 0x52, 0x78, 0x49, 0x83, 0xFA, 0x10]);
+    let jb_e1 = c.len();
+    c.extend_from_slice(&[0x0F, 0x82, 0, 0, 0, 0]);
+    c.extend_from_slice(&[0x81, 0x38, b'A', b'C', b'8', b'I']);
+    let jne_e2 = c.len();
+    c.extend_from_slice(&[0x0F, 0x85, 0, 0, 0, 0]);
+    c.extend_from_slice(&[
+        0x8B, 0x48, 0x04, 0x89, 0x4A, 0x30, 0x8B, 0x48, 0x08, 0x89, 0x4A, 0x2C, 0x0F, 0xB7, 0x48, 0x0C, 0x66, 0x89, 0x4A, 0x34, 0x0F, 0xB7, 0x48, 0x0E, 0x66,
+        0x89, 0x4A, 0x36, 0xC3,
+    ]);
+
+    let rc_pos = c.len();
+    c.extend_from_slice(&[
+        0x48, 0x8B, 0x42, 0x70, 0x4C, 0x8B, 0x52, 0x78, 0x4C, 0x8B, 0x5A, 0x58, 0x48, 0x63, 0x4A, 0x2C, 0x4C, 0x63, 0x42, 0x50, 0x4C, 0x0F, 0xAF, 0xC1, 0x49,
+        0x8D, 0x48, 0x10, 0x49, 0x39, 0xCA,
+    ]);
+    let jb_e3 = c.len();
+    c.extend_from_slice(&[0x0F, 0x82, 0, 0, 0, 0]);
+    c.extend_from_slice(&[0x31, 0xC9]);
+    let rl_top = c.len();
+    c.extend_from_slice(&[0x4C, 0x39, 0xC1]);
+    let jae_rd = c.len();
+    c.extend_from_slice(&[0x0F, 0x83, 0, 0, 0, 0]);
+    c.extend_from_slice(&[0x8A, 0x54, 0x08, 0x10, 0x41, 0x88, 0x14, 0x0B, 0x48, 0xFF, 0xC1]);
+    let back_r = (rl_top as isize) - ((c.len() + 2) as isize);
+    c.extend_from_slice(&[0xEB, back_r as i8 as u8]);
+    let rd_pos = c.len();
+    c.push(0xC3);
+
+    let ws_pos = c.len();
+    c.extend_from_slice(&[
+        0x48, 0x8B, 0x42, 0x58, 0x4C, 0x8B, 0x5A, 0x70, 0x4C, 0x8B, 0x92, 0x80, 0x00, 0x00, 0x00, 0x48, 0x63, 0x4A, 0x2C, 0x4C, 0x63, 0x42, 0x50, 0x4C, 0x0F,
+        0xAF, 0xC1, 0x49, 0x8D, 0x48, 0x10, 0x49, 0x39, 0xCA,
+    ]);
+    let jb_e4 = c.len();
+    c.extend_from_slice(&[0x0F, 0x82, 0, 0, 0, 0]);
+    c.extend_from_slice(&[
+        0x48, 0x89, 0x4A, 0x78, 0x41, 0xC7, 0x03, b'A', b'C', b'8', b'I', 0x8B, 0x4A, 0x30, 0x41, 0x89, 0x4B, 0x04, 0x8B, 0x4A, 0x2C, 0x41, 0x89, 0x4B, 0x08,
+        0x0F, 0xB7, 0x4A, 0x34, 0x66, 0x41, 0x89, 0x4B, 0x0C, 0x0F, 0xB7, 0x4A, 0x36, 0x66, 0x41, 0x89, 0x4B, 0x0E, 0x31, 0xC9,
+    ]);
+    let wl_top = c.len();
+    c.extend_from_slice(&[0x4C, 0x39, 0xC1]);
+    let jae_wd = c.len();
+    c.extend_from_slice(&[0x0F, 0x83, 0, 0, 0, 0]);
+    c.extend_from_slice(&[0x8A, 0x14, 0x08, 0x41, 0x88, 0x54, 0x0B, 0x10, 0x48, 0xFF, 0xC1]);
+    let back_w = (wl_top as isize) - ((c.len() + 2) as isize);
+    c.extend_from_slice(&[0xEB, back_w as i8 as u8]);
+    let wd_pos = c.len();
+    c.push(0xC3);
+
+    let err_pos = c.len();
+    c.extend_from_slice(&[0x66, 0x41, 0xC7, 0x01, 0xD9, 0xFF, 0xC3]);
+
+    let patch = |buf: &mut [u8], pos: usize, target: usize| {
+        let rel = (target as i32) - ((pos + 6) as i32);
+        buf[pos + 2..pos + 6].copy_from_slice(&rel.to_le_bytes());
+    };
+    patch(&mut c, je_rs, rs_pos);
+    patch(&mut c, je_rc, rc_pos);
+    patch(&mut c, je_ws, ws_pos);
+    patch(&mut c, jb_e1, err_pos);
+    patch(&mut c, jne_e2, err_pos);
+    patch(&mut c, jb_e3, err_pos);
+    patch(&mut c, jae_rd, rd_pos);
+    patch(&mut c, jb_e4, err_pos);
+    patch(&mut c, jae_wd, wd_pos);
+
+    build_synthetic_pe64_dll("PluginMain", 0, 0, &c, None)
+}
+
+#[test]
+fn inspect8bi_export8bi_and_import8bi_round_trip_document_and_layer() {
+    let dll = build_synthetic_ac8i_8bi();
+    let dll_hex: String = dll.iter().map(|b| format!("{b:02x}")).collect();
+
+    let mut s = Session::new();
+    let desc = s.execute("plugin.inspect8bi", json!({"hex": dll_hex, "name": "AC8I.8bi"})).expect("plugin.inspect8bi");
+    assert_eq!(desc["pluginFormat"], "photoshop8bi");
+    assert_eq!(desc["entrypointSymbol"], "PluginMain");
+
+    // Export active composite via .8bi in memory, then import into a fresh session:
+    let mut src_s = doc(16);
+    let src_comp = photocraft_compose::render(&src_s.active().unwrap().doc, Rect::new(0, 0, 40, 28));
+    let exp = src_s.execute("plugin.export8bi", json!({"pluginHex": dll_hex})).expect("plugin.export8bi");
+    assert_eq!(exp["width"], 40);
+    assert_eq!(exp["height"], 28);
+    assert_eq!(exp["depth"], 16);
+    let img_hex = exp["hex"].as_str().expect("encoded hex");
+
+    let mut dst_s = Session::new();
+    let imp = dst_s.execute("plugin.import8bi", json!({"pluginHex": dll_hex, "imageHex": img_hex, "name": "RoundTrip"})).expect("plugin.import8bi doc");
+    assert_eq!(imp["width"], 40);
+    assert_eq!(imp["height"], 28);
+    assert_eq!(imp["depth"], 16);
+    let dst_comp = photocraft_compose::render(&dst_s.active().unwrap().doc, Rect::new(0, 0, 40, 28));
+    for (a, b) in dst_comp.px.iter().zip(src_comp.px.iter()) {
+        for ch in 0..4 {
+            assert!((a[ch] - b[ch]).abs() < 2.0 / 32768.0, "ch{ch}: {a:?} vs {b:?}");
+        }
+    }
+
+    // Import as an undoable raster layer on an existing document:
+    let layers_before = dst_s.active().unwrap().doc.layers.len();
+    dst_s
+        .execute("plugin.import8bi", json!({"pluginHex": dll_hex, "imageHex": img_hex, "target": "layer", "name": "Overlay8bi"}))
+        .expect("plugin.import8bi layer");
+    assert_eq!(dst_s.active().unwrap().doc.layers.len(), layers_before + 1);
+    dst_s.execute("edit.undo", json!({})).expect("undo layer import");
+    assert_eq!(dst_s.active().unwrap().doc.layers.len(), layers_before);
+
+    // Native file-path round trip:
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let plugin_path = dir.path().join("AC8I.8bi");
+        let out_file = dir.path().join("exported.ac8i");
+        std::fs::write(&plugin_path, &dll).expect("write .8bi");
+
+        let exp_disk = src_s
+            .execute("plugin.export8bi", json!({"pluginPath": plugin_path.to_str().unwrap(), "outputPath": out_file.to_str().unwrap()}))
+            .expect("export8bi to disk");
+        assert_eq!(exp_disk["path"], out_file.to_str().unwrap());
+        assert!(out_file.is_file());
+
+        let mut disk_s = Session::new();
+        let imp_disk = disk_s
+            .execute("plugin.import8bi", json!({"pluginPath": plugin_path.to_str().unwrap(), "imagePath": out_file.to_str().unwrap()}))
+            .expect("import8bi from disk");
+        assert_eq!(imp_disk["width"], 40);
+        assert_eq!(imp_disk["height"], 28);
+    }
+
+    // Bad params return clean errors without panicking:
+    assert!(Session::new().execute("plugin.inspect8bi", json!({})).is_err());
+    assert!(Session::new().execute("plugin.inspect8bi", json!({"hex": "abc"})).is_err());
+    assert!(Session::new().execute("plugin.export8bi", json!({"pluginHex": dll_hex})).is_err());
+    assert!(Session::new().execute("plugin.import8bi", json!({"pluginHex": dll_hex, "imageHex": "00112233", "asLayer": true})).is_err());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn multi_dll_8bf_and_shipped_bmp_8bi_work_via_engine_commands() {
+    // 1. Multi-DLL .8bf via Filter8bfHost::from_bytes_with_companions + engine plugin.install / plugin.run:
+    let mut comp_code = vec![0x90u8; 0x20];
+    let mut dm: Vec<u8> = Vec::new();
+    dm.extend_from_slice(&[0x83, 0xFA, 0x01, 0x75, 0x0A]);
+    let disp_init = 0x2000i32 - (0x1000 + dm.len() as i32 + 10);
+    dm.extend_from_slice(&[0xC7, 0x05]);
+    dm.extend_from_slice(&disp_init.to_le_bytes());
+    dm.extend_from_slice(&0x00FF_FFFFu32.to_le_bytes());
+    dm.extend_from_slice(&[0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3]);
+    comp_code[..dm.len()].copy_from_slice(&dm);
+
+    let disp_read = 0x2000i32 - (0x1020 + 7);
+    comp_code.extend_from_slice(&[0x44, 0x8B, 0x0D]);
+    comp_code.extend_from_slice(&disp_read.to_le_bytes());
+    comp_code.extend_from_slice(&[0x31, 0xC0]);
+    let ltop = comp_code.len();
+    comp_code.extend_from_slice(&[0x44, 0x39, 0xC0, 0x73, 0x10, 0x44, 0x8B, 0x14, 0x01, 0x45, 0x31, 0xCA, 0x44, 0x89, 0x14, 0x02, 0x83, 0xC0, 0x04]);
+    let back = (ltop as isize) - ((comp_code.len() + 2) as isize);
+    comp_code.extend_from_slice(&[0xEB, back as i8 as u8, 0xC3]);
+    let comp_dll = build_synthetic_pe64_dll("InvertCoreRgba", 0x20, 0x1000, &comp_code, None);
+
+    let mut mcode: Vec<u8> = Vec::new();
+    mcode.extend_from_slice(&[0x66, 0x41, 0xC7, 0x01, 0x00, 0x00, 0x66, 0x83, 0xF9, 0x03]);
+    let jne_d = mcode.len();
+    mcode.extend_from_slice(&[0x0F, 0x85, 0, 0, 0, 0, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xD3, 0x48, 0x8B, 0x4B, 0x58, 0x48, 0x8B, 0x53, 0x64]);
+    mcode.extend_from_slice(&[0x0F, 0xBF, 0x43, 0x50, 0x44, 0x8B, 0x43, 0x6C, 0x44, 0x0F, 0xAF, 0xC0]);
+    let disp_iat = 0x4080i32 - (0x1000 + mcode.len() as i32 + 6);
+    mcode.extend_from_slice(&[0xFF, 0x15]);
+    mcode.extend_from_slice(&disp_iat.to_le_bytes());
+    mcode.extend_from_slice(&[0x48, 0xC7, 0x43, 0x40, 0, 0, 0, 0, 0x48, 0xC7, 0x43, 0x4C, 0, 0, 0, 0, 0x48, 0x83, 0xC4, 0x20, 0x5B]);
+    let dpos = mcode.len();
+    mcode.push(0xC3);
+    let rel = (dpos as i32) - ((jne_d + 6) as i32);
+    mcode[jne_d + 2..jne_d + 6].copy_from_slice(&rel.to_le_bytes());
+    let main_8bf = build_synthetic_pe64_dll("PluginMain", 0, 0, &mcode, Some(("EngineComp.dll", "InvertCoreRgba")));
+
+    let host = photocraft_plugins::native_vm::Filter8bfHost::from_bytes_with_companions(
+        main_8bf.clone(),
+        vec![photocraft_plugins::native_vm::CompanionLibrary { name: "EngineComp.dll".into(), bytes: comp_dll.clone() }],
+        Some("EngineMulti.8bf"),
+        photocraft_plugins::native_vm::Limits::default(),
+    )
+    .expect("Filter8bfHost::from_bytes_with_companions");
+    assert_eq!(host.companions().len(), 1);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let p_path = dir.path().join("EngineMulti.8bf");
+    std::fs::write(&p_path, &main_8bf).expect("write .8bf");
+    std::fs::write(dir.path().join("EngineComp.dll"), &comp_dll).expect("write companion");
+
+    let inst = Session::new().execute("plugin.install", json!({"path": p_path.to_str().unwrap()})).expect("install multi-DLL .8bf");
+    let id = inst["id"].as_str().unwrap().to_string();
+    let mut s = doc(8);
+    let before = pixels(&s);
+    s.execute("plugin.run", json!({"id": id})).expect("run multi-DLL .8bf");
+    let after = pixels(&s);
+    assert!((after[0] - (1.0 - before[0])).abs() < 0.02);
+    Session::new().execute("plugin.remove", json!({"id": id})).expect("remove multi-DLL .8bf");
+
+    // 2. Inspect shipped Adobe BMP.8bi if present on disk:
+    let bmp = std::path::Path::new(r"C:\Program Files\Adobe\Adobe Photoshop 2027\Required\Plug-ins\File Formats\BMP.8bi");
+    if bmp.is_file() {
+        let info = Session::new().execute("plugin.inspect8bi", json!({"path": bmp.to_str().unwrap()})).expect("plugin.inspect8bi BMP.8bi");
+        assert_eq!(info["pluginFormat"], "photoshop8bi");
+        assert_eq!(info["binaryFormat"], "pe64");
+    }
+}

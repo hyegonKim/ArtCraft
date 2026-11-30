@@ -139,7 +139,7 @@ pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
     }
     let mut bytes = Vec::new();
     f.take(limits.max_module_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    let hint = path.file_name().and_then(|n| n.to_str());
+    let hint = if target == path { path.to_str().or_else(|| path.file_name().and_then(|n| n.to_str())) } else { path.file_name().and_then(|n| n.to_str()) };
     Ok(Plugin::load_with_hint(&bytes, hint, limits)?.with_source(path.display().to_string()))
 }
 

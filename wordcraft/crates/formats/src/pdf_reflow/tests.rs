@@ -421,3 +421,59 @@ fn truncated_encrypted_and_malformed_pdfs_fail_without_panicking() {
     let err = import(encrypted).unwrap_err();
     assert!(err.contains("password-protected"), "{err}");
 }
+
+#[test]
+fn multi_column_tabular_rows_reconstruct_editable_table_with_header() {
+    let content = b"\
+BT
+/F2 16 Tf
+72 730 Td
+(Quarterly Revenue Summary) Tj
+ET
+BT
+/F2 11 Tf
+1 0 0 1 72 695 Tm (Region) Tj
+1 0 0 1 220 695 Tm (Q3 Actual) Tj
+1 0 0 1 360 695 Tm (Q4 Forecast) Tj
+/F1 11 Tf
+1 0 0 1 72 677 Tm (APAC) Tj
+1 0 0 1 220 677 Tm ($14.2M) Tj
+1 0 0 1 360 677 Tm ($16.8M) Tj
+1 0 0 1 72 661 Tm (EMEA) Tj
+1 0 0 1 220 661 Tm ($11.5M) Tj
+1 0 0 1 360 661 Tm ($12.9M) Tj
+ET
+BT
+/F1 11 Tf
+72 628 Td
+(Notes follow the reconstructed table.) Tj
+ET
+";
+    let pdf = build_pdf(
+        &[
+            (1, b"<< /Type /Catalog /Pages 2 0 R >>".to_vec()),
+            (2, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec()),
+            (3, b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R /F2 5 0 R >> >> /Contents 6 0 R >>".to_vec()),
+            (4, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec()),
+            (5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>".to_vec()),
+            (6, stream_obj("", content, false)),
+        ],
+        None,
+    );
+
+    let doc = import(&pdf).unwrap();
+    assert_eq!(doc.body.len(), 3);
+    assert_eq!(doc.body[0].as_para().unwrap().plain_text(), "Quarterly Revenue Summary");
+    let table = doc.body[1].as_table().expect("expected reconstructed editable table");
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows[0].cells.len(), 3);
+    assert!(table.rows[0].props.header);
+    assert!(!table.rows[1].props.header);
+    assert_eq!(table.rows[0].cells[0].blocks[0].as_para().unwrap().plain_text(), "Region");
+    assert_eq!(table.rows[0].cells[2].blocks[0].as_para().unwrap().plain_text(), "Q4 Forecast");
+    assert_eq!(table.rows[1].cells[0].blocks[0].as_para().unwrap().plain_text(), "APAC");
+    assert_eq!(table.rows[1].cells[1].blocks[0].as_para().unwrap().plain_text(), "$14.2M");
+    assert_eq!(table.rows[2].cells[0].blocks[0].as_para().unwrap().plain_text(), "EMEA");
+    assert_eq!(table.rows[2].cells[2].blocks[0].as_para().unwrap().plain_text(), "$12.9M");
+    assert_eq!(doc.body[2].as_para().unwrap().plain_text(), "Notes follow the reconstructed table.");
+}

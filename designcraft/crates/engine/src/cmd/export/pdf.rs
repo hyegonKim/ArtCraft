@@ -169,10 +169,8 @@ pub(crate) fn print_pdf(
     // PDF/X-1a and PDF/X-3: craft-prepress flattens live transparency in its inks; `ppi` sets its resolution.
     let x1a_or_x3 = matches!(opts.standard, Standard::PdfX1a | Standard::PdfX3);
     let mut opts = opts.clone();
-    if x1a_or_x3 {
-        if let Some(p) = ppi {
-            opts.flatten_dpi = p as f32;
-        }
+    if x1a_or_x3 && let Some(p) = ppi {
+        opts.flatten_dpi = p as f32;
     }
     let flattened = if x1a_or_x3 { None } else { ppi.map(|ppi| flatten(d, cache, ppi)) };
     let base: &designcraft_doc::Document = flattened.as_ref().map_or(d, |f| &f.0);

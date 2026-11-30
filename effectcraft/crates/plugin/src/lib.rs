@@ -1,8 +1,9 @@
 //! # effectcraft-plugin (L3)
 //!
 //! Loads **WebAssembly effect plug-ins** (WebAssembly ABI v1 and v2, see `docs/plugins.md`) AND
-//! **cross-platform C++ Adobe After Effects `.aex` / Premiere Pro `.prm` / Mach-O `.plugin` binary
-//! plug-ins** (`x86_64` PE32+ and `x86_64`/`AArch64` Mach-O/Universal, zero-JIT) into the effect
+//! **cross-platform C++ Adobe After Effects `.aex` / Premiere Pro `.prm` / OpenFX `.ofx` /
+//! Mach-O `.plugin` / ELF64 `.so` binary plug-ins** (`x86_64` & `AArch64` across `PE32+`,
+//! `Mach-O`/Universal, and `ELF64`, zero-JIT, with multi-DLL companion linking) into the effect
 //! registry ([`effectcraft_effects::plugin`]).
 //!
 //! A WebAssembly plug-in is a `.wasm` (or `.wat`) module with no imports that exports:
@@ -31,11 +32,13 @@ pub use effectcraft_effects::plugin::{
 };
 
 pub mod native_ae;
+pub mod native_ofx;
 pub mod native_vm;
 #[cfg(feature = "wasm")]
 mod wasm;
 
 pub use native_ae::NativeAePrmPlugin;
+pub use native_ofx::NativeOfxPlugin;
 
 /// Error message returned when loading or validating an effect plug-in fails.
 pub type PluginLoadError = String;
@@ -45,7 +48,7 @@ pub fn wasm_available() -> bool {
     cfg!(feature = "wasm")
 }
 
-/// Whether `bytes` (or `file_hint`) identifies a compiled PE32+ or Mach-O / Universal binary plug-in.
+/// Whether `bytes` (or `file_hint`) identifies a compiled PE32+, Mach-O / Universal, or ELF64 binary plug-in.
 pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     if bytes.starts_with(b"MZ") {
         return true;
@@ -64,7 +67,12 @@ pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
         let lower = hint.trim().to_ascii_lowercase();
         if !bytes.starts_with(b"\0asm")
             && !bytes.starts_with(b"(module")
-            && (lower.ends_with(".aex") || lower.ends_with(".prm") || lower.ends_with(".plugin") || lower.ends_with(".bundle") || lower.ends_with(".so"))
+            && (lower.ends_with(".aex")
+                || lower.ends_with(".prm")
+                || lower.ends_with(".ofx")
+                || lower.ends_with(".plugin")
+                || lower.ends_with(".bundle")
+                || lower.ends_with(".so"))
         {
             return true;
         }
@@ -72,11 +80,36 @@ pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     false
 }
 
-/// Load and register a compiled 64-bit PE32+ (`.aex`, `.prm`) or Mach-O / Universal (`.plugin`,
-/// `.bundle`) C++ binary plug-in into the effect registry. Works on all targets including `wasm32`.
+/// Whether `bytes` (or `file_hint`) identifies an OpenFX (`.ofx` / `OfxGetPlugin`) C++ binary plug-in.
+pub fn is_openfx_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
+    if let Some(hint) = file_hint {
+        let lower = hint.trim().to_ascii_lowercase();
+        if lower.ends_with(".ofx") || lower.contains(".ofx.bundle") {
+            return true;
+        }
+    }
+    if let Ok(desc) = native_vm::inspect_plugin_binary(bytes, file_hint) {
+        if desc.plugin_format == native_vm::PluginFormat::OpenFx {
+            return true;
+        }
+        if desc.exported_symbols.iter().any(|s| s == "OfxGetPlugin" || s == "_OfxGetPlugin") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Load and register a compiled 64-bit PE32+ (`.aex`, `.prm`, `.ofx`), Mach-O / Universal
+/// (`.plugin`, `.bundle`, `.ofx`), or ELF64 (`.so`, `.ofx`) C++ binary plug-in into the effect
+/// registry. Works on all targets including `wasm32`.
 pub fn load_native_binary(bytes: &[u8], file_hint: Option<&str>) -> Result<&'static EffectSpec, PluginLoadError> {
-    let plugin = NativeAePrmPlugin::new(bytes, file_hint)?;
-    register_plugin(Arc::new(plugin))
+    if is_openfx_binary(bytes, file_hint) {
+        let plugin = NativeOfxPlugin::new(bytes, file_hint)?;
+        register_plugin(Arc::new(plugin))
+    } else {
+        let plugin = NativeAePrmPlugin::new(bytes, file_hint)?;
+        register_plugin(Arc::new(plugin))
+    }
 }
 
 /// Load and register a WebAssembly plug-in (`bytes` = a `.wasm` binary or `.wat` text;
@@ -94,10 +127,39 @@ pub fn load_wasm(bytes: &[u8], source: &str) -> Result<&'static EffectSpec, Plug
     }
 }
 
-/// Auto-detects binary magic (`\0asm` / `.wat` -> [`load_wasm`], PE32+ `MZ` or Mach-O/Fat
-/// `0xFEEDFACF`/`0xCAFEBABE` -> [`load_native_binary`]) and registers the effect plug-in.
+/// Auto-detects binary magic (`\0asm` / `.wat` -> [`load_wasm`], PE32+ `MZ`, Mach-O/Fat
+/// `0xFEEDFACF`/`0xCAFEBABE`, or ELF64 `\x7FELF` -> [`load_native_binary`]) and registers the
+/// effect plug-in.
 pub fn load_plugin(bytes: &[u8], source: &str) -> Result<&'static EffectSpec, PluginLoadError> {
     if is_native_plugin_binary(bytes, Some(source)) { load_native_binary(bytes, Some(source)) } else { load_wasm(bytes, source) }
+}
+
+/// Alias for [`load_plugin`] accepting in-memory plug-in bytes (`.wasm`, `.aex`, `.prm`, `.ofx`, `.plugin`, `.so`).
+pub fn load_plugin_bytes(bytes: &[u8], source: &str) -> Result<&'static EffectSpec, PluginLoadError> {
+    load_plugin(bytes, source)
+}
+
+/// Reads a bounded plug-in file from disk (including auto-discovery of companion `.dll`/`.dylib`/`.so`
+/// libraries in the same directory or bundle) and registers it in the effect registry.
+pub fn load_plugin_file(path: &std::path::Path) -> Result<&'static EffectSpec, PluginLoadError> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let max_bytes = native_vm::Limits::default().max_binary_bytes as u64;
+        let meta = std::fs::metadata(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("`{}` is not a file", path.display()));
+        }
+        if meta.len() > max_bytes {
+            return Err(format!("`{}` exceeds {max_bytes} byte limit", path.display()));
+        }
+        let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+        load_plugin(&bytes, &path.to_string_lossy())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = path;
+        Err("filesystem plug-in loading is unavailable on wasm32".into())
+    }
 }
 
 /// [`load_plugin`] for the engine's plug-in loader hook: `{id, name, category, version, api, params}`.
@@ -159,6 +221,10 @@ fn preview_effect_plugin(
 /// Returns the manifest as JSON and one frame per time.
 pub fn preview(bytes: &[u8], width: u32, height: u32, pixels: &[[f32; 4]], times: &[f64]) -> Result<(serde_json::Value, Vec<Vec<[f32; 4]>>), String> {
     if is_native_plugin_binary(bytes, None) {
+        if is_openfx_binary(bytes, None) {
+            let p = NativeOfxPlugin::new(bytes, Some("preview.ofx"))?;
+            return preview_effect_plugin(&p, width, height, pixels, times);
+        }
         let p = NativeAePrmPlugin::new(bytes, Some("preview.aex"))?;
         return preview_effect_plugin(&p, width, height, pixels, times);
     }

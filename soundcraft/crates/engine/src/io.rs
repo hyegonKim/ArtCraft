@@ -213,6 +213,35 @@ pub fn file_found(path: impl AsRef<Path>) -> bool {
     crate::file_access::check_read(path).is_ok() && path.is_file()
 }
 
+/// Lists `(file_name, full_path)` entries inside `dir` when the automation read root allows reading `dir`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn list_dir_entries(dir: &Path) -> Vec<(String, PathBuf)> {
+    if crate::file_access::check_read(dir).is_err() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries.flatten().map(|entry| (entry.file_name().to_string_lossy().into_owned(), entry.path())).collect()
+}
+
+/// Reads a regular file of `1..=max_bytes` bytes when allowed by the automation read root.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_bounded_file(path: &Path, max_bytes: usize) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    crate::file_access::check_read(path).ok()?;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() == 0 || meta.len() > max_bytes as u64 {
+        return None;
+    }
+    let mut data = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+    std::fs::File::open(path).ok()?.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut data).ok()?;
+    if data.is_empty() || data.len() > max_bytes {
+        return None;
+    }
+    Some(data)
+}
+
 /// The file a path stored in the session file `session` refers to, or why it is not opened.
 ///
 /// Every path a session names (audio sources, movies) goes through here before it reaches the

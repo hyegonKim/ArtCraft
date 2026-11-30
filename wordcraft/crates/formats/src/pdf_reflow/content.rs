@@ -146,55 +146,8 @@ fn interpret_stream(
     while cur.pos < bytes.len() && out.len() < MAX_PAGE_SPANS {
         cur.skip_ws_and_comments();
         let Some(b) = cur.peek() else { break };
-
-        // Values vs operators:
-        match b {
-            b'/' | b'(' | b'[' => {
-                if let Some(v) = cur.parse_val(0) {
-                    if operands.len() < 256 {
-                        operands.push(v);
-                    }
-                } else {
-                    cur.pos += 1;
-                }
-                continue;
-            }
-            b'<' => {
-                if let Some(v) = cur.parse_val(0) {
-                    if operands.len() < 256 {
-                        operands.push(v);
-                    }
-                } else {
-                    cur.pos += 1;
-                }
-                continue;
-            }
-            b'+' | b'-' | b'.' | b'0'..=b'9' => {
-                let tok = cur.read_regular_token();
-                if let Ok(s) = std::str::from_utf8(&tok) {
-                    if let Ok(i) = s.parse::<i64>() {
-                        if operands.len() < 256 {
-                            operands.push(PdfVal::Int(i));
-                        }
-                        continue;
-                    }
-                    if let Ok(f) = s.parse::<f64>()
-                        && f.is_finite()
-                    {
-                        if operands.len() < 256 {
-                            operands.push(PdfVal::Real(f));
-                        }
-                        continue;
-                    }
-                }
-                operands.clear();
-                continue;
-            }
-            b')' | b'>' | b']' | b'{' | b'}' => {
-                cur.pos += 1;
-                continue;
-            }
-            _ => {}
+        if try_push_stream_value(&mut cur, b, &mut operands) {
+            continue;
         }
 
         let op = cur.read_regular_token();
@@ -231,186 +184,293 @@ fn interpret_stream(
                     gs.ctm = mul_matrix(m, gs.ctm);
                 }
             }
-            b"BT" => {
-                tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-                tlm = tm;
-            }
-            b"ET" => {}
-            b"Tf" => {
-                if operands.len() >= 2 {
-                    if let Some(size) = operands.get(operands.len() - 1).and_then(PdfVal::as_f64) {
-                        gs.font_size = size;
-                    }
-                    if let Some(name) = operands.get(operands.len() - 2).and_then(PdfVal::as_name) {
-                        gs.font_key = Some(name.to_vec());
-                    }
-                }
-            }
-            b"Tc" => {
-                if let Some(v) = last_f64(&operands) {
-                    gs.char_space = v;
-                }
-            }
-            b"Tw" => {
-                if let Some(v) = last_f64(&operands) {
-                    gs.word_space = v;
-                }
-            }
-            b"Tz" => {
-                if let Some(v) = last_f64(&operands).filter(|v| v.abs() > 0.01) {
-                    gs.horiz_scale = v;
-                }
-            }
-            b"TL" => {
-                if let Some(v) = last_f64(&operands) {
-                    gs.leading = v;
-                }
-            }
-            b"Ts" => {
-                if let Some(v) = last_f64(&operands) {
-                    gs.rise = v;
-                }
-            }
-            b"Tr" => {
-                if let Some(v) = operands.last().and_then(PdfVal::as_int) {
-                    gs.render_mode = v;
-                }
-            }
-            b"Td" => {
-                if let Some((tx, ty)) = last_two_f64(&operands) {
-                    tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, tx, ty], tlm);
-                    tm = tlm;
-                }
-            }
-            b"TD" => {
-                if let Some((tx, ty)) = last_two_f64(&operands) {
-                    gs.leading = -ty;
-                    tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, tx, ty], tlm);
-                    tm = tlm;
-                }
-            }
-            b"Tm" => {
-                if let Some(m) = pop_matrix6(&operands) {
-                    tm = m;
-                    tlm = m;
-                }
-            }
-            b"T*" => {
-                tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], tlm);
-                tm = tlm;
-            }
-            b"Tj" => {
-                if let Some(raw_str) = operands.last().and_then(PdfVal::as_bytes) {
-                    let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(&fallback_font);
-                    emit_pdf_string(raw_str, font, &gs, &mut tm, media_box, rotate, out);
-                }
-            }
-            b"'" => {
-                tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], tlm);
-                tm = tlm;
-                if let Some(raw_str) = operands.last().and_then(PdfVal::as_bytes) {
-                    let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(&fallback_font);
-                    emit_pdf_string(raw_str, font, &gs, &mut tm, media_box, rotate, out);
-                }
-            }
-            b"\"" => {
-                if operands.len() >= 3 {
-                    if let Some(aw) = operands.get(operands.len() - 3).and_then(PdfVal::as_f64) {
-                        gs.word_space = aw;
-                    }
-                    if let Some(ac) = operands.get(operands.len() - 2).and_then(PdfVal::as_f64) {
-                        gs.char_space = ac;
-                    }
-                    tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], tlm);
-                    tm = tlm;
-                    if let Some(raw_str) = operands.last().and_then(PdfVal::as_bytes) {
-                        let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(&fallback_font);
-                        emit_pdf_string(raw_str, font, &gs, &mut tm, media_box, rotate, out);
-                    }
-                }
-            }
-            b"TJ" => {
-                if let Some(arr) = operands.last().and_then(PdfVal::as_array) {
-                    let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(&fallback_font);
-                    let hscale = gs.horiz_scale / 100.0;
-                    for item in arr {
-                        match item {
-                            PdfVal::Str(bytes_elem) => {
-                                emit_pdf_string(bytes_elem, font, &gs, &mut tm, media_box, rotate, out);
-                            }
-                            PdfVal::Int(n) => {
-                                let dx = -(*n as f64) * 0.001 * gs.font_size * hscale;
-                                tm = mul_matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0], tm);
-                            }
-                            PdfVal::Real(r) if r.is_finite() => {
-                                let dx = -(*r) * 0.001 * gs.font_size * hscale;
-                                tm = mul_matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0], tm);
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-            }
-            b"g" => {
-                if let Some(gray) = last_f64(&operands) {
-                    let v = unit_to_u8(gray);
-                    gs.fill_rgb = Rgb(v, v, v);
-                }
-            }
-            b"rg" => {
-                if let Some((r, g, b)) = last_three_f64(&operands) {
-                    gs.fill_rgb = Rgb(unit_to_u8(r), unit_to_u8(g), unit_to_u8(b));
-                }
-            }
-            b"k" => {
-                if let Some((c, m, y, k)) = last_four_f64(&operands) {
-                    gs.fill_rgb = cmyk_to_rgb(c, m, y, k);
-                }
-            }
-            b"sc" | b"scn" => {
-                let nums: Vec<f64> = operands.iter().filter_map(PdfVal::as_f64).collect();
-                match nums.as_slice() {
-                    [gray] => {
-                        let v = unit_to_u8(*gray);
-                        gs.fill_rgb = Rgb(v, v, v);
-                    }
-                    [r, g, b] => {
-                        gs.fill_rgb = Rgb(unit_to_u8(*r), unit_to_u8(*g), unit_to_u8(*b));
-                    }
-                    [c, m, y, k] => {
-                        gs.fill_rgb = cmyk_to_rgb(*c, *m, *y, *k);
-                    }
-                    _ => {}
-                }
-            }
             b"Do" => {
-                if let Some(xobj_name) = operands.last().and_then(PdfVal::as_name)
-                    && let Some(xobjects_val) = doc.resolve_dict_key(resources, b"XObject")
-                    && let Some(xobjects) = xobjects_val.as_dict()
-                    && let Some(target_ref) = xobjects.get(xobj_name)
-                    && let Some(PdfVal::Stream { dict: xdict, raw: xraw }) = doc.resolve(target_ref, 0)
-                    && xdict.get(b"Subtype".as_slice()).and_then(PdfVal::as_name) == Some(b"Form")
-                    && let Ok(form_bytes) = doc.decode_stream_bytes(&xdict, &xraw)
-                {
-                    let mut child_gs = gs.clone();
-                    if let Some(mat_val) = doc.resolve_dict_key(&xdict, b"Matrix")
-                        && let Some(mat_arr) = mat_val.as_array()
-                        && let Some(fm) = pop_matrix6(mat_arr)
-                    {
-                        child_gs.ctm = mul_matrix(fm, child_gs.ctm);
-                    }
-                    let mut child_res = resources.clone();
-                    if let Some(fres_val) = doc.resolve_dict_key(&xdict, b"Resources")
-                        && let Some(fres) = fres_val.as_dict()
-                    {
-                        merge_resources(&mut child_res, fres);
-                    }
-                    interpret_stream(doc, &form_bytes, &child_res, child_gs, media_box, rotate, form_depth + 1, out);
-                }
+                exec_form_xobject(doc, resources, &operands, &gs, media_box, rotate, form_depth, out);
             }
-            _ => {}
+            other => {
+                exec_text_or_color_op(other, &operands, &fonts, &fallback_font, &mut gs, &mut tm, &mut tlm, media_box, rotate, out);
+            }
         }
         operands.clear();
+    }
+}
+
+fn try_push_stream_value(cur: &mut Cursor<'_>, b: u8, operands: &mut Vec<PdfVal>) -> bool {
+    match b {
+        b'/' | b'(' | b'[' | b'<' => {
+            if let Some(v) = cur.parse_val(0) {
+                if operands.len() < 256 {
+                    operands.push(v);
+                }
+            } else {
+                cur.pos += 1;
+            }
+            true
+        }
+        b'+' | b'-' | b'.' | b'0'..=b'9' => {
+            let tok = cur.read_regular_token();
+            if let Ok(s) = std::str::from_utf8(&tok) {
+                if let Ok(i) = s.parse::<i64>() {
+                    if operands.len() < 256 {
+                        operands.push(PdfVal::Int(i));
+                    }
+                    return true;
+                }
+                if let Ok(f) = s.parse::<f64>()
+                    && f.is_finite()
+                {
+                    if operands.len() < 256 {
+                        operands.push(PdfVal::Real(f));
+                    }
+                    return true;
+                }
+            }
+            operands.clear();
+            true
+        }
+        b')' | b'>' | b']' | b'{' | b'}' => {
+            cur.pos += 1;
+            true
+        }
+        _ => false,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_text_or_color_op(
+    op: &[u8],
+    operands: &[PdfVal],
+    fonts: &HashMap<Vec<u8>, PdfFont>,
+    fallback_font: &PdfFont,
+    gs: &mut GraphicsState,
+    tm: &mut [f64; 6],
+    tlm: &mut [f64; 6],
+    media_box: [f64; 4],
+    rotate: i32,
+    out: &mut Vec<TextSpan>,
+) {
+    match op {
+        b"BT" => {
+            *tm = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+            *tlm = *tm;
+        }
+        b"Tf" => {
+            if operands.len() >= 2 {
+                if let Some(size) = operands.last().and_then(PdfVal::as_f64) {
+                    gs.font_size = size;
+                }
+                if let Some(name) = operands.get(operands.len() - 2).and_then(PdfVal::as_name) {
+                    gs.font_key = Some(name.to_vec());
+                }
+            }
+        }
+        b"Tc" => {
+            if let Some(v) = last_f64(operands) {
+                gs.char_space = v;
+            }
+        }
+        b"Tw" => {
+            if let Some(v) = last_f64(operands) {
+                gs.word_space = v;
+            }
+        }
+        b"Tz" => {
+            if let Some(v) = last_f64(operands).filter(|v| v.abs() > 0.01) {
+                gs.horiz_scale = v;
+            }
+        }
+        b"TL" => {
+            if let Some(v) = last_f64(operands) {
+                gs.leading = v;
+            }
+        }
+        b"Ts" => {
+            if let Some(v) = last_f64(operands) {
+                gs.rise = v;
+            }
+        }
+        b"Tr" => {
+            if let Some(v) = operands.last().and_then(PdfVal::as_int) {
+                gs.render_mode = v;
+            }
+        }
+        b"Td" | b"TD" | b"Tm" | b"T*" => exec_text_matrix_op(op, operands, gs, tm, tlm),
+        b"Tj" | b"'" | b"\"" | b"TJ" => exec_text_show_op(op, operands, fonts, fallback_font, gs, tm, tlm, media_box, rotate, out),
+        b"g" | b"rg" | b"k" | b"sc" | b"scn" => exec_fill_color_op(op, operands, gs),
+        _ => {}
+    }
+}
+
+fn exec_text_matrix_op(op: &[u8], operands: &[PdfVal], gs: &mut GraphicsState, tm: &mut [f64; 6], tlm: &mut [f64; 6]) {
+    match op {
+        b"Td" => {
+            if let Some((tx, ty)) = last_two_f64(operands) {
+                *tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, tx, ty], *tlm);
+                *tm = *tlm;
+            }
+        }
+        b"TD" => {
+            if let Some((tx, ty)) = last_two_f64(operands) {
+                gs.leading = -ty;
+                *tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, tx, ty], *tlm);
+                *tm = *tlm;
+            }
+        }
+        b"Tm" => {
+            if let Some(m) = pop_matrix6(operands) {
+                *tm = m;
+                *tlm = m;
+            }
+        }
+        b"T*" => {
+            *tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], *tlm);
+            *tm = *tlm;
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_text_show_op(
+    op: &[u8],
+    operands: &[PdfVal],
+    fonts: &HashMap<Vec<u8>, PdfFont>,
+    fallback_font: &PdfFont,
+    gs: &mut GraphicsState,
+    tm: &mut [f64; 6],
+    tlm: &mut [f64; 6],
+    media_box: [f64; 4],
+    rotate: i32,
+    out: &mut Vec<TextSpan>,
+) {
+    match op {
+        b"Tj" => {
+            if let Some(raw_str) = operands.last().and_then(PdfVal::as_bytes) {
+                let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(fallback_font);
+                emit_pdf_string(raw_str, font, gs, tm, media_box, rotate, out);
+            }
+        }
+        b"'" => {
+            *tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], *tlm);
+            *tm = *tlm;
+            if let Some(raw_str) = operands.last().and_then(PdfVal::as_bytes) {
+                let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(fallback_font);
+                emit_pdf_string(raw_str, font, gs, tm, media_box, rotate, out);
+            }
+        }
+        b"\"" => {
+            if operands.len() >= 3 {
+                if let Some(aw) = operands.get(operands.len() - 3).and_then(PdfVal::as_f64) {
+                    gs.word_space = aw;
+                }
+                if let Some(ac) = operands.get(operands.len() - 2).and_then(PdfVal::as_f64) {
+                    gs.char_space = ac;
+                }
+                *tlm = mul_matrix([1.0, 0.0, 0.0, 1.0, 0.0, -gs.leading], *tlm);
+                *tm = *tlm;
+                if let Some(raw_str) = operands.last().and_then(PdfVal::as_bytes) {
+                    let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(fallback_font);
+                    emit_pdf_string(raw_str, font, gs, tm, media_box, rotate, out);
+                }
+            }
+        }
+        b"TJ" => {
+            if let Some(arr) = operands.last().and_then(PdfVal::as_array) {
+                let font = gs.font_key.as_ref().and_then(|k| fonts.get(k)).unwrap_or(fallback_font);
+                let hscale = gs.horiz_scale / 100.0;
+                for item in arr {
+                    match item {
+                        PdfVal::Str(bytes_elem) => {
+                            emit_pdf_string(bytes_elem, font, gs, tm, media_box, rotate, out);
+                        }
+                        PdfVal::Int(n) => {
+                            let dx = -(*n as f64) * 0.001 * gs.font_size * hscale;
+                            *tm = mul_matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0], *tm);
+                        }
+                        PdfVal::Real(r) if r.is_finite() => {
+                            let dx = -(*r) * 0.001 * gs.font_size * hscale;
+                            *tm = mul_matrix([1.0, 0.0, 0.0, 1.0, dx, 0.0], *tm);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn exec_fill_color_op(op: &[u8], operands: &[PdfVal], gs: &mut GraphicsState) {
+    match op {
+        b"g" => {
+            if let Some(gray) = last_f64(operands) {
+                let v = unit_to_u8(gray);
+                gs.fill_rgb = Rgb(v, v, v);
+            }
+        }
+        b"rg" => {
+            if let Some((r, g, b)) = last_three_f64(operands) {
+                gs.fill_rgb = Rgb(unit_to_u8(r), unit_to_u8(g), unit_to_u8(b));
+            }
+        }
+        b"k" => {
+            if let Some((c, m, y, k)) = last_four_f64(operands) {
+                gs.fill_rgb = cmyk_to_rgb(c, m, y, k);
+            }
+        }
+        b"sc" | b"scn" => {
+            let nums: Vec<f64> = operands.iter().filter_map(PdfVal::as_f64).collect();
+            match nums.as_slice() {
+                [gray] => {
+                    let v = unit_to_u8(*gray);
+                    gs.fill_rgb = Rgb(v, v, v);
+                }
+                [r, g, b] => {
+                    gs.fill_rgb = Rgb(unit_to_u8(*r), unit_to_u8(*g), unit_to_u8(*b));
+                }
+                [c, m, y, k] => {
+                    gs.fill_rgb = cmyk_to_rgb(*c, *m, *y, *k);
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn exec_form_xobject(
+    doc: &PdfDoc<'_>,
+    resources: &PdfDict,
+    operands: &[PdfVal],
+    gs: &GraphicsState,
+    media_box: [f64; 4],
+    rotate: i32,
+    form_depth: usize,
+    out: &mut Vec<TextSpan>,
+) {
+    if let Some(xobj_name) = operands.last().and_then(PdfVal::as_name)
+        && let Some(xobjects_val) = doc.resolve_dict_key(resources, b"XObject")
+        && let Some(xobjects) = xobjects_val.as_dict()
+        && let Some(target_ref) = xobjects.get(xobj_name)
+        && let Some(PdfVal::Stream { dict: xdict, raw: xraw }) = doc.resolve(target_ref, 0)
+        && xdict.get(b"Subtype".as_slice()).and_then(PdfVal::as_name) == Some(b"Form")
+        && let Ok(form_bytes) = doc.decode_stream_bytes(&xdict, &xraw)
+    {
+        let mut child_gs = gs.clone();
+        if let Some(mat_val) = doc.resolve_dict_key(&xdict, b"Matrix")
+            && let Some(mat_arr) = mat_val.as_array()
+            && let Some(fm) = pop_matrix6(mat_arr)
+        {
+            child_gs.ctm = mul_matrix(fm, child_gs.ctm);
+        }
+        let mut child_res = resources.clone();
+        if let Some(fres_val) = doc.resolve_dict_key(&xdict, b"Resources")
+            && let Some(fres) = fres_val.as_dict()
+        {
+            merge_resources(&mut child_res, fres);
+        }
+        interpret_stream(doc, &form_bytes, &child_res, child_gs, media_box, rotate, form_depth + 1, out);
     }
 }
 
@@ -448,7 +508,7 @@ fn emit_pdf_string(
     // Detect synthetic oblique shear in `Tm * ctm` (e.g. `[1 0 -0.21 1 ...]`).
     let synthetic_italic = if x_vec_len > 1e-4 && y_vec_len > 1e-4 {
         let cos_angle = (start_trm[0] * start_trm[2] + start_trm[1] * start_trm[3]).abs() / (x_vec_len * y_vec_len);
-        cos_angle >= 0.12 && cos_angle <= 0.85
+        (0.12..=0.85).contains(&cos_angle)
     } else {
         false
     };
@@ -555,7 +615,7 @@ fn last_two_f64(ops: &[PdfVal]) -> Option<(f64, f64)> {
     if ops.len() < 2 {
         return None;
     }
-    Some((ops.get(ops.len() - 2)?.as_f64()?, ops.get(ops.len() - 1)?.as_f64()?))
+    Some((ops.get(ops.len() - 2)?.as_f64()?, ops.last()?.as_f64()?))
 }
 
 fn last_three_f64(ops: &[PdfVal]) -> Option<(f64, f64, f64)> {

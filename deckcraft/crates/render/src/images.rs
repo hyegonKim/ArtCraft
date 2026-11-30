@@ -124,13 +124,16 @@ pub fn decode(bytes: &[u8]) -> Option<image::RgbaImage> {
     decode_at(bytes, crate::metafile::DEFAULT_SIDE)
 }
 
-/// [`decode`], with a metafile drawn with its longer side `side` px.
+/// [`decode`], with a metafile or SVG drawn with its longer side `side` px.
 fn decode_at(bytes: &[u8], side: u32) -> Option<image::RgbaImage> {
     if bytes.len() > 512 << 20 {
         return None;
     }
     if crate::metafile::is_metafile(bytes) {
         return crate::metafile::rasterize(bytes, side);
+    }
+    if crate::svg::is_svg(bytes) {
+        return crate::svg::rasterize(bytes, side);
     }
     decode_raster(bytes, MAX_RGBA)
 }
@@ -184,6 +187,9 @@ fn decode_raster(bytes: &[u8], max: u64) -> Option<image::RgbaImage> {
 pub fn natural_size(bytes: &[u8]) -> Option<(f64, f64)> {
     if crate::metafile::is_metafile(bytes) {
         return None;
+    }
+    if crate::svg::is_svg(bytes) {
+        return crate::svg::natural_size(bytes);
     }
     let (w, h) = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
     if w == 0 || h == 0 {
@@ -339,6 +345,26 @@ pub fn decode_for(bytes: &Arc<Vec<u8>>, want: f64, adj: &PictureAdjust) -> Optio
         return Some(pm);
     }
     let target = 1u32 << bucket;
+    if is_identity_adjust(adj) && crate::svg::is_svg(bytes) {
+        let Some(pm) = crate::svg::rasterize_pixmap(bytes, target) else {
+            with(|c| c.mark_bad(addr, bytes));
+            return None;
+        };
+        let (w, h) = (pm.width(), pm.height());
+        with(|c| {
+            c.clock += 1;
+            let n = w as usize * h as usize * 4;
+            c.bytes += n;
+            c.map.insert(key, Entry { _bytes: bytes.clone(), pm: pm.clone(), stamp: c.clock });
+            while c.bytes > BUDGET && c.map.len() > 1 {
+                let Some(oldest) = c.map.iter().min_by_key(|(_, e)| e.stamp).map(|(k, _)| *k) else { break };
+                if let Some(e) = c.map.remove(&oldest) {
+                    c.bytes = c.bytes.saturating_sub(e.pm.width() as usize * e.pm.height() as usize * 4);
+                }
+            }
+        });
+        return Some(pm);
+    }
     let Some(mut img) = decode_at(bytes, target) else {
         with(|c| c.mark_bad(addr, bytes));
         return None;
@@ -476,9 +502,9 @@ pub(crate) fn gif_pixmap(bytes: &Arc<Vec<u8>>, adj: &PictureAdjust, t: f64) -> O
     a.frames.get(a.at(t).0).cloned()
 }
 
-fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
+fn is_identity_adjust(a: &PictureAdjust) -> bool {
     let sat = a.saturation.unwrap_or(1.0);
-    if a.brightness == 0.0
+    a.brightness == 0.0
         && a.contrast == 0.0
         && sat == 1.0
         && !a.grayscale
@@ -486,9 +512,13 @@ fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
         && a.duotone.is_none()
         && a.bilevel.is_none()
         && !a.alpha_inv
-    {
+}
+
+fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
+    if is_identity_adjust(a) {
         return;
     }
+    let sat = a.saturation.unwrap_or(1.0);
     let duo = duotone_rgb(a);
     let b = a.brightness.clamp(-1.0, 1.0) * 255.0;
     let c = a.contrast.clamp(-1.0, 1.0);
@@ -709,5 +739,65 @@ mod tests {
         let a = decode_anim(&out, &PictureAdjust::default()).expect("animated");
         assert_eq!(a.frames.len(), GIF_MAX_FRAMES);
         assert_eq!(a.ends.len(), GIF_MAX_FRAMES);
+    }
+
+    #[test]
+    fn svg_and_svgz_pictures_render_crisp_vector_shapes_on_slides() {
+        use deckcraft_model::style::PictureFill;
+        use deckcraft_model::{Presentation, Shape, ShapeId, ShapeKind, Xfrm};
+
+        let svg_xml = br##"<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+  <rect x="0" y="0" width="45" height="45" rx="4" fill="#ff2200"/>
+  <circle cx="75" cy="25" r="20" fill="#00cc44"/>
+  <ellipse cx="25" cy="75" rx="18" ry="12" fill="rgb(20, 100, 240)"/>
+  <g transform="translate(55, 55) scale(1.0)">
+    <polygon points="0,0 40,0 20,36" fill="#ffcc00" stroke="#111111" stroke-width="2"/>
+    <polyline points="2,38 20,42 38,38" fill="none" stroke="#ff00aa" stroke-width="3"/>
+    <line x1="0" y1="-4" x2="40" y2="-4" stroke="#222222" stroke-width="2"/>
+  </g>
+  <path d="M 46 46 L 54 46 L 54 54 L 46 54 Z" fill="#8833ff" opacity="0.9"/>
+</svg>"##;
+
+        assert_eq!(natural_size(svg_xml), Some((100.0, 100.0)));
+        let decoded = decode(svg_xml).expect("SVG decodes to RGBA");
+        assert_eq!(decoded.dimensions(), (1024, 1024));
+        // Red rect in upper-left quadrant, green circle in upper-right, transparent gap between shapes
+        assert!(decoded.get_pixel(200, 200).0[0] > 220 && decoded.get_pixel(200, 200).0[3] == 255);
+        assert!(decoded.get_pixel(768, 256).0[1] > 180 && decoded.get_pixel(768, 256).0[3] == 255);
+        assert_eq!(decoded.get_pixel(500, 10).0[3], 0, "unpainted area stays transparent");
+
+        // Gzipped `.svgz` stream (RFC 1952 header + stored DEFLATE block) renders identically
+        let mut svgz = Vec::new();
+        svgz.extend_from_slice(&[0x1F, 0x8B, 0x08, 0x00, 0, 0, 0, 0, 0, 0x03]);
+        svgz.push(0x01); // BFINAL=1, BTYPE=00 (stored)
+        let len = svg_xml.len() as u16;
+        svgz.extend_from_slice(&len.to_le_bytes());
+        svgz.extend_from_slice(&(!len).to_le_bytes());
+        svgz.extend_from_slice(svg_xml);
+        svgz.extend_from_slice(&[0u8; 8]); // CRC32 + ISIZE trailer
+        let decoded_svgz = decode(&svgz).expect("SVGZ decodes");
+        assert_eq!(decoded_svgz.get_pixel(200, 200), decoded.get_pixel(200, 200));
+
+        // Place SVG picture on a slide and render via `render_slide` with transparent background
+        let mut pres = Presentation::default();
+        let media_id = pres.add_media("diagram.svg", "image/svg+xml", svg_xml.to_vec()).expect("media id");
+        let pic_shape = Shape {
+            id: ShapeId(950),
+            xfrm: Some(Xfrm::new(100.0, 80.0, 200.0, 200.0)),
+            kind: ShapeKind::Picture { fill: PictureFill { media: media_id, ..Default::default() } },
+            ..Default::default()
+        };
+        std::sync::Arc::make_mut(&mut pres.slides[0]).shapes.push(pic_shape);
+
+        let slide_img = crate::render_slide(&pres, 0, &crate::RenderOpts { scale: 1.0, transparent_background: true, ..Default::default() });
+        // Outside the picture is transparent; inside the SVG shapes are crisp non-transparent vector pixels
+        assert_eq!(slide_img.pixel(20, 20)[3], 0);
+        let red_px = slide_img.pixel(130, 110);
+        assert!(red_px[0] > 220 && red_px[1] < 60 && red_px[3] == 255, "red rect pixel: {red_px:?}");
+        let green_px = slide_img.pixel(250, 130);
+        assert!(green_px[1] > 180 && green_px[0] < 40 && green_px[3] == 255, "green circle pixel: {green_px:?}");
+        let poly_px = slide_img.pixel(250, 220);
+        assert!(poly_px[0] > 220 && poly_px[1] > 180 && poly_px[3] == 255, "transformed yellow polygon pixel: {poly_px:?}");
     }
 }

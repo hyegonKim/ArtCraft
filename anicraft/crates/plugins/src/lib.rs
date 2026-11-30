@@ -22,10 +22,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod manifest;
+pub mod native;
+pub mod native_vm;
 pub mod registry;
 mod runtime;
 
 pub use manifest::{EaseDecl, ExportFormat, Kind, Manifest, ParamKind, ParamSpec, SelectionNeed};
+pub use native::{
+    AipContoursOutput, NativePluginInspection, aip_corner_anchor, apply_8bf_rgba8, apply_aip_contours, apply_aip_subpaths, inspect_native_plugin,
+    is_native_plugin_bytes,
+};
 pub use registry::{FolderReport, Registry};
 pub use runtime::{ABI_VERSION, EASE_SAMPLES, IMPORT_MODULE, Limits, MAX_EASE_VALUE, Plugin, RunReport, SampledCurve};
 

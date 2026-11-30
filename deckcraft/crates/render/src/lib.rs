@@ -75,6 +75,7 @@ mod raster;
 mod renderer;
 mod slide;
 mod stroke;
+mod svg;
 mod text_draw;
 
 use geometry::shade;

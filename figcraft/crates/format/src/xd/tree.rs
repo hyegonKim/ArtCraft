@@ -624,8 +624,8 @@ fn build_vector_from_bez(ctx: &mut ImportCtx<'_>, mut bez: BezPath, winding: Win
     if ox != 0.0 || oy != 0.0 {
         bez.apply_affine(Affine::translate((-ox, -oy)));
     }
-    let w = bb.width().max(0.01).min(1_000_000.0);
-    let h = bb.height().max(0.01).min(1_000_000.0);
+    let w = bb.width().clamp(0.01, 1_000_000.0);
+    let h = bb.height().clamp(0.01, 1_000_000.0);
     let mut net = VectorNetwork::from_path(&bez);
     for r in &mut net.regions {
         r.winding = winding;

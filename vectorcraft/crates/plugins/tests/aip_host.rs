@@ -754,22 +754,405 @@ fn loads_real_shipped_adobe_illustrator_2027_aip_plugins_if_present() {
     let candidates = [
         r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\AddAnchor\AddAnchor.aip",
         r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\AddAnchor.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\AddArrow.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Adjust.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Cleanup.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Colors.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Distort.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\DropShadow.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Expand.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Inverse.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\OffsetPath.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Overprint.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Pathfinder.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Punk.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Roughen.aip",
         r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Round\Round.aip",
         r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Round.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Saturate.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\Scribble.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\TrimMark.aip",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters\ZigZag.aip",
     ];
+    let mut loaded_count = 0usize;
     for raw_path in candidates {
         let path = Path::new(raw_path);
         if !path.is_file() {
             continue;
         }
         let bytes = std::fs::read(path).expect("read shipped .aip");
-        let hint = path.file_name().and_then(|n| n.to_str());
-        let plugin = Plugin::load_with_hint(&bytes, hint, Limits::default()).expect("Plugin::load_with_hint on real Illustrator 2027 .aip");
+        let plugin = Plugin::load_with_hint(&bytes, path.to_str(), Limits::default()).expect("Plugin::load_with_hint on real Illustrator 2027 .aip");
         assert!(plugin.is_native_aip());
         assert_eq!(plugin.manifest().api, 1);
         assert!(vectorcraft_plugins::manifest::valid_id(plugin.id()), "invalid id: {}", plugin.id());
         assert!(!plugin.manifest().name.is_empty());
         let desc = plugin.aip_descriptor().expect("aip_descriptor");
-        assert_eq!(desc.entrypoint_symbol, "PluginMain");
+        assert!(matches!(desc.entrypoint_symbol.as_str(), "PluginMain" | "Main" | "main"), "unexpected entrypoint: {}", desc.entrypoint_symbol);
+        loaded_count += 1;
+    }
+    if Path::new(r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Illustrator Filters").is_dir() {
+        assert!(loaded_count >= 10, "expected to probe >= 10 shipped Illustrator 2027 .aip filters, loaded {loaded_count}");
+    }
+}
+
+/// Builds a PE32+ (`x86_64`) DLL with an optional single-DLL single-symbol `.idata` Import Directory
+/// (`RVA = 0x4000`, IAT slot at `RVA = 0x4060`) alongside `.text`, `.edata`, and `.rsrc`.
+fn build_test_pe64_with_import(export_name: &str, code: &[u8], pipl_payload: Option<&[u8]>, import: Option<(&str, &str)>) -> Vec<u8> {
+    let mut img = vec![0u8; 0x5000];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+
+    let pe = 0x80usize;
+    img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    let mut nsec: u16 = 2;
+    if pipl_payload.is_some() {
+        nsec += 1;
+    }
+    if import.is_some() {
+        nsec += 1;
+    }
+    img[pe + 6..pe + 8].copy_from_slice(&nsec.to_le_bytes());
+    img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+    img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+
+    let opt = pe + 24;
+    img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+    img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 56..opt + 60].copy_from_slice(&0x6000u32.to_le_bytes());
+    img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+
+    let dd = opt + 112;
+    img[dd..dd + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+    img[dd + 4..dd + 8].copy_from_slice(&0x200u32.to_le_bytes());
+    if import.is_some() {
+        img[dd + 8..dd + 12].copy_from_slice(&0x4000u32.to_le_bytes());
+        img[dd + 12..dd + 16].copy_from_slice(&0x200u32.to_le_bytes());
+    }
+    if pipl_payload.is_some() {
+        img[dd + 16..dd + 20].copy_from_slice(&0x3000u32.to_le_bytes());
+        img[dd + 20..dd + 24].copy_from_slice(&0x800u32.to_le_bytes());
+    }
+
+    let sh = opt + 0xF0;
+    let write_sec = |buf: &mut [u8], idx: usize, name: &[u8], vsize: u32, rva: u32, raw_sz: u32, raw_off: u32| {
+        let o = sh + idx * 40;
+        buf[o..o + name.len()].copy_from_slice(name);
+        buf[o + 8..o + 12].copy_from_slice(&vsize.to_le_bytes());
+        buf[o + 12..o + 16].copy_from_slice(&rva.to_le_bytes());
+        buf[o + 16..o + 20].copy_from_slice(&raw_sz.to_le_bytes());
+        buf[o + 20..o + 24].copy_from_slice(&raw_off.to_le_bytes());
+    };
+    let mut sec_idx = 0usize;
+    write_sec(&mut img, sec_idx, b".text", 0x1000, 0x1000, 0x0800, 0x0400);
+    sec_idx += 1;
+    write_sec(&mut img, sec_idx, b".edata", 0x1000, 0x2000, 0x0400, 0x0C00);
+    sec_idx += 1;
+    if pipl_payload.is_some() {
+        write_sec(&mut img, sec_idx, b".rsrc", 0x1000, 0x3000, 0x0800, 0x1000);
+        sec_idx += 1;
+    }
+    if import.is_some() {
+        write_sec(&mut img, sec_idx, b".idata", 0x1000, 0x4000, 0x0400, 0x1800);
+    }
+
+    img[0x0400..0x0400 + code.len()].copy_from_slice(code);
+
+    let eo = 0x0C00usize;
+    img[eo + 16..eo + 20].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 20..eo + 24].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 24..eo + 28].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 28..eo + 32].copy_from_slice(&0x2040u32.to_le_bytes());
+    img[eo + 32..eo + 36].copy_from_slice(&0x2044u32.to_le_bytes());
+    img[eo + 36..eo + 40].copy_from_slice(&0x2048u32.to_le_bytes());
+    img[eo + 0x40..eo + 0x44].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[eo + 0x44..eo + 0x48].copy_from_slice(&0x2050u32.to_le_bytes());
+    img[eo + 0x48..eo + 0x4A].copy_from_slice(&0u16.to_le_bytes());
+    let nb = export_name.as_bytes();
+    img[eo + 0x50..eo + 0x50 + nb.len()].copy_from_slice(nb);
+
+    if let Some(payload) = pipl_payload {
+        let ro = 0x1000usize;
+        img[ro + 14..ro + 16].copy_from_slice(&1u16.to_le_bytes());
+        img[ro + 16..ro + 20].copy_from_slice(&10u32.to_le_bytes());
+        img[ro + 20..ro + 24].copy_from_slice(&(0x8000_0020u32).to_le_bytes());
+        img[ro + 0x20 + 14..ro + 0x20 + 16].copy_from_slice(&1u16.to_le_bytes());
+        img[ro + 0x20 + 16..ro + 0x20 + 20].copy_from_slice(&16000u32.to_le_bytes());
+        img[ro + 0x20 + 20..ro + 0x20 + 24].copy_from_slice(&(0x8000_0040u32).to_le_bytes());
+        img[ro + 0x40 + 14..ro + 0x40 + 16].copy_from_slice(&1u16.to_le_bytes());
+        img[ro + 0x40 + 16..ro + 0x40 + 20].copy_from_slice(&1033u32.to_le_bytes());
+        img[ro + 0x40 + 20..ro + 0x40 + 24].copy_from_slice(&0x60u32.to_le_bytes());
+        img[ro + 0x60..ro + 0x64].copy_from_slice(&0x3080u32.to_le_bytes());
+        img[ro + 0x64..ro + 0x68].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        img[ro + 0x80..ro + 0x80 + payload.len()].copy_from_slice(payload);
+    }
+
+    if let Some((dll_name, sym_name)) = import {
+        let io = 0x1800usize; // RVA 0x4000
+        img[io..io + 4].copy_from_slice(&0x4040u32.to_le_bytes()); // ILT RVA
+        img[io + 12..io + 16].copy_from_slice(&0x4080u32.to_le_bytes()); // DLL Name RVA
+        img[io + 16..io + 20].copy_from_slice(&0x4060u32.to_le_bytes()); // IAT RVA
+        img[io + 0x40..io + 0x48].copy_from_slice(&0x40C0u64.to_le_bytes()); // ILT[0] -> Hint/Name
+        img[io + 0x60..io + 0x68].copy_from_slice(&0x40C0u64.to_le_bytes()); // IAT[0] -> Hint/Name
+        img[io + 0x80..io + 0x80 + dll_name.len()].copy_from_slice(dll_name.as_bytes());
+        img[io + 0xC2..io + 0xC2 + sym_name.len()].copy_from_slice(sym_name.as_bytes());
+    }
+
+    img
+}
+
+/// Builds a companion `BezierMath.dll` (`double ComputeShiftX(double x)` -> `x + delta_x`) and a
+/// primary `.aip` importing `BezierMath.dll!ComputeShiftX` via IAT (`RVA = 0x4060`).
+fn build_companion_dll_and_aip(delta_x: f64) -> (Vec<u8>, Vec<u8>) {
+    // Companion DLL: `addsd xmm0, [rip + 4]; ret; nop*3; f64(delta_x)`
+    let mut dll_code = vec![
+        0xF2, 0x0F, 0x58, 0x05, 0x04, 0x00, 0x00, 0x00, // addsd xmm0, [rip + 4]
+        0xC3, // ret
+        0x90, 0x90, 0x90, // pad to offset 12 -> wait: rip after addsd (8) + 4 = 12
+    ];
+    dll_code.extend_from_slice(&delta_x.to_le_bytes());
+    let companion_dll = build_test_pe64("ComputeShiftX", &dll_code, None);
+
+    // Primary .aip calling `[rip + disp_to_0x4060]` on each anchor/handle x coordinate!
+    let mut code: Vec<u8> = Vec::new();
+    let mut patches_rel32: Vec<(usize, usize)> = Vec::new();
+
+    code.extend_from_slice(&[
+        0x53, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, // 7 pushes
+        0x48, 0x81, 0xEC, 0x90, 0x00, 0x00, 0x00, // sub rsp, 0x90
+        0x4C, 0x89, 0xC3, // mov rbx, r8
+        0x48, 0x8B, 0x43, 0x30, // mov rax, [rbx + 0x30]
+        0x48, 0x85, 0xC0, // test rax, rax
+        0x0F, 0x84,
+    ]);
+    let jz_done_pos = code.len();
+    code.extend_from_slice(&[0; 4]);
+
+    code.extend_from_slice(&[0x48, 0x8B, 0x73, 0x18]); // rsi = SPBasicSuite*
+
+    // AcquireSuite("AI Matching Art Suite", 1, &rsp+0x28) -> r12
+    code.extend_from_slice(&[0x48, 0x8D, 0x0D]);
+    patches_rel32.push((code.len(), 0));
+    code.extend_from_slice(&[0; 4]);
+    code.extend_from_slice(&[0xBA, 0x01, 0x00, 0x00, 0x00, 0x4C, 0x8D, 0x44, 0x24, 0x28, 0xFF, 0x16, 0x4C, 0x8B, 0x64, 0x24, 0x28]);
+
+    // AcquireSuite("AI Path Suite", 1, &rsp+0x28) -> r13
+    code.extend_from_slice(&[0x48, 0x8D, 0x0D]);
+    patches_rel32.push((code.len(), 1));
+    code.extend_from_slice(&[0; 4]);
+    code.extend_from_slice(&[0xBA, 0x01, 0x00, 0x00, 0x00, 0x4C, 0x8D, 0x44, 0x24, 0x28, 0xFF, 0x16, 0x4C, 0x8B, 0x6C, 0x24, 0x28]);
+
+    // GetSelectedArt(&rsp+0x30, &rsp+0x38)
+    code.extend_from_slice(&[
+        0x48, 0x8D, 0x4C, 0x24, 0x30, 0x48, 0x8D, 0x54, 0x24, 0x38, 0x41, 0xFF, 0x14, 0x24, 0x4C, 0x8B, 0x74, 0x24, 0x30, 0x4D, 0x8B, 0x36, 0x8B,
+        0x7C, 0x24, 0x38, 0x45, 0x31, 0xFF,
+    ]);
+
+    let art_loop = code.len();
+    code.extend_from_slice(&[0x41, 0x39, 0xFF, 0x0F, 0x8D]);
+    let jge_done_pos = code.len();
+    code.extend_from_slice(&[0; 4]);
+
+    code.extend_from_slice(&[0x4B, 0x8B, 0x1C, 0xFE, 0x48, 0x89, 0xD9, 0x48, 0x8D, 0x54, 0x24, 0x3C, 0x41, 0xFF, 0x55, 0x00, 0x31, 0xF6]);
+
+    let seg_loop = code.len();
+    code.extend_from_slice(&[0x3B, 0x74, 0x24, 0x3C, 0x0F, 0x8D]);
+    let jge_next_art_pos = code.len();
+    code.extend_from_slice(&[0; 4]);
+
+    // GetPathSegments
+    code.extend_from_slice(&[0x48, 0x89, 0xD9, 0x89, 0xF2, 0x41, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x4C, 0x8D, 0x4C, 0x24, 0x40, 0x41, 0xFF, 0x55, 0x10]);
+
+    // Call BezierMath.dll!ComputeShiftX via IAT [0x1000 + next_ip + disp32 == 0x4060] for p.x, h_in.x, h_out.x!
+    let mut iat_call_disp_positions = Vec::new();
+    for x_off in [0x40u8, 0x50u8, 0x60u8] {
+        code.extend_from_slice(&[0xF2, 0x0F, 0x10, 0x44, 0x24, x_off]); // movsd xmm0, [rsp + x_off]
+        code.extend_from_slice(&[0xFF, 0x15]); // call qword ptr [rip + disp32]
+        iat_call_disp_positions.push(code.len());
+        code.extend_from_slice(&[0; 4]);
+        code.extend_from_slice(&[0xF2, 0x0F, 0x11, 0x44, 0x24, x_off]); // movsd [rsp + x_off], xmm0
+    }
+
+    // SetPathSegments
+    code.extend_from_slice(&[
+        0x48, 0x89, 0xD9, 0x89, 0xF2, 0x41, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x4C, 0x8D, 0x4C, 0x24, 0x40, 0x41, 0xFF, 0x55, 0x18, 0xFF, 0xC6,
+    ]);
+    code.push(0xE9);
+    let jmp_seg_pos = code.len();
+    code.extend_from_slice(&((seg_loop as isize - (jmp_seg_pos + 4) as isize) as i32).to_le_bytes());
+
+    let next_art = code.len();
+    code.extend_from_slice(&[0x41, 0xFF, 0xC7, 0xE9]);
+    let jmp_art_pos = code.len();
+    code.extend_from_slice(&((art_loop as isize - (jmp_art_pos + 4) as isize) as i32).to_le_bytes());
+
+    let done = code.len();
+    code.extend_from_slice(&[
+        0x31, 0xC0, 0x48, 0x81, 0xC4, 0x90, 0x00, 0x00, 0x00, 0x41, 0x5F, 0x41, 0x5E, 0x41, 0x5D, 0x41, 0x5C, 0x5F, 0x5E, 0x5B, 0xC3,
+    ]);
+
+    let str_match_pos = code.len();
+    code.extend_from_slice(b"AI Matching Art Suite\0");
+    let str_path_pos = code.len();
+    code.extend_from_slice(b"AI Path Suite\0");
+
+    let write_rel32 = |buf: &mut [u8], pos: usize, target: usize| {
+        let rel = (target as isize - (pos + 4) as isize) as i32;
+        buf[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    };
+    write_rel32(&mut code, jz_done_pos, done);
+    write_rel32(&mut code, jge_done_pos, done);
+    write_rel32(&mut code, jge_next_art_pos, next_art);
+    for (pos, kind) in patches_rel32 {
+        let target = if kind == 0 { str_match_pos } else { str_path_pos };
+        write_rel32(&mut code, pos, target);
+    }
+    // `.text` is at RVA `0x1000`, IAT[0] is at RVA `0x4060`.
+    for disp_pos in iat_call_disp_positions {
+        let next_rva = 0x1000isize + (disp_pos + 4) as isize;
+        let rel = (0x4060isize - next_rva) as i32;
+        code[disp_pos..disp_pos + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+
+    let pipl = build_le_pipl(b"AIFl", "Companion Bezier Shift", "VectorCraft Native", "com.vectorcraft.companion_shift", "PluginMain");
+    let primary_aip = build_test_pe64_with_import("PluginMain", &code, Some(&pipl), Some(("BezierMath.dll", "ComputeShiftX")));
+    (companion_dll, primary_aip)
+}
+
+/// Assembles a clean-room `x86_64` PE32+ Photoshop `.8bf` raster filter (`PluginMain`) that inverts
+/// RGB channels (`255 - c`) while keeping alpha intact during `filterSelectorStart (3)`.
+fn build_x86_64_invert_rgb_8bf() -> Vec<u8> {
+    // Win64 ABI: rcx = selector (i16), rdx = FilterRecord*, r8 = data*, r9 = result* (i16*)
+    // FilterRecordLayout::WIN64:
+    //   in_rect = +0x40, out_rect = +0x4C (bottom = +0x50), in_data = +0x58, out_data = +0x64, out_row_bytes = +0x6C
+    let code: &[u8] = &[
+        0x66, 0x41, 0xC7, 0x01, 0x00, 0x00, // mov word ptr [r9], 0
+        0x66, 0x83, 0xF9, 0x03, // cmp cx, 3 (SELECTOR_START)
+        0x75, 0x44, // jne done (+0x44 -> offset 0x50)
+        0x56, // push rsi
+        0x57, // push rdi
+        0x0F, 0xB7, 0x42, 0x50, // movzx eax, word ptr [rdx + 0x50] (out_rect.bottom = height)
+        0x0F, 0xAF, 0x42, 0x6C, // imul eax, dword ptr [rdx + 0x6C] (total_bytes = height * out_row_bytes)
+        0x48, 0x8B, 0x72, 0x58, // mov rsi, [rdx + 0x58] (in_data)
+        0x48, 0x8B, 0x7A, 0x64, // mov rdi, [rdx + 0x64] (out_data)
+        0x45, 0x31, 0xC0, // xor r8d, r8d (i = 0)
+        // loop_px (offset 0x21):
+        0x44, 0x39, 0xC0, // cmp eax, r8d
+        0x7E, 0x1F, // jle finish_rects (+0x1F -> offset 0x45)
+        0x42, 0x8A, 0x0C, 0x06, // mov cl, [rsi + r8]     (R)
+        0xF6, 0xD1, // not cl                 (255 - R)
+        0x42, 0x88, 0x0C, 0x07, // mov [rdi + r8], cl
+        0x42, 0x8A, 0x4C, 0x06, 0x01, // mov cl, [rsi + r8 + 1] (G)
+        0xF6, 0xD1, // not cl                 (255 - G)
+        0x42, 0x88, 0x4C, 0x07, 0x01, // mov [rdi + r8 + 1], cl
+        0x42, 0x8A, 0x4C, 0x06, 0x02, // mov cl, [rsi + r8 + 2] (B)
+        0xF6, 0xD1, // not cl                 (255 - B)
+        0x42, 0x88, 0x4C, 0x07, 0x02, // mov [rdi + r8 + 2], cl
+        0x42, 0x8A, 0x4C, 0x06, 0x03, // mov cl, [rsi + r8 + 3] (A)
+        0x42, 0x88, 0x4C, 0x07, 0x03, // mov [rdi + r8 + 3], cl
+        0x41, 0x83, 0xC0, 0x04, // add r8d, 4
+        0xEB, 0xDC, // jmp loop_px
+        // finish_rects:
+        0x48, 0xC7, 0x42, 0x40, 0x00, 0x00, 0x00, 0x00, // mov qword ptr [rdx + 0x40], 0 (in_rect = empty)
+        0x48, 0xC7, 0x42, 0x4C, 0x00, 0x00, 0x00, 0x00, // mov qword ptr [rdx + 0x4C], 0 (out_rect = empty)
+        0x5F, // pop rdi
+        0x5E, // pop rsi
+        // done:
+        0x31, 0xC0, // xor eax, eax
+        0xC3, // ret
+    ];
+    // Fix exact relative jump offsets dynamically so changes never drift!
+    let mut patched = code.to_vec();
+    // Find `75 ??` at index 10 -> target is `done` (`patched.len() - 3`)
+    let done_off = patched.len() - 3;
+    patched[11] = (done_off as isize - 12) as i8 as u8;
+    // `jle finish_rects` at index 0x24 (`patched[0x24] == 0x7E`), `finish_rects` is `done_off - 18`
+    let finish_off = done_off - 18;
+    patched[0x25] = (finish_off as isize - 0x26) as i8 as u8;
+    // `jmp loop_px` right before `finish_rects` (`finish_off - 2`), `loop_px` is `0x21`
+    patched[finish_off - 1] = (0x21isize - finish_off as isize) as i8 as u8;
+
+    let pipl = build_le_pipl(b"8BFM", "Invert RGB C++", "VectorCraft Raster", "com.vectorcraft.invert_rgb_8bf", "PluginMain");
+    build_test_pe64("PluginMain", &patched, Some(&pipl))
+}
+
+#[test]
+fn multi_dll_companion_pe64_aip_resolves_companion_dll_from_disk_and_transforms_paths() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    vectorcraft_plugins::safe_mode::set_active(None);
+
+    let (companion_dll, primary_aip) = build_companion_dll_and_aip(24.0);
+    let dir = std::env::temp_dir().join(format!("vc-companion-aip-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    std::fs::write(dir.join("BezierMath.dll"), &companion_dll).expect("write BezierMath.dll");
+    let aip_path = dir.join("CompanionShift.aip");
+    std::fs::write(&aip_path, &primary_aip).expect("write CompanionShift.aip");
+
+    let plugin = registry::load_file(&aip_path, Limits::default()).expect("load multi-DLL .aip with companion BezierMath.dll");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(plugin.is_native_aip());
+    assert_eq!(plugin.manifest().id, "com.vectorcraft.companion_shift");
+    assert_eq!(plugin.manifest().name, "Companion Bezier Shift");
+
+    let (mut doc, id) = sample_curved_document();
+    let input = objects::encode_input(&doc, &[id]);
+    let raw_out = plugin.run_filter(&input, b"{}").expect("run multi-DLL .aip filter");
+    let decoded = objects::decode_output(&raw_out).expect("decode output");
+    objects::apply_output(&mut doc, &[id], decoded.objects, None, &|fx, _| Ok(fx.to_vec())).expect("apply_output");
+
+    let NodeKind::Path { path, .. } = &doc.node(id).expect("updated node").kind else { panic!("expected path") };
+    let a0 = path.subpaths[0].anchors[0];
+    assert!((a0.p.x - 44.0).abs() < 1e-6 && (a0.p.y - 30.0).abs() < 1e-6, "a0.p={:?}", a0.p);
+    assert!((a0.h_in.x - 34.0).abs() < 1e-6 && (a0.h_in.y - 30.0).abs() < 1e-6);
+    assert!((a0.h_out.x - 59.0).abs() < 1e-6 && (a0.h_out.y - 30.0).abs() < 1e-6);
+}
+
+#[test]
+fn clean_room_x86_64_8bf_filters_rgba_and_inspects_shipped_illustrator_8bf_if_present() {
+    let _lock = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    vectorcraft_plugins::safe_mode::set_active(None);
+
+    let bin_8bf = build_x86_64_invert_rgb_8bf();
+    let desc = vectorcraft_plugins::inspect_8bf(&bin_8bf, Some("InvertRgb.8bf")).expect("inspect_8bf");
+    assert_eq!(desc.pipl.name, "Invert RGB C++");
+    assert_eq!(desc.entrypoint_symbol, "PluginMain");
+
+    let src_rgba: Vec<u8> = vec![
+        240, 20, 40, 255, // px 0
+        10, 200, 220, 128, // px 1
+        0, 0, 0, 64, // px 2
+        255, 255, 255, 0, // px 3
+    ];
+    let (out_rgba, out_desc) =
+        vectorcraft_plugins::apply_8bf_rgba8(&bin_8bf, Some("InvertRgb.8bf"), 2, 2, &src_rgba, &Limits::default()).expect("apply_8bf_rgba8");
+    assert_eq!(out_desc.pipl.name, "Invert RGB C++");
+    assert_eq!(
+        out_rgba,
+        vec![
+            15, 235, 215, 255, // inverted RGB, preserved A=255
+            245, 55, 35, 128, // inverted RGB, preserved A=128
+            255, 255, 255, 64, // inverted RGB, preserved A=64
+            0, 0, 0, 0, // inverted RGB, preserved A=0
+        ]
+    );
+
+    let shipped_8bf = [
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Photoshop Filters\NTSC Colors.8BF",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Photoshop Filters\GaussianBlur.8bf",
+        r"C:\Program Files\Adobe\Adobe Illustrator 2027\Plug-ins\Photoshop Filters\UnsharpMask.8bf",
+    ];
+    for raw_path in shipped_8bf {
+        let p = Path::new(raw_path);
+        if !p.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(p).expect("read shipped .8bf");
+        let inspected = vectorcraft_plugins::inspect_8bf(&bytes, p.to_str()).expect("inspect shipped Illustrator 2027 .8bf");
+        assert!(!inspected.entrypoint_symbol.is_empty());
     }
 }

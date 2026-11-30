@@ -307,7 +307,7 @@ fn is_informative_sentence(s: &str) -> bool {
     let trimmed = s.trim();
     let chars = trimmed.chars().filter(|c| !c.is_whitespace()).count();
     let words = trimmed.unicode_words().count();
-    chars >= 16 && chars <= 420 && (words >= 4 || trimmed.chars().any(is_cjk_or_hangul))
+    (16..=420).contains(&chars) && (words >= 4 || trimmed.chars().any(is_cjk_or_hangul))
 }
 
 fn is_cjk_or_hangul(c: char) -> bool {

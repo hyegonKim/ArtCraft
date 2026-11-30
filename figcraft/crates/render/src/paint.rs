@@ -203,7 +203,7 @@ fn fallback_video_poster() -> Option<Arc<Pixmap>> {
                         b = 30;
                     }
                     // Centered right-pointing play triangle inside the circle.
-                    if x >= 73 && x <= 91 {
+                    if (73..=91).contains(&x) {
                         let span = (91 - x) as f32 * 0.62;
                         if (y as f32 - 45.0).abs() <= span {
                             r = 245;

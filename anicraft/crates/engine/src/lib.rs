@@ -22,10 +22,12 @@ pub mod cmds_filter;
 mod cmds_frames;
 mod cmds_group;
 mod cmds_hints;
+pub mod cmds_jsfl;
 mod cmds_layer;
 pub mod cmds_library;
 mod cmds_modify;
 mod cmds_motion;
+pub mod cmds_native_plugin;
 pub mod cmds_paint;
 mod cmds_path;
 pub mod cmds_plugin;
@@ -180,10 +182,12 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_width::specs());
     v.extend(cmds_stroke::specs());
     v.extend(cmds_plugin::specs());
+    v.extend(cmds_native_plugin::specs());
     v.extend(cmds_puppet::specs());
     v.extend(cmds_sound::specs());
     v.extend(cmds_actions::specs());
     v.extend(cmds_script::specs());
+    v.extend(cmds_jsfl::specs());
     v
 }
 
@@ -210,8 +214,20 @@ pub use snap::{Accuracy, SnapTo, ViewAids};
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] =
-    &["timeline.", "layer.", "camera.", "bone.", "puppet.", "motion.", "tween.", "frames.", "sound.place", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &[
+    "timeline.",
+    "layer.",
+    "camera.",
+    "bone.",
+    "puppet.",
+    "motion.",
+    "tween.",
+    "frames.",
+    "sound.place",
+    "script.set",
+    "script.clear",
+    "script.run_jsfl",
+];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
 pub const MAX_FRAME: u32 = 100_000;
@@ -1259,6 +1275,8 @@ mod tests_camera;
 mod tests_filter;
 #[cfg(test)]
 mod tests_filter_tracks;
+#[cfg(test)]
+mod tests_native_jsfl;
 #[cfg(test)]
 mod tests_script;
 #[cfg(test)]

@@ -17,6 +17,7 @@ pub mod guard;
 pub mod io;
 pub mod links;
 pub mod math;
+pub mod native_vm;
 pub mod recovery;
 mod reflow;
 pub mod sample;

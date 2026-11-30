@@ -16,6 +16,13 @@ use serde_json::{Map, Value, json};
 use crate::commands::CommandSpec;
 use crate::{EngineError, Result, Session};
 
+#[path = "plugin_cmds/format_8bi.rs"]
+mod format_8bi;
+
+fn has_doc(s: &Session) -> std::result::Result<(), String> {
+    s.active().map(|_| ()).ok_or_else(|| "no document open".into())
+}
+
 /// The smart-filter command id plug-in runs are recorded under.
 pub const RUN: &str = "plugin.run";
 
@@ -333,6 +340,36 @@ pub fn specs() -> Vec<CommandSpec> {
             enabled: crate::filters::has_filterable_layer,
             run,
             journal: true,
+        },
+        CommandSpec {
+            id: "plugin.inspect8bi",
+            label: "Inspect Photoshop .8bi Format Plug-in",
+            menu: &[],
+            shortcut: None,
+            params: r##"{"path":text,"hex":text,"name":text} (path: a .8bi file on native; hex: .8bi binary bytes)"##,
+            enabled: always,
+            run: format_8bi::inspect_8bi,
+            journal: false,
+        },
+        CommandSpec {
+            id: "plugin.import8bi",
+            label: "Import via Photoshop .8bi Plug-in…",
+            menu: &["File", "Import"],
+            shortcut: None,
+            params: r##"{"pluginPath":text,"pluginHex":text,"imagePath":text,"imageHex":text,"target":text} (target: "document" or "layer")"##,
+            enabled: always,
+            run: format_8bi::import_8bi,
+            journal: true,
+        },
+        CommandSpec {
+            id: "plugin.export8bi",
+            label: "Export via Photoshop .8bi Plug-in…",
+            menu: &["File", "Export"],
+            shortcut: None,
+            params: r##"{"pluginPath":text,"pluginHex":text,"outputPath":text,"depth":int}"##,
+            enabled: has_doc,
+            run: format_8bi::export_8bi,
+            journal: false,
         },
     ]
 }

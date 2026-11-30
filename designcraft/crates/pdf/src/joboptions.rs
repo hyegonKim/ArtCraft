@@ -249,11 +249,11 @@ fn decode_text(bytes: &[u8]) -> String {
         return String::from_utf8_lossy(rest).into_owned();
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        let u16s: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u16s: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         return String::from_utf16_lossy(&u16s);
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let u16s: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let u16s: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         return String::from_utf16_lossy(&u16s);
     }
     match std::str::from_utf8(bytes) {
@@ -310,68 +310,39 @@ const KNOWN_KEYS: &[&str] = &[
     "PDFXOutputIntentProfile",
 ];
 
-fn preset_from_dict(mut dict: BTreeMap<String, JobValue>, default_name: &str) -> PdfPreset {
-    let mut p = PdfPreset::high_quality_print();
-    p.name = dict.get("PresetName").and_then(JobValue::as_str).filter(|s| !s.is_empty()).unwrap_or(default_name).to_string();
-
-    if let Some(desc) = dict.get("Description") {
-        match desc {
-            JobValue::Str(s) => p.description = s.clone(),
-            JobValue::Dict(d) => {
-                if let Some(s) = d.get("ENU").or_else(|| d.get("KOR")).or_else(|| d.values().next()).and_then(JobValue::as_str) {
-                    p.description = s.to_string();
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if let Some(level) = dict.get("CompatibilityLevel").and_then(JobValue::as_f64) {
-        p.compatibility_level = level;
-    }
-
-    // Standard resolution: CheckCompliance array first, then boolean flags.
-    p.standard = Standard::None;
+fn resolve_joboptions_standard(dict: &BTreeMap<String, JobValue>) -> Standard {
+    let mut standard = Standard::None;
     if let Some(JobValue::Array(items)) = dict.get("CheckCompliance") {
         for item in items {
             if let Some(name) = item.as_str() {
                 let norm: String = name.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
                 if norm.starts_with("pdfx1a") {
-                    p.standard = Standard::PdfX1a;
+                    standard = Standard::PdfX1a;
                 } else if norm.starts_with("pdfx3") {
-                    p.standard = Standard::PdfX3;
+                    standard = Standard::PdfX3;
                 } else if norm.starts_with("pdfx4") {
-                    p.standard = Standard::PdfX4;
+                    standard = Standard::PdfX4;
                 } else if norm.starts_with("pdfa") {
-                    p.standard = Standard::PdfA2b;
+                    standard = Standard::PdfA2b;
                 }
             }
         }
     }
-    if p.standard == Standard::None {
+    if standard == Standard::None {
         if dict.get("PDFX1aCheck").and_then(JobValue::as_bool) == Some(true) {
-            p.standard = Standard::PdfX1a;
+            standard = Standard::PdfX1a;
         } else if dict.get("PDFX3Check").and_then(JobValue::as_bool) == Some(true) {
-            p.standard = Standard::PdfX3;
+            standard = Standard::PdfX3;
         } else if dict.get("PDFX4Check").and_then(JobValue::as_bool) == Some(true) {
-            p.standard = Standard::PdfX4;
+            standard = Standard::PdfX4;
         } else if dict.get("PDFACompliance").is_some_and(|v| v.as_bool() == Some(true) || v.as_i64().unwrap_or(0) > 0) {
-            p.standard = Standard::PdfA2b;
+            standard = Standard::PdfA2b;
         }
     }
+    standard
+}
 
-    if let Some(b) = dict.get("SpreadControl").and_then(JobValue::as_bool) {
-        p.spreads = b;
-    }
-    if let Some(b) = dict.get("UseDocumentBleed").and_then(JobValue::as_bool) {
-        p.use_document_bleed = b;
-    }
-    for (idx, key) in ["BleedTop", "BleedBottom", "BleedLeft", "BleedRight"].iter().enumerate() {
-        if let Some(v) = dict.get(*key).and_then(JobValue::as_f64) {
-            p.bleed_pt[idx] = v.max(0.0);
-        }
-    }
-
+fn apply_joboptions_marks_and_images(dict: &BTreeMap<String, JobValue>, p: &mut PdfPreset) {
     let mut marks = Marks::NONE;
     if let Some(b) = dict.get("CropMarks").and_then(JobValue::as_bool) {
         marks.crop = b;
@@ -413,6 +384,43 @@ fn preset_from_dict(mut dict: BTreeMap<String, JobValue>, default_name: &str) ->
     if let Some(dpi) = dict.get("MonoImageResolution").and_then(JobValue::as_i64) {
         p.mono_image_dpi = dpi.clamp(72, 4800) as u32;
     }
+}
+
+fn preset_from_dict(mut dict: BTreeMap<String, JobValue>, default_name: &str) -> PdfPreset {
+    let mut p = PdfPreset::high_quality_print();
+    p.name = dict.get("PresetName").and_then(JobValue::as_str).filter(|s| !s.is_empty()).unwrap_or(default_name).to_string();
+
+    if let Some(desc) = dict.get("Description") {
+        match desc {
+            JobValue::Str(s) => p.description = s.clone(),
+            JobValue::Dict(d) => {
+                if let Some(s) = d.get("ENU").or_else(|| d.get("KOR")).or_else(|| d.values().next()).and_then(JobValue::as_str) {
+                    p.description = s.to_string();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(level) = dict.get("CompatibilityLevel").and_then(JobValue::as_f64) {
+        p.compatibility_level = level;
+    }
+
+    p.standard = resolve_joboptions_standard(&dict);
+
+    if let Some(b) = dict.get("SpreadControl").and_then(JobValue::as_bool) {
+        p.spreads = b;
+    }
+    if let Some(b) = dict.get("UseDocumentBleed").and_then(JobValue::as_bool) {
+        p.use_document_bleed = b;
+    }
+    for (idx, key) in ["BleedTop", "BleedBottom", "BleedLeft", "BleedRight"].iter().enumerate() {
+        if let Some(v) = dict.get(*key).and_then(JobValue::as_f64) {
+            p.bleed_pt[idx] = v.max(0.0);
+        }
+    }
+
+    apply_joboptions_marks_and_images(&dict, &mut p);
 
     if let Some(b) = dict.get("IncludeTaggedPDF").and_then(JobValue::as_bool) {
         p.tagged = b;
@@ -794,7 +802,7 @@ impl<'a> PsParser<'a> {
                 if nibbles.len() % 2 == 1 {
                     nibbles.push(0);
                 }
-                let raw: Vec<u8> = nibbles.chunks_exact(2).map(|c| (c[0] << 4) | c[1]).collect();
+                let raw: Vec<u8> = nibbles.as_chunks::<2>().0.iter().map(|c| (c[0] << 4) | c[1]).collect();
                 return Ok(JobValue::Str(decode_ps_string_bytes(&raw)));
             }
             if b.is_ascii_whitespace() {
@@ -814,7 +822,7 @@ impl<'a> PsParser<'a> {
 
 fn decode_ps_string_bytes(bytes: &[u8]) -> String {
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        let u16s: Vec<u16> = rest.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        let u16s: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes(*c)).collect();
         return String::from_utf16_lossy(&u16s);
     }
     match std::str::from_utf8(bytes) {

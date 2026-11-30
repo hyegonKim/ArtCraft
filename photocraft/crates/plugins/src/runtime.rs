@@ -9,7 +9,7 @@ use wasmi::{
 };
 
 use crate::manifest::{Area, Kind, Manifest, printable_name, trim_name};
-use crate::native_vm::{Filter8bfHost, PluginDescriptor, PluginFormat, PluginHostError};
+use crate::native_vm::{CompanionLibrary, Filter8bfHost, PluginDescriptor, PluginFormat, PluginHostError};
 use crate::{Error, Result};
 
 /// The plug-in ABI version this host implements (`pc_abi_version` must return it).
@@ -317,6 +317,12 @@ impl Plugin {
     /// Validates and loads a plug-in module with an optional filename hint (`"Solarize.8bf"`,
     /// `"SwapRB.plugin"`, `"invert.wasm"`).
     pub fn load_with_hint(bytes: &[u8], file_hint: Option<&str>, limits: Limits) -> Result<Plugin> {
+        Self::load_with_companions(bytes, Vec::new(), file_hint, limits)
+    }
+
+    /// Validates and loads a plug-in module with optional companion shared libraries (`.dll`,
+    /// `.dylib`, `.so`) and an optional filename or file-path hint.
+    pub fn load_with_companions(bytes: &[u8], companions: Vec<CompanionLibrary>, file_hint: Option<&str>, limits: Limits) -> Result<Plugin> {
         if bytes.len() > limits.max_module_bytes {
             return Err(Error::Module(format!("module is {} bytes (limit {})", bytes.len(), limits.max_module_bytes)));
         }
@@ -324,7 +330,7 @@ impl Plugin {
             return Self::load_wasm(bytes, limits);
         }
         if crate::native_vm::pe::is_pe_binary(bytes) || crate::native_vm::macho::is_macho_or_fat(bytes) || crate::native_vm::elf::is_elf64(bytes) {
-            return Self::load_native_8bf(bytes, file_hint, limits);
+            return Self::load_native_8bf(bytes, companions, file_hint, limits);
         }
         let msg = "not a WebAssembly binary (missing \\0asm header)";
         Err(Error::Module(match format_hint(bytes) {
@@ -368,9 +374,14 @@ impl Plugin {
         Ok(p)
     }
 
-    fn load_native_8bf(bytes: &[u8], file_hint: Option<&str>, limits: Limits) -> Result<Plugin> {
+    fn load_native_8bf(bytes: &[u8], companions: Vec<CompanionLibrary>, file_hint: Option<&str>, limits: Limits) -> Result<Plugin> {
         if let Some(h) = file_hint {
             let lower = h.trim().to_ascii_lowercase();
+            if lower.ends_with(".8bi") || lower.ends_with(".8ba") || lower.ends_with(".8li") {
+                return Err(Error::Module(
+                    "Photoshop .8bi image format plug-ins are file-format modules (use `plugin.import8bi` / `plugin.export8bi`, not filter install)".into(),
+                ));
+            }
             if lower.ends_with(".8bt") || lower.ends_with(".aex") || lower.ends_with(".prm") || lower.ends_with(".aip") {
                 return Err(Error::Module("unsupported native plug-in extension (expected a Photoshop .8bf/.plugin filter or .wasm module)".into()));
             }
@@ -381,7 +392,7 @@ impl Plugin {
             instruction_budget: limits.fuel_base,
             max_call_depth: limits.max_recursion_depth.clamp(16, 512),
         };
-        let host = Filter8bfHost::from_bytes(bytes.to_vec(), file_hint, vm_limits).map_err(native_err)?;
+        let host = Filter8bfHost::from_bytes_with_companions(bytes.to_vec(), companions, file_hint, vm_limits).map_err(native_err)?;
         if matches!(host.descriptor().pipl.format_hint, Some(PluginFormat::AfterEffectsAex | PluginFormat::PremierePrm | PluginFormat::IllustratorAip)) {
             return Err(Error::Abi(format!("plug-in kind {:?} is not a Photoshop .8bf filter", host.descriptor().pipl.kind_4cc)));
         }

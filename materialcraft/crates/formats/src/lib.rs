@@ -5,6 +5,7 @@ pub mod material;
 pub mod mesh;
 pub mod project;
 pub mod sbs;
+pub mod sbsar;
 mod svg;
 
 mod dds_image;

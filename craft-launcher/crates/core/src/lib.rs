@@ -23,7 +23,7 @@ pub mod time;
 pub mod version;
 
 pub use catalog::{CraftApp, SUITE};
-pub use counterpart::CreativeCategory;
+pub use counterpart::{CreativeCategory, route_file_extension, route_file_path, route_file_to_craft_app};
 pub use creative_hub::HubTab;
 pub use platform::{Arch, Os, PackageKind, Platform};
 pub use release::{Asset, Release};

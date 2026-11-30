@@ -13,10 +13,10 @@ use crate::Session;
 fn grand_total(s: &Session) -> f64 {
     let sh = s.doc().unwrap().wb.active().unwrap();
     for r in 0..15 {
-        if sh.value(CellRef::new(r, 5)) == Value::text("Grand Total") {
-            if let Value::Number(n) = sh.value(CellRef::new(r, 6)) {
-                return n;
-            }
+        if sh.value(CellRef::new(r, 5)) == Value::text("Grand Total")
+            && let Value::Number(n) = sh.value(CellRef::new(r, 6))
+        {
+            return n;
         }
     }
     // Single-value PivotTable with no row field puts header at F1 and sum at F2.

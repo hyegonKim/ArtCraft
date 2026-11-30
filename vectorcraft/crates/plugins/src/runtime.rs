@@ -13,7 +13,9 @@ use wasmi::{
 
 use crate::host::{self, Bridge, Deadline, Host, Report, Run};
 use crate::manifest::{MAX_MANIFEST_BYTES, Manifest, valid_id};
-use crate::native_vm::{AipBezierSegment, AipHost, AipRegistrationProbe, AipSubpath, PluginDescriptor, PluginHostError};
+use crate::native_vm::{
+    AipBezierSegment, AipHost, AipRegistrationProbe, AipSubpath, Filter8bfHost, ImageBuffer8bf, PixelDepth8bf, PluginDescriptor, PluginHostError,
+};
 use crate::permissions::Permission;
 use crate::{Error, Kind, Result};
 
@@ -264,7 +266,14 @@ impl Plugin {
         let host = AipHost::from_bytes(bytes.to_vec(), file_hint, vm_limits).map_err(map_vm_err)?;
         let probe = host.probe_registration().unwrap_or_default();
         let manifest = synthesize_aip_manifest(host.descriptor(), &probe, file_hint)?;
-        let ext = if file_hint.is_some_and(|h| h.to_ascii_lowercase().ends_with(".bundle")) { "bundle" } else { "aip" };
+        let ext = if file_hint.is_some_and(|h| {
+            let lower = h.to_ascii_lowercase();
+            lower.ends_with(".bundle") || lower.contains(".bundle/") || lower.contains(".bundle\\")
+        }) {
+            "bundle"
+        } else {
+            "aip"
+        };
         let hash = crate::permissions::sha256_hex(bytes);
         Ok(Plugin {
             manifest,
@@ -762,4 +771,69 @@ fn run_native_aip(host: &AipHost, input: &[u8], params: &[u8], limits: &Limits, 
         return Err(Error::Limit(format!("output size ({what} is {len} bytes, limit {max})")));
     }
     Ok(out_bytes)
+}
+
+/// Static inspection of a compiled C++ Photoshop `.8bf` / `.plugin` / `.so` raster filter binary
+/// without executing guest code.
+pub fn inspect_8bf(bytes: &[u8], file_hint: Option<&str>) -> Result<PluginDescriptor> {
+    crate::safe_mode::check()?;
+    let limits = Limits::default();
+    if bytes.len() > limits.max_module_bytes {
+        return Err(Error::Module(format!("module is {} bytes (limit {})", bytes.len(), limits.max_module_bytes)));
+    }
+    let vm_limits = crate::native_vm::Limits {
+        max_binary_bytes: limits.max_module_bytes,
+        max_memory_bytes: limits.max_memory_bytes,
+        instruction_budget: limits.fuel_base,
+        max_call_depth: limits.max_recursion_depth.clamp(16, 512),
+    };
+    let host = Filter8bfHost::from_bytes(bytes.to_vec(), file_hint, vm_limits).map_err(map_vm_err)?;
+    Ok(host.descriptor().clone())
+}
+
+/// Executes a compiled C++ Photoshop `.8bf` / `.plugin` / `.so` raster filter on straight `RGBA8`
+/// pixels (`width * height * 4` bytes) in an isolated user-mode VM under `limits`.
+pub fn apply_8bf_rgba8(
+    bytes: &[u8],
+    file_hint: Option<&str>,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    limits: &Limits,
+) -> Result<(Vec<u8>, PluginDescriptor)> {
+    crate::safe_mode::check()?;
+    if bytes.len() > limits.max_module_bytes {
+        return Err(Error::Module(format!("module is {} bytes (limit {})", bytes.len(), limits.max_module_bytes)));
+    }
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| Error::Params("image dimensions overflow".into()))?;
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return Err(Error::Params(format!("expected {expected} RGBA8 bytes for {width}x{height} image, got {}", rgba.len())));
+    }
+    if expected > limits.max_memory_bytes / 4 {
+        return Err(Error::Limit("memory budget (the raster image is too large for the .8bf VM)".into()));
+    }
+    vectorcraft_doc::cancel::check().map_err(|_| Error::Cancelled)?;
+    let deadline = Deadline::new(limits.wall_time_ms);
+    let fuel = limits.fuel_base.saturating_add((rgba.len() as u64).saturating_mul((limits.fuel_per_byte / 16).max(1)));
+    let vm_limits = crate::native_vm::Limits {
+        max_binary_bytes: limits.max_module_bytes,
+        max_memory_bytes: limits.max_memory_bytes,
+        instruction_budget: fuel,
+        max_call_depth: limits.max_recursion_depth.clamp(16, 512),
+    };
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(Vec<u8>, PluginDescriptor)> {
+        let host = Filter8bfHost::from_bytes(bytes.to_vec(), file_hint, vm_limits).map_err(map_vm_err)?;
+        let samples: Vec<f32> = rgba.iter().map(|&b| f32::from(b) / 255.0).collect();
+        let input = ImageBuffer8bf::from_rgba_f32(width, height, samples, PixelDepth8bf::U8).map_err(map_vm_err)?;
+        let out = host.execute_with_limits(&input, vm_limits).map_err(map_vm_err)?;
+        let out_rgba: Vec<u8> = out.samples.iter().map(|&v| if v.is_finite() { (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8 } else { 0 }).collect();
+        Ok((out_rgba, host.descriptor().clone()))
+    }));
+    let res = run.map_err(|_| Error::Trap("the runtime panicked".into()))??;
+    vectorcraft_doc::cancel::check().map_err(|_| Error::Cancelled)?;
+    deadline.check()?;
+    Ok(res)
 }

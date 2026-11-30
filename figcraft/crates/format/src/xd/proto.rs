@@ -130,9 +130,7 @@ fn map_interaction(ctx: &mut ImportCtx<'_>, v: &Value) -> Option<Interaction> {
             Action::ScrollTo { dest, offset: [0.0, oy.clamp(-100_000.0, 100_000.0)] }
         }
         "url" | "openurl" | "hyperlink" => {
-            let Some(url) = str_at(props, "url").or_else(|| str_at(act_obj, "url")).filter(|u| !u.is_empty()) else {
-                return None;
-            };
+            let url = str_at(props, "url").or_else(|| str_at(act_obj, "url")).filter(|u| !u.is_empty())?;
             Action::OpenUrl { url: url.to_string(), new_tab: true }
         }
         "speech" | "audio" | "lottie" => {

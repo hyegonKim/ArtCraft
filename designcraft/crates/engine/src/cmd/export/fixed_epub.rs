@@ -314,7 +314,7 @@ impl<'a> FixedSceneBuilder<'a> {
             if let Some(grad) = resolve_gradient(&self.doc.swatches, &it.fill.swatch) {
                 self.svg_grad_seq += 1;
                 let gid = format!("dcg{}", self.svg_grad_seq);
-                write_svg_gradient(&gid, &grad, &it.fill, it.inner_bounds(), m, &mut gradient_defs);
+                write_svg_gradient(&gid, grad, &it.fill, it.inner_bounds(), m, &mut gradient_defs);
                 format!("url(#{gid})")
             } else {
                 css_color(self.doc, &it.fill.swatch, it.fill.tint).unwrap_or_else(|| "none".into())
@@ -331,7 +331,7 @@ impl<'a> FixedSceneBuilder<'a> {
             let color = if let Some(grad) = resolve_gradient(&self.doc.swatches, &it.stroke.swatch) {
                 self.svg_grad_seq += 1;
                 let gid = format!("dcg{}", self.svg_grad_seq);
-                write_svg_gradient(&gid, &grad, &it.stroke.as_fill(), it.inner_bounds(), m, &mut gradient_defs);
+                write_svg_gradient(&gid, grad, &it.stroke.as_fill(), it.inner_bounds(), m, &mut gradient_defs);
                 Some(format!("url(#{gid})"))
             } else {
                 css_color(self.doc, &it.stroke.swatch, it.stroke.tint)
@@ -893,7 +893,7 @@ fn raster_or_svg_bytes(asset: &designcraft_doc::Asset) -> Option<(String, Vec<u8
     let img = designcraft_images::decode_rgba(data)?;
     let (w, h) = img.dimensions();
     let mut premul = img.into_raw();
-    for px in premul.chunks_exact_mut(4) {
+    for px in premul.as_chunks_mut::<4>().0 {
         let a = u32::from(px[3]);
         if a < 255 {
             px[0] = ((u32::from(px[0]) * a + 127) / 255) as u8;

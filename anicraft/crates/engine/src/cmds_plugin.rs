@@ -91,6 +91,7 @@ pub fn plugin_may_call(id: &str) -> std::result::Result<(), &'static str> {
             // The document's swatches are document data; swatch files are files.
             "swatch" if matches!(id, "swatch.import" | "swatch.export") => Err("plug-ins can't read or write swatch files"),
             "swatch" => Ok(()),
+            "script" if id == "script.run_jsfl" => Err("plug-ins can't run JSFL automation scripts"),
             "plugin" => Err("plug-ins can't install, run or remove plug-ins"),
             "desktop" => Err("plug-ins can't change your applications menu or which app opens your files"),
             "control" => Err("plug-ins can't play the movie"),

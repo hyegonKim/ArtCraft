@@ -317,7 +317,7 @@ fn scan_binary_indb_paths(bytes: &[u8]) -> Option<Book> {
 
     collect_from(&String::from_utf8_lossy(bytes));
     if bytes.len() >= 4 {
-        let u16_le: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        let u16_le: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
         collect_from(&String::from_utf16_lossy(&u16_le));
     }
 

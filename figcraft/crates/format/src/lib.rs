@@ -17,6 +17,7 @@
 //! [`rest`] imports the public REST API file JSON; [`fig`] imports `.fig` files (best effort).
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod ase;
 pub mod fig;
 pub mod jpeg;
 pub mod library;
@@ -633,7 +634,9 @@ fn parse_json(text: &str) -> Result<(Document, Vec<String>, ImageIndex), FormatE
     parse_json_full(text).map(|(doc, issues, imgs, _)| (doc, issues, imgs))
 }
 
-fn parse_json_full(text: &str) -> Result<(Document, Vec<String>, ImageIndex, BTreeMap<String, VideoMeta>), FormatError> {
+type VideoIndex = BTreeMap<String, VideoMeta>;
+
+fn parse_json_full(text: &str) -> Result<(Document, Vec<String>, ImageIndex, VideoIndex), FormatError> {
     let corrupt = |e: serde_json::Error| FormatError::Corrupt(e.to_string());
     let header: Header = serde_json::from_str(text).map_err(corrupt)?;
     if let Some(ver) = header.version

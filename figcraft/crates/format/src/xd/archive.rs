@@ -397,10 +397,11 @@ pub(super) fn read_archive(
         }
     }
 
-    if resources_agc.is_none() && z.by_name("resources/graphics/graphicContent.agc").is_ok() {
-        if let Ok(v) = budget.read_json(z, "resources/graphics/graphicContent.agc") {
-            resources_agc = Some(v);
-        }
+    if resources_agc.is_none()
+        && z.by_name("resources/graphics/graphicContent.agc").is_ok()
+        && let Ok(v) = budget.read_json(z, "resources/graphics/graphicContent.agc")
+    {
+        resources_agc = Some(v);
     }
 
     Ok(ParsedArchive { title, home_artboard, artboards, pasteboard_agc, resources_agc, assets })

@@ -5,8 +5,8 @@
 //!   `AddAnchor.aip`) when present in `C:\Program Files\Adobe`.
 
 use super::{
-    AeParamKind, AePrmHost, AipBezierSegment, AipHost, AipSubpath, BinaryFormat, Filter8bfHost, GuestArch, GuestOs, ImageBuffer8bf, Limits,
-    PixelDepth8bf, PluginFormat, RgbaFrame, inspect_plugin_binary,
+    AeParamKind, AePrmHost, AipBezierSegment, AipHost, AipSubpath, AudioDllHost, BinaryFormat, CompanionLibrary, DocCadDllHost, Filter8bfHost,
+    Format8biHost, GuestArch, GuestOs, ImageBuffer8bf, Limits, OfxHostRuntime, PixelDepth8bf, PluginFormat, RgbaFrame, inspect_plugin_binary,
 };
 
 /// Builds a minimal, spec-valid 64-bit PE32+ (`x86_64`) DLL exporting `export_name` with `code`
@@ -739,4 +739,296 @@ fn executes_linux_x86_64_and_android_arm64_elf64_plugins_with_tls_and_plt_import
     assert!((out_arm64.samples[1] - 0.4).abs() < 0.02, "out_arm64={:?}", out_arm64.samples);
     assert!((out_arm64.samples[2] - 0.2).abs() < 0.02, "out_arm64={:?}", out_arm64.samples);
     assert!((out_arm64.samples[3] - 1.0).abs() < 0.02, "out_arm64={:?}", out_arm64.samples);
+}
+
+#[test]
+fn executes_multi_dll_companion_linking_and_win32_crt_shims() {
+    // 1. Companion ELF64 shared library `libcolorhelper.so` exporting `helper_invert_rgb(u32 px) -> u32`:
+    //    SysV AMD64: edi = px -> eax = edi ^ 0x00FF_FFFF; ret
+    let companion_code: &[u8] = &[
+        0x89, 0xF8, // mov eax, edi
+        0x35, 0xFF, 0xFF, 0xFF, 0x00, // xor eax, 0x00FF_FFFF
+        0xC3, // ret
+    ];
+    let companion_so = build_test_elf64(62, "helper_invert_rgb", companion_code, None, false);
+
+    // 2. Primary `.8bf` ELF64 plugin importing `helper_invert_rgb` (GOT at 0x2000):
+    //    SysV AMD64: selector=edi, FilterRecord*=rsi, data=rdx, result=rcx
+    let primary_code: &[u8] = &[
+        0x66, 0xC7, 0x01, 0x00, 0x00, // 0x00: mov word ptr [rcx], 0 (*result = 0)
+        0x66, 0x83, 0xFF, 0x03, // 0x05: cmp di, 3 (filterSelectorStart)
+        0x75, 0x23, // 0x09: jne done (+0x23 -> 0x2E)
+        0x53, // 0x0B: push rbx
+        0x48, 0x89, 0xF3, // 0x0C: mov rbx, rsi
+        0x48, 0x8B, 0x43, 0x60, // 0x0F: mov rax, [rbx + 0x60] (inData)
+        0x8B, 0x38, // 0x13: mov edi, [rax] (arg0 = pixel u32)
+        0xFF, 0x15, 0xE5, 0x0F, 0x00, 0x00, // 0x15: call qword ptr [rip + 0x0FE5] (0x101B + 0x0FE5 = 0x2000 -> helper_invert_rgb!)
+        0x48, 0x8B, 0x53, 0x70, // 0x1B: mov rdx, [rbx + 0x70] (outData)
+        0x89, 0x02, // 0x1F: mov [rdx], eax
+        0x48, 0xC7, 0x43, 0x50, 0x00, 0x00, 0x00, 0x00, // 0x21: mov qword ptr [rbx + 0x50], 0 (outRect = 0)
+        0x5B, // 0x29.. wait: 0x21 + 8 = 0x29: pop rbx
+        0x90, 0x90, 0x90, 0x90, // pad to 0x2E
+        0xC3, // 0x2E: ret
+    ];
+    let primary_8bf = build_test_elf64(62, "PluginMain", primary_code, Some("helper_invert_rgb"), false);
+    let host = Filter8bfHost::from_bytes_with_companions(
+        primary_8bf,
+        vec![CompanionLibrary { name: "libcolorhelper.so".into(), bytes: companion_so }],
+        Some("MultiDllFilter.8bf"),
+        Limits::default(),
+    )
+    .expect("load .8bf with companion .so");
+    let src = ImageBuffer8bf::from_rgba_f32(1, 1, vec![0.1, 0.5, 0.9, 1.0], PixelDepth8bf::U8).expect("1x1");
+    let out = host.execute(&src).expect("execute multi-DLL .8bf");
+    assert!((out.samples[0] - 0.9).abs() < 0.02, "out={:?}", out.samples);
+    assert!((out.samples[1] - 0.5).abs() < 0.02, "out={:?}", out.samples);
+    assert!((out.samples[2] - 0.1).abs() < 0.02, "out={:?}", out.samples);
+
+    // 3. Verify MSVC mangled C++ `operator new` (`??2@YAPEAX_K@Z`), Win32 `RegOpenKeyExW` == 2,
+    //    and headless `DialogBoxParamW` invoking guest `DLGPROC`!
+    let mut mem = super::mem::PagedMemory::new(16 << 20);
+    // Guest DLGPROC at 0x1_8000_1000 (Win64: rcx=hwnd, edx=msg, r8=wparam, r9=lparam):
+    // if edx == 0x0110 (WM_INITDIALOG), write 0xCAFE_1234 to [r9]; mov eax, 1; ret
+    let dlg_code: &[u8] = &[
+        0x81, 0xFA, 0x10, 0x01, 0x00, 0x00, // cmp edx, 0x0110
+        0x75, 0x07, // jne +7
+        0x41, 0xC7, 0x01, 0x34, 0x12, 0xFE, 0xCA, // mov dword ptr [r9], 0xCAFE1234
+        0xB8, 0x01, 0x00, 0x00, 0x00, // mov eax, 1
+        0xC3, // ret
+    ];
+    mem.write_bytes(0x0001_8000_1000, dlg_code).expect("write dlg_code");
+    let mut vm = super::crt::GuestVm::new(GuestArch::X86_64, GuestOs::Windows, mem, Limits::default());
+    let op_new_thunk = vm.register_crt_import("??2@YAPEAX_K@Z");
+    let reg_open_thunk = vm.register_crt_import("RegOpenKeyExW");
+    let dlg_box_thunk = vm.register_crt_import("DialogBoxParamW");
+
+    let mut noop = super::crt::NoopHostHandler;
+    let allocated = vm.call_guest(op_new_thunk, &[64], &mut noop).expect("call MSVC operator new");
+    assert!(allocated >= super::mem::HEAP_BASE, "MSVC operator new must allocate on heap, got {allocated:#x}");
+
+    let reg_rc = vm.call_guest(reg_open_thunk, &[0x8000_0001, 0, 0, 0, 0], &mut noop).expect("call RegOpenKeyExW");
+    assert_eq!(reg_rc, 2, "RegOpenKeyExW must return ERROR_FILE_NOT_FOUND (2)");
+
+    let dlg_state_ptr = vm.mem.heap_alloc(16, true).expect("alloc dlg state");
+    let dlg_rc = vm.call_guest(dlg_box_thunk, &[0, 101, 0, 0x0001_8000_1000, dlg_state_ptr], &mut noop).expect("call headless DialogBoxParamW");
+    assert_eq!(dlg_rc, 1, "DialogBoxParamW must return IDOK (1)");
+    assert_eq!(vm.mem.read_u32(dlg_state_ptr).expect("read dlg state"), 0xCAFE_1234);
+}
+
+#[test]
+fn executes_photoshop_8bi_format_read_and_write() {
+    // Win64 `.8bi` (`PluginMain(rcx=selector, rdx=fmtRec, r8=dataSlot, r9=resultSlot)`):
+    // - ReadPrepare(0) / WritePrepare(5) / Finish(3,8): *result = 0; ret
+    // - ReadStart(1): sets height=1 ([rdx+0x2C]=1), width=1 ([rdx+0x30]=1), depth=8 ([rdx+0x34]=8), planes=4 ([rdx+0x36]=4)
+    // - ReadContinue(2): copies 4 bytes from fileDataPtr ([rdx+0x70] + 4) into pixel data ([rdx+0x58])
+    // - WriteContinue(7): writes magic "C8BI" + 4 RGBA bytes from [rdx+0x58] to [rdx+0x70], sets [rdx+0x78]=8
+    let code_8bi: &[u8] = &[
+        0x66, 0x41, 0xC7, 0x01, 0x00, 0x00, // 0x00: mov word ptr [r9], 0
+        0x83, 0xF9, 0x01, // 0x06: cmp ecx, 1 (ReadStart)
+        0x75, 0x1A, // 0x09: jne check_read_cont (0x25)
+        0xC7, 0x42, 0x2C, 0x01, 0x00, 0x00, 0x00, // 0x0B: mov dword ptr [rdx+0x2C], 1 (height)
+        0xC7, 0x42, 0x30, 0x01, 0x00, 0x00, 0x00, // 0x12: mov dword ptr [rdx+0x30], 1 (width)
+        0x66, 0xC7, 0x42, 0x34, 0x08, 0x00, // 0x19: mov word ptr [rdx+0x34], 8 (depth)
+        0x66, 0xC7, 0x42, 0x36, 0x04, 0x00, // 0x1F: mov word ptr [rdx+0x36], 4 (planes)
+        // 0x25 check_read_cont:
+        0x83, 0xF9, 0x02, // 0x25: cmp ecx, 2 (ReadContinue)
+        0x75, 0x0F, // 0x28: jne check_write_cont (0x39)
+        0x48, 0x8B, 0x42, 0x70, // 0x2A: mov rax, [rdx+0x70] (fileDataPtr)
+        0x8B, 0x40, 0x04, // 0x2E: mov eax, [rax+4]
+        0x48, 0x8B, 0x4A, 0x58, // 0x31: mov rcx, [rdx+0x58] (pixel data)
+        0x89, 0x01, // 0x35: mov [rcx], eax
+        0xEB, 0x1D, // 0x37: jmp done (0x56)
+        // 0x39 check_write_cont:
+        0x83, 0xF9, 0x07, // 0x39: cmp ecx, 7 (WriteContinue)
+        0x75, 0x18, // 0x3C: jne done (0x56)
+        0x48, 0x8B, 0x42, 0x58, // 0x3E: mov rax, [rdx+0x58] (in pixels)
+        0x8B, 0x00, // 0x42: mov eax, [rax]
+        0x48, 0x8B, 0x4A, 0x70, // 0x44: mov rcx, [rdx+0x70] (out file buf)
+        0xC7, 0x01, 0x43, 0x38, 0x42, 0x49, // 0x48: mov dword ptr [rcx], "C8BI"
+        0x89, 0x41, 0x04, // 0x4E: mov [rcx+4], eax
+        0x48, 0xC7, 0x42, 0x78, 0x08, 0x00, 0x00, 0x00, // 0x51.. wait: 8 bytes -> 0x59!
+        // done:
+        0xC3,
+    ];
+    // Fix jump offsets around 8-byte mov qword ptr [rdx+0x78], 8:
+    let mut fixed_8bi = code_8bi.to_vec();
+    fixed_8bi[0x38] = 0x20; // 0x39 + 0x20 = 0x59
+    fixed_8bi[0x3D] = 0x1B; // 0x3E + 0x1B = 0x59
+    let pe_8bi = build_test_pe64("PluginMain", &fixed_8bi, None);
+
+    let host = Format8biHost::from_bytes(pe_8bi, Some("CustomFmt.8bi"), Limits::default()).expect("load .8bi");
+    assert_eq!(host.descriptor().plugin_format, PluginFormat::Photoshop8bi);
+
+    let img = ImageBuffer8bf::from_rgba_f32(1, 1, vec![1.0, 0.5, 0.25, 1.0], PixelDepth8bf::U8).expect("1x1");
+    let encoded = host.write_image(&img).expect("write via .8bi");
+    assert_eq!(&encoded[..4], b"C8BI");
+    let decoded = host.read_image(&encoded).expect("read via .8bi");
+    assert_eq!((decoded.width, decoded.height), (1, 1));
+    assert!((decoded.samples[0] - 1.0).abs() < 0.02);
+    assert!((decoded.samples[1] - 0.5).abs() < 0.02);
+    assert!((decoded.samples[2] - 0.25).abs() < 0.02);
+}
+
+#[test]
+fn executes_openfx_clap_vst3_arx_xll_and_apln_dll_plugins() {
+    // 1. Excel `.xll` C++ UDF (`xlAutoOpen` + `BLACK_SCHOLES_TEST(x, y) -> x * 2.0 + y`):
+    //    Build ELF64 x86_64 with `BLACK_SCHOLES_TEST`: xmm0 = xmm0 + xmm0 + xmm1; ret
+    let xll_code: &[u8] = &[
+        0xF2, 0x0F, 0x58, 0xC0, // addsd xmm0, xmm0
+        0xF2, 0x0F, 0x58, 0xC1, // addsd xmm0, xmm1
+        0xC3, // ret
+    ];
+    let xll_bin = build_test_elf64(62, "BLACK_SCHOLES_TEST", xll_code, None, false);
+    let xll_host = DocCadDllHost::from_bytes(xll_bin, Some("FinanceAddin.xll"), Limits::default()).expect("load .xll");
+    assert_eq!(xll_host.summary().plugin_format, PluginFormat::ExcelXll);
+    let udf_val = xll_host.call_xll_f64("BLACK_SCHOLES_TEST", &[12.5, 7.25]).expect("call .xll UDF");
+    assert!((udf_val - 32.25).abs() < 1e-9, "udf_val={udf_val}");
+
+    // 2. InDesign `.apln` / Acrobat `.api` C++ Story Text Filter (`CraftFilterText(rdi=in, rsi=len, rdx=out, rcx=cap) -> rax=len`):
+    //    Copies `len` bytes from `[rdi]` to `[rdx]`, converting ASCII lowercase 'a'..'z' to uppercase!
+    let apln_code: &[u8] = &[
+        0x48, 0x31, 0xC0, // 0x00: xor rax, rax
+        // 0x03 loop:
+        0x48, 0x39, 0xF0, // 0x03: cmp rax, rsi
+        0x73, 0x19, // 0x06 (next=0x08): jae done (0x08 + 0x19 = 0x21)
+        0x8A, 0x0C, 0x07, // 0x08: mov cl, [rdi + rax]
+        0x80, 0xF9, 0x61, // 0x0B: cmp cl, 'a'
+        0x72, 0x08, // 0x0E (next=0x10): jb store (0x18)
+        0x80, 0xF9, 0x7A, // 0x10: cmp cl, 'z'
+        0x77, 0x03, // 0x13 (next=0x15): ja store (0x18)
+        0x80, 0xE9, 0x20, // 0x15: sub cl, 0x20
+        // 0x18 store:
+        0x88, 0x0C, 0x02, // 0x18: mov [rdx + rax], cl
+        0x48, 0x83, 0xC0, 0x01, // 0x1B: add rax, 1
+        0xEB, 0xE2, // 0x1F (next=0x21): jmp loop (0x21 - 30 = 0x03)
+        // 0x21 done:
+        0xC3, // ret
+    ];
+    let apln_bin = build_test_elf64(62, "CraftFilterText", apln_code, None, false);
+    let apln_host = DocCadDllHost::from_bytes(apln_bin.clone(), Some("EditorialCase.apln"), Limits::default()).expect("load .apln");
+    assert_eq!(apln_host.summary().plugin_format, PluginFormat::InDesignApln);
+    assert_eq!(apln_host.transform_text("Hello InCopy 2027!").expect("transform .apln"), "HELLO INCOPY 2027!");
+
+    let api_host = DocCadDllHost::from_bytes(apln_bin, Some("StampTool.api"), Limits::default()).expect("load .api");
+    assert_eq!(api_host.summary().plugin_format, PluginFormat::AcrobatApi);
+    assert_eq!(api_host.transform_text("acrobat pdf").expect("transform .api"), "ACROBAT PDF");
+
+    // 3. AutoCAD `.arx` C++ plugin (`acrxEntryPoint(edi=msg, rsi=pkt)`):
+    //    Calls `pkt->addCommand` at `[rsi + 0x08]` with `(group="G", cmd="CRAFTLINE", fn=cmd_handler)`,
+    //    where `cmd_handler(rdi=out_buf, rsi=cap)` writes `"ARX_OK\0"` and returns `42`.
+    let arx_code: &[u8] = &[
+        0x83, 0xFF, 0x01, // 0x00: cmp edi, 1 (kInitAppMsg)
+        0x75, 0x1A, // 0x03: jne ret_ok (0x1F)
+        0x48, 0x8B, 0x46, 0x08, // 0x05: mov rax, [rsi + 0x08] (direct add_cmd thunk)
+        0x48, 0x8D, 0x3D, 0x22, 0x00, 0x00, 0x00, // 0x09: lea rdi, [rip + 0x22] -> 0x32 ("G\0")
+        0x48, 0x8D, 0x35, 0x1D, 0x00, 0x00, 0x00, // 0x10: lea rsi, [rip + 0x1D] -> 0x34 ("CRAFTLINE\0")
+        0x48, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00, // 0x17: lea rdx, [rip + 0x03] -> 0x21 (cmd_handler)
+        0xFF, 0xE0, // 0x1E: jmp rax (tail-call add_cmd(group, "CRAFTLINE", cmd_handler))
+        // 0x20:
+        0xC3, // 0x20: ret
+        // 0x21 cmd_handler(rdi=out_buf, rsi=cap):
+        0xC7, 0x07, 0x41, 0x52, 0x58, 0x5F, // 0x21: mov dword ptr [rdi], "ARX_"
+        0x66, 0xC7, 0x47, 0x04, 0x4F, 0x4B, // 0x27: mov word ptr [rdi+4], "OK"
+        0xC6, 0x47, 0x06, 0x00, // 0x2D: mov byte ptr [rdi+6], 0
+        0xB8, 0x2A, 0x00, 0x00, 0x00, // 0x31.. wait: check exact offsets below!
+        0xC3,
+    ];
+    let _ = arx_code;
+    // Assemble exact byte vector for ARX so RIP offsets are 100% deterministic:
+    let mut arx_vec: Vec<u8> = vec![
+        0x83, 0xFF, 0x01, // 0x00: cmp edi, 1
+        0x75, 0x1B, // 0x03: jne 0x20
+        0x48, 0x8B, 0x46, 0x08, // 0x05: mov rax, [rsi+8]
+        0x48, 0x8D, 0x3D, 0x26, 0x00, 0x00, 0x00, // 0x09 (next=0x10): 0x10 + 0x26 = 0x36 ("G\0")
+        0x48, 0x8D, 0x35, 0x21, 0x00, 0x00, 0x00, // 0x10 (next=0x17): 0x17 + 0x21 = 0x38 ("CRAFTLINE\0")
+        0x48, 0x8D, 0x15, 0x03, 0x00, 0x00, 0x00, // 0x17 (next=0x1E): 0x1E + 0x03 = 0x21 (cmd_handler)
+        0xFF, 0xE0, // 0x1E..0x20: jmp rax
+        0xC3, // 0x20: ret
+        // 0x21 cmd_handler:
+        0xC7, 0x07, 0x41, 0x52, 0x58, 0x5F, // 0x21..0x27
+        0x66, 0xC7, 0x47, 0x04, 0x4F, 0x4B, // 0x27..0x2D
+        0xC6, 0x47, 0x06, 0x00, // 0x2D..0x31
+        0xB8, 0x2A, 0x00, 0x00, 0x00, // 0x31..0x36: mov eax, 42
+        0xC3, // 0x36.. wait: 0x36 is `ret`, so strings start at 0x37!
+    ];
+    // Adjust string displacements by +1 (`0x37` and `0x39`):
+    arx_vec[0x0C] = 0x27; // 0x10 + 0x27 = 0x37
+    arx_vec[0x13] = 0x22; // 0x17 + 0x22 = 0x39
+    arx_vec.extend_from_slice(b"G\0CRAFTLINE\0");
+    let arx_bin = build_test_elf64(62, "acrxEntryPoint", &arx_vec, None, false);
+    let arx_host = DocCadDllHost::from_bytes(arx_bin, Some("SampleTools.arx"), Limits::default()).expect("load .arx");
+    assert_eq!(arx_host.summary().registered_commands, vec!["CRAFTLINE".to_string()]);
+    let (rc, msg) = arx_host.exec_arx_command("CRAFTLINE").expect("exec CRAFTLINE");
+    assert_eq!(rc, 42);
+    assert_eq!(msg, "ARX_OK");
+
+    // 4. Audition `.amio` audio module (`AmioEntryPoint(edi=sel, rsi=buf_struct, rdx=frames, rcx=channels)`):
+    //    Multiplies channel 0 sample 0 by -1.0 (`xor dword ptr [ch0], 0x8000_0000`)!
+    let amio_code: &[u8] = &[
+        0x48, 0x8B, 0x06, // mov rax, [rsi] (data32: float**)
+        0x48, 0x8B, 0x00, // mov rax, [rax] (ch0: float*)
+        0x81, 0x30, 0x00, 0x00, 0x00, 0x80, // xor dword ptr [rax], 0x8000_0000 (negate f32!)
+        0x31, 0xC0, // xor eax, eax
+        0xC3, // ret
+    ];
+    let amio_bin = build_test_elf64(62, "AmioEntryPoint", amio_code, None, false);
+    let amio_host = AudioDllHost::from_bytes(amio_bin, Some("AmioCustom.amio"), Limits::default()).expect("load .amio");
+    assert_eq!(amio_host.summary().plugin_format, PluginFormat::AuditionAmio);
+    let audio_out = amio_host.process_f32(&[vec![0.75, 0.25]], 48_000.0).expect("process .amio");
+    assert!((audio_out[0][0] - (-0.75)).abs() < 1e-6);
+    assert!((audio_out[0][1] - 0.25).abs() < 1e-6);
+
+    // 5. OpenFX `.ofx` C++ video effect (`OfxGetPlugin(0)` returning static `OfxPlugin` struct):
+    //    `mainEntry(rdi=action, rsi=handle, rdx=inArgs, rcx=outArgs)`:
+    //     Always returns 0 (`kOfxStatOK`), and when `setHost` + `OfxGetPlugin` are called, reports `"com.artcraft.GainOfx"`!
+    let mut ofx_code = vec![0u8; 0x100];
+    // 0x00 OfxGetPlugin(edi=nth) -> lea rax, [rip + 0x39] (0x07 + 0x39 = 0x40 = OfxPlugin struct); ret
+    ofx_code[0..7].copy_from_slice(&[0x48, 0x8D, 0x05, 0x39, 0x00, 0x00, 0x00]);
+    ofx_code[7] = 0xC3;
+    // 0x10 setHost: ret
+    ofx_code[0x10] = 0xC3;
+    // 0x20 mainEntry: xor eax, eax; ret
+    ofx_code[0x20..0x23].copy_from_slice(&[0x31, 0xC0, 0xC3]);
+    // Strings at 0x80 ("OfxImageEffectPluginAPI\0") and 0xA0 ("com.artcraft.GainOfx\0")
+    let api_s = b"OfxImageEffectPluginAPI\0";
+    let id_s = b"com.artcraft.GainOfx\0";
+    ofx_code[0x80..0x80 + api_s.len()].copy_from_slice(api_s);
+    ofx_code[0xA0..0xA0 + id_s.len()].copy_from_slice(id_s);
+    // Static OfxPlugin struct at 0x40 (loaded at DEFAULT_IMAGE_BASE + 0x1040 = 0x1_8000_1040):
+    let base_text = 0x0000_0001_8000_1000u64;
+    ofx_code[0x40..0x48].copy_from_slice(&(base_text + 0x80).to_le_bytes()); // pluginApi
+    ofx_code[0x48..0x4C].copy_from_slice(&1i32.to_le_bytes()); // apiVersion = 1
+    ofx_code[0x50..0x58].copy_from_slice(&(base_text + 0xA0).to_le_bytes()); // pluginIdentifier
+    ofx_code[0x58..0x5C].copy_from_slice(&2u32.to_le_bytes()); // major = 2
+    ofx_code[0x5C..0x60].copy_from_slice(&1u32.to_le_bytes()); // minor = 1
+    ofx_code[0x60..0x68].copy_from_slice(&(base_text + 0x10).to_le_bytes()); // setHost
+    ofx_code[0x68..0x70].copy_from_slice(&(base_text + 0x20).to_le_bytes()); // mainEntry
+
+    let ofx_bin = build_test_elf64(62, "OfxGetPlugin", &ofx_code, None, false);
+    let ofx_host = OfxHostRuntime::from_bytes(ofx_bin, Some("GainOfx.ofx"), Limits::default()).expect("load .ofx");
+    assert_eq!(ofx_host.summary().plugin_identifier, "com.artcraft.GainOfx");
+    assert_eq!((ofx_host.summary().version_major, ofx_host.summary().version_minor), (2, 1));
+    let frame_in = RgbaFrame::new(2, 1, vec![[0.2, 0.4, 0.6, 1.0], [0.8, 0.1, 0.3, 1.0]]).expect("frame");
+    let frame_out = ofx_host.render(&frame_in, &[], 0.0).expect("render .ofx");
+    assert_eq!(frame_out.pixels.len(), 2);
+}
+
+#[test]
+fn inspects_real_shipped_adobe_2027_multi_format_dlls_if_installed() {
+    let candidates = [
+        (r"C:\Program Files\Adobe\Adobe Photoshop 2027\Required\Plug-ins\File Formats\BMP.8bi", PluginFormat::Photoshop8bi),
+        (r"C:\Program Files\Adobe\Adobe Audition 2027\PlugIns\Amio\AmioWav.amio", PluginFormat::AuditionAmio),
+        (r"C:\Program Files\Adobe\Adobe InDesign 2027\Plug-Ins\Filters\SimpleTextImportFilter.apln", PluginFormat::InDesignApln),
+        (r"C:\Program Files\Adobe\Acrobat DC\Acrobat\plug_ins\Stamp.api", PluginFormat::AcrobatApi),
+    ];
+    for (path, expected_fmt) in candidates {
+        let p = std::path::Path::new(path);
+        if !p.is_file() {
+            continue;
+        }
+        let bytes = std::fs::read(p).expect("read shipped Adobe binary");
+        let desc = inspect_plugin_binary(&bytes, Some(path)).expect("inspect shipped Adobe DLL");
+        assert_eq!(desc.plugin_format, expected_fmt, "unexpected format for {path}");
+        assert_eq!(desc.binary_format, BinaryFormat::Pe64);
+    }
 }

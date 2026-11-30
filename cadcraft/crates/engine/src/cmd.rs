@@ -4,6 +4,7 @@
 pub(crate) mod annoscale;
 mod annotate;
 mod array;
+mod arx;
 mod audit;
 pub(crate) mod blocks;
 pub mod clipboard;
@@ -214,6 +215,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(constraints::specs());
         v.extend(solid3d::specs());
         v.extend(lisp::specs());
+        v.extend(arx::specs());
         v
     })
 }

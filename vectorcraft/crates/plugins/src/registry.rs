@@ -186,12 +186,18 @@ pub fn is_plugin_extension(ext: &std::ffi::OsStr) -> bool {
     PLUGIN_EXTENSIONS.iter().any(|allowed| ext.eq_ignore_ascii_case(allowed))
 }
 
-/// Resolves a macOS CFBundle directory (`Foo.aip/Contents/MacOS/Foo` or `Foo.bundle/Contents/MacOS/...`)
-/// to its inner Mach-O executable file when `path` is a bundle directory on disk.
+/// Resolves a macOS CFBundle directory (`Foo.aip/Contents/MacOS/Foo`, `Foo.bundle/Contents/MacOS/...`,
+/// or `Foo.plugin/Contents/MacOS/...`) to its inner Mach-O executable file when `path` is a bundle
+/// directory on disk.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn resolve_bundle_executable(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let ext = path.extension()?;
-    if !(ext.eq_ignore_ascii_case("aip") || ext.eq_ignore_ascii_case("bundle")) || !path.is_dir() {
+    if !(ext.eq_ignore_ascii_case("aip")
+        || ext.eq_ignore_ascii_case("bundle")
+        || ext.eq_ignore_ascii_case("plugin")
+        || ext.eq_ignore_ascii_case("8bf"))
+        || !path.is_dir()
+    {
         return None;
     }
     let macos_dir = path.join("Contents").join("MacOS");
@@ -223,7 +229,7 @@ pub fn load_file(path: &std::path::Path, limits: Limits) -> Result<Plugin> {
     let f = std::fs::File::open(&target).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
     let mut bytes = Vec::new();
     f.take(limits.max_module_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| Error::Io(format!("{}: {e}", path.display())))?;
-    let hint = path.file_name().and_then(|n| n.to_str());
+    let hint = target.to_str().or_else(|| path.file_name().and_then(|n| n.to_str()));
     Ok(Plugin::load_with_hint(&bytes, hint, limits)?.with_source(path.display().to_string()))
 }
 

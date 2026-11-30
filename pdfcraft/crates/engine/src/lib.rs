@@ -12,6 +12,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod acrobat_api_plugin;
 pub mod actions;
 pub mod autotag;
 mod bookmarks;
@@ -39,6 +40,7 @@ mod layers;
 pub mod links;
 mod live_scripts;
 pub mod model3d;
+pub mod native_vm;
 mod object_clip;
 pub mod ocr;
 mod open;
@@ -74,6 +76,7 @@ mod xfa_form;
 
 use std::sync::Arc;
 
+pub use acrobat_api_plugin::{execute_plugin_command, inspect_acrobat_api_plugin, inspect_acrobat_api_plugin_path, run_acrobat_api_text_filter};
 pub use links::{
     MAX_REMOTE_DOCUMENT_BYTES, RemoteDocumentPathError, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
 };

@@ -17,6 +17,7 @@ pub mod feature_names;
 pub mod file_access;
 pub mod inspect;
 pub mod io;
+pub mod native_vm;
 pub mod score;
 
 use serde_json::{Value, json};

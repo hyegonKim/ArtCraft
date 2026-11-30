@@ -246,17 +246,15 @@ fn parse_pattern_fill(fill: &Value, ctx: &mut ImportCtx<'_>) -> Option<Paint> {
         || str_at(pat, "mediaType").is_some_and(|m| m.starts_with("video"))
         || ctx.asset_mime(uid).is_some_and(|m| m.starts_with("video/"));
 
-    if is_video_hint {
-        if let Some((vhash, phash)) = ctx.load_video_asset(uid, poster_uid) {
-            let mut vp = VideoPaint::new(vhash, Some(phash), scale_mode);
-            vp.scale = tile_scale;
-            if let Some(u) = ux {
-                vp.autoplay = bool_at(u, "autoplay").or_else(|| bool_at(u, "autoPlay")).unwrap_or(true);
-                vp.loop_playback = bool_at(u, "loop").or_else(|| bool_at(u, "loopPlayback")).unwrap_or(true);
-                vp.muted = bool_at(u, "muted").unwrap_or(false);
-            }
-            return Some(Paint { kind: PaintKind::Video(vp), opacity: 1.0, visible: true, blend: BlendMode::Normal, color_alpha: 1.0 });
+    if is_video_hint && let Some((vhash, phash)) = ctx.load_video_asset(uid, poster_uid) {
+        let mut vp = VideoPaint::new(vhash, Some(phash), scale_mode);
+        vp.scale = tile_scale;
+        if let Some(u) = ux {
+            vp.autoplay = bool_at(u, "autoplay").or_else(|| bool_at(u, "autoPlay")).unwrap_or(true);
+            vp.loop_playback = bool_at(u, "loop").or_else(|| bool_at(u, "loopPlayback")).unwrap_or(true);
+            vp.muted = bool_at(u, "muted").unwrap_or(false);
         }
+        return Some(Paint { kind: PaintKind::Video(vp), opacity: 1.0, visible: true, blend: BlendMode::Normal, color_alpha: 1.0 });
     }
 
     // Check raw bytes: an asset without a manifest MIME may still be an MP4/MOV/WebM video.

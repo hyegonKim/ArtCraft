@@ -207,6 +207,8 @@ fn every_command_namespace_has_a_plugin_policy() {
             ),
             // Swatches (ADR 0078): document data yes, swatch files no.
             "swatch" => assert_eq!(verdict.is_ok(), !matches!(c.id, "swatch.import" | "swatch.export"), "{}", c.id),
+            // Scripts: frame scripts and linkage classes yes, external JSFL automation files no.
+            "script" => assert_eq!(verdict.is_ok(), c.id != "script.run_jsfl", "{}", c.id),
             // Rulers, grid and guides (ADR 0076): a scene's guides yes, how you see and snap no.
             "view" => assert_eq!(
                 verdict.is_ok(),

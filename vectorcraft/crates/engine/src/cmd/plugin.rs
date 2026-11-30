@@ -1223,6 +1223,240 @@ fn clear_cache(_: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"cleared": cleared, "bytesFreed": freed}))
 }
 
+/// Reads a `.8bf` / `.plugin` / `.so` C++ raster filter module from `dataBase64` or `path`.
+fn load_8bf_given(c: &str, p: &Value) -> Result<(Vec<u8>, Option<String>, vectorcraft_plugins::native_vm::PluginDescriptor)> {
+    match (str_param(p, "path").filter(|s| !s.is_empty()), str_param(p, "dataBase64")) {
+        (_, Some(data)) => {
+            if data.len() > MAX_DATA_CHARS {
+                return Err(bad(c, "`dataBase64` is larger than the module limit"));
+            }
+            let bytes = vectorcraft_format::base64_decode(data).ok_or_else(|| bad(c, "`dataBase64` is not valid base64"))?;
+            let hint = str_param(p, "name").map(str::to_string);
+            let desc = vectorcraft_plugins::inspect_8bf(&bytes, hint.as_deref()).map_err(err)?;
+            Ok((bytes, hint, desc))
+        }
+        (Some(path), None) => load_8bf_path(path),
+        (None, None) => Err(bad(c, "give `path` (a .8bf file) or `dataBase64` (the binary)")),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn load_8bf_path(path: &str) -> Result<(Vec<u8>, Option<String>, vectorcraft_plugins::native_vm::PluginDescriptor)> {
+    crate::file_access::check_read(path).map_err(EngineError::Other)?;
+    let raw_path = std::path::Path::new(path);
+    let target = match registry::resolve_bundle_executable(raw_path) {
+        Some(exec) => {
+            if let Some(exec_str) = exec.to_str() {
+                crate::file_access::check_read(exec_str).map_err(EngineError::Other)?;
+            }
+            exec
+        }
+        None => raw_path.to_path_buf(),
+    };
+    let limits = vectorcraft_plugins::Limits::default();
+    let bytes = crate::store::read_capped(&target, limits.max_module_bytes as u64).map_err(EngineError::Other)?;
+    let hint = target.to_str().map(str::to_string).or_else(|| Some(path.to_string()));
+    let desc = vectorcraft_plugins::inspect_8bf(&bytes, hint.as_deref()).map_err(err)?;
+    Ok((bytes, hint, desc))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn load_8bf_path(_: &str) -> Result<(Vec<u8>, Option<String>, vectorcraft_plugins::native_vm::PluginDescriptor)> {
+    Err(EngineError::Other("running a .8bf filter from a path is not available on the web; pass the module as `dataBase64`".into()))
+}
+
+fn collect_image_ids_in(d: &vectorcraft_doc::Document, roots: &[NodeId], out: &mut Vec<NodeId>, seen: &mut std::collections::HashSet<NodeId>) {
+    for &id in roots {
+        let Some(node) = d.node(id) else { continue };
+        if node.locked || !node.visible {
+            continue;
+        }
+        match &node.kind {
+            vectorcraft_doc::NodeKind::Image(_) => {
+                if seen.insert(id) {
+                    out.push(id);
+                }
+            }
+            vectorcraft_doc::NodeKind::Group { children, clip } => {
+                let start = usize::from(*clip);
+                let child_ids: Vec<NodeId> = children.iter().skip(start).map(|c| c.id).collect();
+                collect_image_ids_in(d, &child_ids, out, seen);
+            }
+            _ => {}
+        }
+    }
+}
+
+struct DecodedRgba8 {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    icc: Option<Vec<u8>>,
+}
+
+#[derive(Clone)]
+struct FilteredImageEntry {
+    blob: vectorcraft_doc::ImageBlob,
+    width: u32,
+    height: u32,
+    changed: bool,
+}
+
+struct PendingImageUpdate {
+    id: NodeId,
+    blob: vectorcraft_doc::ImageBlob,
+    width: u32,
+    height: u32,
+    xf: vectorcraft_geom::Affine,
+}
+
+fn decode_image_rgba8_for_8bf(blob: &vectorcraft_doc::ImageBlob, cmd: &str) -> Result<DecodedRgba8> {
+    use std::io::Cursor;
+    let reader = || {
+        image::ImageReader::new(Cursor::new(blob.bytes.as_slice())).with_guessed_format().map_err(|_| bad(cmd, "the image's pixels can't be read"))
+    };
+    let mut decoder = reader()?.into_decoder().map_err(|e| bad(cmd, format!("the image's pixels can't be read: {e}")))?;
+    let (w, h, icc) = {
+        use image::ImageDecoder as _;
+        let (w, h) = decoder.dimensions();
+        (w, h, decoder.icc_profile().ok().flatten())
+    };
+    drop(decoder);
+    let max_alloc = super::fileio::MAX_RASTER_ALLOC;
+    if u64::from(w).checked_mul(u64::from(h)).and_then(|px| px.checked_mul(16)).is_none_or(|n| n > max_alloc) {
+        return Err(bad(cmd, format!("an image of {w} × {h} pixels is too large to filter")));
+    }
+    let mut reader = reader()?;
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits);
+    let rgba = reader.decode().map_err(|e| bad(cmd, format!("the image's pixels can't be read: {e}")))?.into_rgba8();
+    Ok(DecodedRgba8 { width: w, height: h, rgba: rgba.into_raw(), icc })
+}
+
+fn encode_rgba8_png_for_8bf(
+    w: u32,
+    h: u32,
+    rgba: Vec<u8>,
+    icc: Option<Vec<u8>>,
+    source_bytes: &[u8],
+    cmd: &str,
+) -> Result<vectorcraft_doc::ImageBlob> {
+    let img = image::RgbaImage::from_raw(w, h, rgba).ok_or_else(|| bad(cmd, "filtered RGBA8 buffer size mismatch"))?;
+    let mut png = Vec::new();
+    let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+    if let Some(icc) = icc {
+        use image::ImageEncoder as _;
+        encoder.set_icc_profile(icc).map_err(|e| bad(cmd, e.to_string()))?;
+    }
+    image::DynamicImage::ImageRgba8(img).write_with_encoder(encoder).map_err(|e| bad(cmd, e.to_string()))?;
+    if let Some(res) = super::fileio::ppi::resolution(source_bytes) {
+        png = super::fileio::ppi::with_png_resolution(&png, res);
+    }
+    Ok(vectorcraft_doc::ImageBlob::png(png))
+}
+
+/// `plugin.apply8bf`: executes a compiled C++ Photoshop `.8bf` / `.plugin` / `.so` raster filter on
+/// the selected placed raster images (or `ids`) as one undo step.
+fn apply_8bf(s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "plugin.apply8bf";
+    let (plugin_bytes, hint, desc) = load_8bf_given(C, p)?;
+    let st = s.doc()?;
+    let explicit_ids = p.get("ids").is_some_and(|v| !v.is_null());
+    let roots = if explicit_ids {
+        super::checked_ids_param(s, p, "ids", C)?
+    } else {
+        super::edit::refuse_symbol_part(s)?;
+        st.selection.objects.clone()
+    };
+    let mut target_ids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    collect_image_ids_in(&st.doc, &roots, &mut target_ids, &mut seen);
+    if target_ids.is_empty() {
+        return Err(bad(C, "select a placed raster image"));
+    }
+
+    let limits = vectorcraft_plugins::Limits::default();
+    let mut filtered_by_key: std::collections::HashMap<String, FilteredImageEntry> = std::collections::HashMap::new();
+    let mut updates: Vec<PendingImageUpdate> = Vec::new();
+
+    for &id in &target_ids {
+        let Some(vectorcraft_doc::NodeKind::Image(im)) = st.doc.node(id).map(|n| &n.kind) else { continue };
+        let blob = st.doc.images.get(&im.key).ok_or_else(|| bad(C, "the image's pixels are missing"))?;
+        if im.link.is_some() && blob.is_proxy() {
+            return Err(bad(C, "the linked image shows its preview: embed or relink it first"));
+        }
+        if blob.is_cmyk() {
+            return Err(bad(C, "a CMYK image cannot be filtered directly by an RGB .8bf filter"));
+        }
+        let entry = if let Some(cached) = filtered_by_key.get(&im.key) {
+            cached.clone()
+        } else {
+            let dec = decode_image_rgba8_for_8bf(blob, C)?;
+            let (dst_rgba, _) =
+                vectorcraft_plugins::apply_8bf_rgba8(&plugin_bytes, hint.as_deref(), dec.width, dec.height, &dec.rgba, &limits).map_err(err)?;
+            let changed = dst_rgba != dec.rgba || im.link.is_some();
+            let out_blob = if changed { encode_rgba8_png_for_8bf(dec.width, dec.height, dst_rgba, dec.icc, &blob.bytes, C)? } else { blob.clone() };
+            let entry = FilteredImageEntry { blob: out_blob, width: dec.width, height: dec.height, changed };
+            filtered_by_key.insert(im.key.clone(), entry.clone());
+            entry
+        };
+        if entry.changed {
+            let xf = if (entry.width, entry.height) == (im.width, im.height) {
+                im.xf
+            } else {
+                im.xf
+                    * vectorcraft_geom::Affine::scale_non_uniform(
+                        f64::from(im.width) / f64::from(entry.width.max(1)),
+                        f64::from(im.height) / f64::from(entry.height.max(1)),
+                    )
+            };
+            updates.push(PendingImageUpdate { id, blob: entry.blob, width: entry.width, height: entry.height, xf });
+        }
+    }
+
+    let raw_name = if !desc.pipl.name.trim().is_empty() {
+        desc.pipl.name.trim().to_string()
+    } else if let Some(h) = hint.as_deref() {
+        let fname = h.rsplit(['/', '\\']).next().unwrap_or(h);
+        fname.rsplit_once('.').map_or(fname, |(stem, _)| stem).trim().to_string()
+    } else {
+        "Photoshop .8bf Filter".to_string()
+    };
+    let plugin_name = if raw_name.is_empty() { "Photoshop .8bf Filter".to_string() } else { permissions::display_text(&raw_name, 64) };
+
+    let changed_ids: Vec<u64> = updates.iter().map(|u| u.id.0).collect();
+    if !updates.is_empty() {
+        s.edit(&plugin_name, |d, _| {
+            for upd in updates {
+                let key = upd.blob.content_key();
+                d.images.entry(key.clone()).or_insert(upd.blob);
+                if let Some(vectorcraft_doc::NodeKind::Image(im)) = d.node_mut(upd.id).map(|n| &mut n.kind) {
+                    im.key = key;
+                    im.width = upd.width;
+                    im.height = upd.height;
+                    im.xf = upd.xf;
+                    im.link = None;
+                }
+            }
+            Ok(())
+        })?;
+    }
+
+    let all_ids: Vec<u64> = target_ids.iter().map(|id| id.0).collect();
+    let arch = match desc.arch {
+        vectorcraft_plugins::native_vm::GuestArch::X86_64 => "x86_64",
+        vectorcraft_plugins::native_vm::GuestArch::AArch64 => "aarch64",
+    };
+    Ok(json!({
+        "changed": changed_ids.len(),
+        "ids": all_ids,
+        "pluginName": plugin_name,
+        "format": "photoshop_8bf",
+        "arch": arch,
+    }))
+}
+
 /// This module's commands: `plugin.list`, `.info`, `.run`, `.install`, `.inspect`, `.remove`,
 /// `.reload`, `.clearCache`, `.safeMode` and `.setEnabled`.
 pub fn specs() -> Vec<CommandSpec> {
@@ -1316,6 +1550,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id | file: a plug-in as plugin.safeMode's disabled lists it or as plugin.list's source (under automation read roots, a file outside them by the file name shown, when no other listed file has it), enabled: bool} turn a plug-in on or off for the next launch (Help › Safe Mode's Enable on Re-launch); nothing loads, unloads or is uninstalled now. Turning on by id also turns on the file the plug-in is stored in. Turning on one that isn't disabled is an error. plugin.install of a disabled plug-in turns it on → {changed, saved: false when the change isn't in the plug-in folder for the next launch (a session without one, or the list there can't be read or written or is full; it is saved with the next change that saves), disabled}",
             always,
             set_enabled
+        ),
+        cmd!(
+            "plugin.apply8bf",
+            "Apply .8bf Raster Filter…",
+            [],
+            None,
+            "{path?: a .8bf, .plugin, or .so C++ raster filter file (desktop), dataBase64?: the compiled C++ .8bf binary, name?: file name hint (with dataBase64), ids?: [object id…] (default: the selected images)} apply a compiled C++ Photoshop .8bf raster filter to placed raster images as one undo step: each filtered image stays an image embedded as PNG keeping its bounds, transform, ICC profile and resolution → {changed, ids, pluginName, format, arch}",
+            has_doc,
+            apply_8bf
         ),
     ]
 }

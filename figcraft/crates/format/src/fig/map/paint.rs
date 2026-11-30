@@ -108,6 +108,35 @@ pub(super) fn paint_bound(p: &Kv) -> bool {
     alias(p.get("colorVar")).is_some() || p.get("stopsVar").map(Kv::list).unwrap_or_default().iter().any(|s| alias(s.get("colorVar")).is_some())
 }
 
+fn map_gradient_paint(p: &Kv, ty: &str, t: Option<Affine>, o: &mut Obj) {
+    let inv = t.filter(|t| t.determinant().abs() > 1e-12).map_or(Affine::IDENTITY, Affine::inverse);
+    let pts = if ty == "GRADIENT_LINEAR" { [(0.0, 0.5), (1.0, 0.5), (0.0, 1.0)] } else { [(0.5, 0.5), (1.0, 0.5), (0.5, 1.0)] };
+    let handles: Vec<Value> = pts
+        .iter()
+        .map(|(x, y)| {
+            let q = inv * Point::new(*x, *y);
+            json!({"x": q.x, "y": q.y})
+        })
+        .collect();
+    o.insert("gradientHandlePositions".into(), Value::Array(handles));
+    let vars = p.get("stopsVar").map(Kv::list).unwrap_or_default();
+    let stops: Vec<Value> = p
+        .get("stops")
+        .map(Kv::list)
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let mut stop = json!({"position": num(s, "position").unwrap_or(0.0), "color": s.get("color").map_or(Value::Null, color)});
+            if let Some(b) = bound(vars.get(i), &[("colorVar", "color")]) {
+                stop["boundVariables"] = b;
+            }
+            stop
+        })
+        .collect();
+    o.insert("gradientStops".into(), Value::Array(stops));
+}
+
 pub(crate) fn paint(p: &Kv, warn: &mut dyn FnMut(String)) -> Option<Value> {
     let ty = p.get("type").and_then(Kv::str)?;
     let mut o = Obj::new();
@@ -131,37 +160,7 @@ pub(crate) fn paint(p: &Kv, warn: &mut dyn FnMut(String)) -> Option<Value> {
                 o.insert("boundVariables".into(), json!({"color": {"type": "VARIABLE_ALIAS", "id": var}}));
             }
         }
-        _ if ty.starts_with("GRADIENT_") => {
-            // The paint transform maps the layer's unit box to gradient space, where a linear
-            // gradient runs from (0, ½) to (1, ½) and the others are centred on (½, ½).
-            let inv = t.filter(|t| t.determinant().abs() > 1e-12).map_or(Affine::IDENTITY, Affine::inverse);
-            let pts = if ty == "GRADIENT_LINEAR" { [(0.0, 0.5), (1.0, 0.5), (0.0, 1.0)] } else { [(0.5, 0.5), (1.0, 0.5), (0.5, 1.0)] };
-            let handles: Vec<Value> = pts
-                .iter()
-                .map(|(x, y)| {
-                    let q = inv * Point::new(*x, *y);
-                    json!({"x": q.x, "y": q.y})
-                })
-                .collect();
-            o.insert("gradientHandlePositions".into(), Value::Array(handles));
-            // Stops bound to variables are listed again, each with its variable.
-            let vars = p.get("stopsVar").map(Kv::list).unwrap_or_default();
-            let stops: Vec<Value> = p
-                .get("stops")
-                .map(Kv::list)
-                .unwrap_or_default()
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    let mut stop = json!({"position": num(s, "position").unwrap_or(0.0), "color": s.get("color").map_or(Value::Null, color)});
-                    if let Some(b) = bound(vars.get(i), &[("colorVar", "color")]) {
-                        stop["boundVariables"] = b;
-                    }
-                    stop
-                })
-                .collect();
-            o.insert("gradientStops".into(), Value::Array(stops));
-        }
+        _ if ty.starts_with("GRADIENT_") => map_gradient_paint(p, ty, t, &mut o),
         "IMAGE" => {
             // A hash longer than any the file's images can be named by resolves to nothing: it
             // isn't spelled out, which a shared style would repeat for every layer using it.

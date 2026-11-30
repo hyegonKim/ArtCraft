@@ -131,6 +131,10 @@ fn load_any(
             link_instances(&mut doc);
             Ok((figcraft_format::Loaded { issues: notes, ..doc.into() }, true))
         }
+        "ase" => {
+            let (doc, notes) = figcraft_format::ase::import(bytes, &file_stem(name_hint)).map_err(|e| EngineError::Other(e.to_string()))?;
+            Ok((figcraft_format::Loaded { issues: notes, ..doc.into() }, true))
+        }
         "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" => {
             let mut doc = Document::new(file_stem(name_hint));
             let page = doc.first_page().ok_or(EngineError::NoDocument)?;
@@ -148,6 +152,10 @@ fn load_any(
             }
             if let Some(r) = load_xd(bytes, &file_stem(name_hint)) {
                 return Ok((r?, true));
+            }
+            if let Some(r) = figcraft_format::ase::try_import(bytes, &file_stem(name_hint)) {
+                let (doc, warnings) = r.map_err(|e| EngineError::Other(e.to_string()))?;
+                return Ok((figcraft_format::Loaded { issues: warnings, ..doc.into() }, true));
             }
             if let Some(r) = figcraft_format::rest::try_import_with(bytes, variables, images) {
                 let (mut doc, warnings) = r.map_err(|e| EngineError::Other(e.to_string()))?;

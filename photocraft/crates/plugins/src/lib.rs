@@ -21,12 +21,16 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod apply;
+pub mod format_8bi;
 pub mod manifest;
 pub mod native_vm;
 pub mod registry;
 mod runtime;
 
 pub use apply::format_code;
+pub use format_8bi::{
+    Decoded8biImage, inspect_8bi, read_8bi_rgba_f32, read_8bi_rgba_f32_with_companions, write_8bi_rgba_f32, write_8bi_rgba_f32_with_companions,
+};
 pub use manifest::{Area, Kind, Manifest, ParamSpec, Unit};
 pub use runtime::{ABI_VERSION, Limits, Plugin};
 

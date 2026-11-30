@@ -371,9 +371,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
                 .collect();
             match sort {
-                "name" => entries.sort_by(|a, b| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase())),
-                "newest" => entries.sort_by(|a, b| b.1.created.cmp(&a.1.created)),
-                "oldest" => entries.sort_by(|a, b| a.1.created.cmp(&b.1.created)),
+                "name" => entries.sort_by_key(|a| a.1.name.to_lowercase()),
+                "newest" => entries.sort_by_key(|a| std::cmp::Reverse(a.1.created)),
+                "oldest" => entries.sort_by_key(|a| a.1.created),
                 "type" => entries.sort_by(|a, b| a.1.object_type.cmp(&b.1.object_type)),
                 _ => {}
             }

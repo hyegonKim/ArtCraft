@@ -707,8 +707,14 @@ pub fn check_document(d: &Document, cache: &Cache, document: Option<&std::path::
 
 /// Evaluates `d` against `profile`, returning structured issues with category and fix hints.
 pub fn check_document_with_profile(d: &Document, cache: &Cache, document: Option<&std::path::Path>, profile: &PreflightProfile) -> Vec<Issue> {
-    let min_ppi = profile.min_ppi;
     let mut out = Vec::new();
+    check_text_and_fonts_with_profile(d, cache, profile, &mut out);
+    check_spreads_with_profile(d, document, profile, &mut out);
+    check_swatches_with_profile(d, profile, &mut out);
+    out
+}
+
+fn check_text_and_fonts_with_profile(d: &Document, cache: &Cache, profile: &PreflightProfile, out: &mut Vec<Issue>) {
     let mut missing_fonts: Vec<String> = Vec::new();
     let mut unsupported_typography = std::collections::BTreeSet::new();
     let mut missing: Vec<(FaceRef, Vec<char>, designcraft_doc::ItemId)> = Vec::new();
@@ -744,75 +750,7 @@ pub fn check_document_with_profile(d: &Document, cache: &Cache, document: Option
         }
     }
 
-    super::fonts::for_each_story(d, &mut |story| {
-        let ranges = story.para_ranges();
-        let mut shown = None;
-        for (pi, pf) in story.paras.iter().enumerate() {
-            let (para, base) = d.styles.resolve_para(pf);
-            let Some(range) = ranges.get(pi) else { continue };
-            let has_rtl = story.text.get(range.clone()).is_some_and(|text| text.chars().any(designcraft_fonts::is_rtl));
-            if has_rtl {
-                if !matches!(para.arabic_justification.as_str(), "" | "DefaultJustification") {
-                    unsupported_typography.insert(format!(
-                        "Arabic justification policy `{}` is preserved; vendor-specific Naskh/Arabic algorithms are not implemented",
-                        para.arabic_justification
-                    ));
-                }
-                if para.paragraph_kashida_width.is_some() && para.arabic_justification != "DefaultJustification" {
-                    unsupported_typography
-                        .insert("Paragraph Kashida width preset is preserved; automatic elongation uses the engine's bounded allocation".into());
-                }
-            }
-            match designcraft_doc::mojikumi::Rules::resolve(&d.styles, &para.mojikumi) {
-                Err(reason) => {
-                    unsupported_typography.insert(format!("Mojikumi `{}` is not applied: {reason}", para.mojikumi));
-                }
-                Ok(Some(rules)) if rules.assumed_base() => {
-                    unsupported_typography
-                        .insert(format!("Mojikumi `{}` names no base set; its rules apply on the default half-em set", para.mojikumi));
-                }
-                Ok(_) => {}
-            }
-            if !matches!(
-                para.kinsoku_type.as_str(),
-                "" | "KinsokuPushInFirst" | "KinsokuPushOutFirst" | "KinsokuPushOutOnly" | "KinsokuPrioritizeAdjustmentAmount"
-            ) {
-                unsupported_typography
-                    .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
-            }
-            for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
-                let props = d.styles.resolve_char(&base, f);
-                if profile.check_white_overprint {
-                    let white = white_overprint::adornments(d, &props);
-                    if !white.is_empty() {
-                        let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
-                        for frame in white_overprint::frames_showing(story, shown, run.start.max(range.start)..run.end.min(range.end)) {
-                            let parts = white_text.entry(frame).or_default();
-                            for part in &white {
-                                if !parts.contains(part) {
-                                    parts.push(part);
-                                }
-                            }
-                        }
-                    }
-                }
-                if has_rtl
-                    && story.text.get(run.start.max(range.start)..run.end.min(range.end)).is_some_and(|t| t.chars().any(designcraft_fonts::is_rtl))
-                {
-                    use designcraft_doc::arabic::DiacriticPosition as P;
-                    if !matches!(props.diacritic_position, P::Default | P::OpenType) {
-                        unsupported_typography.insert(format!(
-                            "Diacritic preset `{:?}` is preserved; font OpenType anchors and explicit offsets are used",
-                            props.diacritic_position
-                        ));
-                    }
-                    if !matches!(props.positional_form.as_str(), "" | "None" | "Calculate" | "Initial" | "Medial" | "Final" | "Isolated") {
-                        unsupported_typography.insert(format!("Unknown positional form `{}` is preserved but not applied", props.positional_form));
-                    }
-                }
-            }
-        }
-    });
+    collect_story_typography_issues(d, cache, profile, &mut unsupported_typography, &mut white_text);
 
     if profile.check_missing_fonts {
         for font in super::fonts::used_fonts(d) {
@@ -885,7 +823,87 @@ pub fn check_document_with_profile(d: &Document, cache: &Cache, document: Option
             page: d.find(item).zip(d.item(item)).and_then(|(loc, it)| page_of(d, loc.spread, it, d.parent_xf(&loc))),
         });
     }
+}
 
+fn collect_story_typography_issues(
+    d: &Document,
+    cache: &Cache,
+    profile: &PreflightProfile,
+    unsupported_typography: &mut std::collections::BTreeSet<String>,
+    white_text: &mut std::collections::BTreeMap<Option<designcraft_doc::ItemId>, Vec<&'static str>>,
+) {
+    super::fonts::for_each_story(d, &mut |story| {
+        let ranges = story.para_ranges();
+        let mut shown = None;
+        for (pi, pf) in story.paras.iter().enumerate() {
+            let (para, base) = d.styles.resolve_para(pf);
+            let Some(range) = ranges.get(pi) else { continue };
+            let has_rtl = story.text.get(range.clone()).is_some_and(|text| text.chars().any(designcraft_fonts::is_rtl));
+            if has_rtl {
+                if !matches!(para.arabic_justification.as_str(), "" | "DefaultJustification") {
+                    unsupported_typography.insert(format!(
+                        "Arabic justification policy `{}` is preserved; vendor-specific Naskh/Arabic algorithms are not implemented",
+                        para.arabic_justification
+                    ));
+                }
+                if para.paragraph_kashida_width.is_some() && para.arabic_justification != "DefaultJustification" {
+                    unsupported_typography
+                        .insert("Paragraph Kashida width preset is preserved; automatic elongation uses the engine's bounded allocation".into());
+                }
+            }
+            match designcraft_doc::mojikumi::Rules::resolve(&d.styles, &para.mojikumi) {
+                Err(reason) => {
+                    unsupported_typography.insert(format!("Mojikumi `{}` is not applied: {reason}", para.mojikumi));
+                }
+                Ok(Some(rules)) if rules.assumed_base() => {
+                    unsupported_typography
+                        .insert(format!("Mojikumi `{}` names no base set; its rules apply on the default half-em set", para.mojikumi));
+                }
+                Ok(_) => {}
+            }
+            if !matches!(
+                para.kinsoku_type.as_str(),
+                "" | "KinsokuPushInFirst" | "KinsokuPushOutFirst" | "KinsokuPushOutOnly" | "KinsokuPrioritizeAdjustmentAmount"
+            ) {
+                unsupported_typography
+                    .insert(format!("Kinsoku priority `{}` is preserved, but push-in/push-out priority is not applied", para.kinsoku_type));
+            }
+            for (run, f) in story.runs().filter(|(run, _)| run.start < range.end && run.end > range.start) {
+                let props = d.styles.resolve_char(&base, f);
+                if profile.check_white_overprint {
+                    let white = white_overprint::adornments(d, &props);
+                    if !white.is_empty() {
+                        let shown = shown.get_or_insert_with(|| white_overprint::frame_ranges(cache, d, story));
+                        for frame in white_overprint::frames_showing(story, shown, run.start.max(range.start)..run.end.min(range.end)) {
+                            let parts = white_text.entry(frame).or_default();
+                            for part in &white {
+                                if !parts.contains(part) {
+                                    parts.push(part);
+                                }
+                            }
+                        }
+                    }
+                }
+                if has_rtl
+                    && story.text.get(run.start.max(range.start)..run.end.min(range.end)).is_some_and(|t| t.chars().any(designcraft_fonts::is_rtl))
+                {
+                    use designcraft_doc::arabic::DiacriticPosition as P;
+                    if !matches!(props.diacritic_position, P::Default | P::OpenType) {
+                        unsupported_typography.insert(format!(
+                            "Diacritic preset `{:?}` is preserved; font OpenType anchors and explicit offsets are used",
+                            props.diacritic_position
+                        ));
+                    }
+                    if !matches!(props.positional_form.as_str(), "" | "None" | "Calculate" | "Initial" | "Medial" | "Final" | "Isolated") {
+                        unsupported_typography.insert(format!("Unknown positional form `{}` is preserved but not applied", props.positional_form));
+                    }
+                }
+            }
+        }
+    });
+}
+
+fn check_spreads_with_profile(d: &Document, document: Option<&std::path::Path>, profile: &PreflightProfile, out: &mut Vec<Issue>) {
     for (si, sp) in d.spreads.iter().enumerate() {
         let trim_bounds = sp.bounds();
         let bleed_box = sp.bleed_rect(d.settings.bleed);
@@ -1028,112 +1046,127 @@ pub fn check_document_with_profile(d: &Document, cache: &Cache, document: Option
                 });
             }
 
-            if let Content::Graphic(g) = &it.content
-                && g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
-            {
-                out.push(Issue {
-                    severity: "warning",
-                    category: "IMAGES and OBJECTS",
-                    kind: "unsupportedGraphicLayers",
-                    message: designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into(),
-                    fix: "Export to PDF or flatten graphic layers in the source file.",
-                    item: Some(it.id.0),
-                    page,
-                });
-            }
+            check_item_content_with_profile(d, document, profile, it, xf, page, out);
+        }
+    }
+}
 
-            match &it.content {
-                Content::Graphic(g) => match d.assets.get(&g.asset) {
-                    None if profile.check_links => out.push(Issue {
-                        severity: "error",
-                        category: "LINKS",
-                        kind: "missingLink",
-                        message: "Missing graphic".into(),
-                        fix: "Relink the missing graphic in the Links panel.",
-                        item: Some(it.id.0),
-                        page,
-                    }),
-                    None => {}
-                    Some(a) if profile.check_links && (a.data.is_empty() || super::links::link_missing(a, document)) => out.push(Issue {
-                        severity: "error",
-                        category: "LINKS",
-                        kind: "missingLink",
-                        message: match a.link.as_deref().and_then(|l| super::links::refused(l, document)) {
-                            Some(why) => format!("Missing link: {} ({why})", a.link.as_deref().unwrap_or(&a.name)),
-                            None => format!("Missing link: {}", a.link.as_deref().unwrap_or(&a.name)),
-                        },
-                        fix: "Locate and relink the file in the Links panel.",
-                        item: Some(it.id.0),
-                        page,
-                    }),
-                    Some(a) => {
-                        if profile.check_modified_links && link_file_modified(a, document) {
-                            out.push(Issue {
-                                severity: "warning",
-                                category: "LINKS",
-                                kind: "modifiedLink",
-                                message: format!("Modified link: {}", a.link.as_deref().unwrap_or(&a.name)),
-                                fix: "Click Update Link in the Links panel to refresh the placed graphic.",
-                                item: Some(it.id.0),
-                                page,
-                            });
-                        }
-                        let [xx, yx, xy, yy, _, _] = (xf * g.xf).as_coeffs();
-                        let sx = xx.hypot(yx);
-                        let sy = xy.hypot(yy);
-                        if profile.check_non_proportional_scaling && sx > 1e-6 && sy > 1e-6 {
-                            let ratio = (sx / sy - 1.0).abs();
-                            if ratio > 0.01 {
-                                out.push(Issue {
-                                    severity: "warning",
-                                    category: "IMAGES and OBJECTS",
-                                    kind: "nonProportionalScaling",
-                                    message: format!("{}: non-proportional scaling ({:.1}% × {:.1}%)", a.name, sx * 100.0, sy * 100.0),
-                                    fix: "Use Fit Content Proportionally in Object › Fitting to restore 1:1 aspect ratio.",
-                                    item: Some(it.id.0),
-                                    page,
-                                });
-                            }
-                        }
-                        let vector = designcraft_images::is_pdf(&a.data) || designcraft_images::is_svg(&a.data);
-                        if min_ppi > 0.0
-                            && let Some((pw, ph)) = a.pixels.filter(|_| !vector)
-                        {
-                            let placed_w = sx * g.size.0;
-                            let placed_h = sy * g.size.1;
-                            let ppi_x = pw as f64 / (placed_w / 72.0).max(1e-6);
-                            let ppi_y = ph as f64 / (placed_h / 72.0).max(1e-6);
-                            let ppi = ppi_x.min(ppi_y);
-                            if (d.settings.intent == Intent::Print || profile.disallow_rgb || profile.disallow_transparency) && ppi < min_ppi {
-                                out.push(Issue {
-                                    severity: "warning",
-                                    category: "IMAGES and OBJECTS",
-                                    kind: "lowResolution",
-                                    message: format!("{}: effective {ppi:.0} ppi (< {min_ppi:.0})", a.name),
-                                    fix: "Scale the graphic down or relink to a higher-resolution source image.",
-                                    item: Some(it.id.0),
-                                    page,
-                                });
-                            }
-                        }
-                    }
+fn check_item_content_with_profile(
+    d: &Document,
+    document: Option<&std::path::Path>,
+    profile: &PreflightProfile,
+    it: &designcraft_doc::Item,
+    xf: Affine,
+    page: Option<usize>,
+    out: &mut Vec<Issue>,
+) {
+    let min_ppi = profile.min_ppi;
+    if let Content::Graphic(g) = &it.content
+        && g.layer_options.as_ref().is_some_and(designcraft_doc::GraphicLayerOptions::has_visibility_overrides)
+    {
+        out.push(Issue {
+            severity: "warning",
+            category: "IMAGES and OBJECTS",
+            kind: "unsupportedGraphicLayers",
+            message: designcraft_doc::GRAPHIC_LAYER_RENDERING_WARNING.into(),
+            fix: "Export to PDF or flatten graphic layers in the source file.",
+            item: Some(it.id.0),
+            page,
+        });
+    }
+
+    match &it.content {
+        Content::Graphic(g) => match d.assets.get(&g.asset) {
+            None if profile.check_links => out.push(Issue {
+                severity: "error",
+                category: "LINKS",
+                kind: "missingLink",
+                message: "Missing graphic".into(),
+                fix: "Relink the missing graphic in the Links panel.",
+                item: Some(it.id.0),
+                page,
+            }),
+            None => {}
+            Some(a) if profile.check_links && (a.data.is_empty() || super::links::link_missing(a, document)) => out.push(Issue {
+                severity: "error",
+                category: "LINKS",
+                kind: "missingLink",
+                message: match a.link.as_deref().and_then(|l| super::links::refused(l, document)) {
+                    Some(why) => format!("Missing link: {} ({why})", a.link.as_deref().unwrap_or(&a.name)),
+                    None => format!("Missing link: {}", a.link.as_deref().unwrap_or(&a.name)),
                 },
-                Content::Text(tf) if profile.check_empty_text && d.story(tf.story).is_some_and(|s| s.is_empty()) => {
+                fix: "Locate and relink the file in the Links panel.",
+                item: Some(it.id.0),
+                page,
+            }),
+            Some(a) => {
+                if profile.check_modified_links && link_file_modified(a, document) {
                     out.push(Issue {
                         severity: "warning",
-                        category: "TEXT",
-                        kind: "emptyText",
-                        message: "Empty text frame".into(),
-                        fix: "Convert the empty text frame to an unassigned/graphic frame or delete it.",
+                        category: "LINKS",
+                        kind: "modifiedLink",
+                        message: format!("Modified link: {}", a.link.as_deref().unwrap_or(&a.name)),
+                        fix: "Click Update Link in the Links panel to refresh the placed graphic.",
                         item: Some(it.id.0),
                         page,
                     });
                 }
-                _ => {}
+                let [xx, yx, xy, yy, _, _] = (xf * g.xf).as_coeffs();
+                let sx = xx.hypot(yx);
+                let sy = xy.hypot(yy);
+                if profile.check_non_proportional_scaling && sx > 1e-6 && sy > 1e-6 {
+                    let ratio = (sx / sy - 1.0).abs();
+                    if ratio > 0.01 {
+                        out.push(Issue {
+                            severity: "warning",
+                            category: "IMAGES and OBJECTS",
+                            kind: "nonProportionalScaling",
+                            message: format!("{}: non-proportional scaling ({:.1}% × {:.1}%)", a.name, sx * 100.0, sy * 100.0),
+                            fix: "Use Fit Content Proportionally in Object › Fitting to restore 1:1 aspect ratio.",
+                            item: Some(it.id.0),
+                            page,
+                        });
+                    }
+                }
+                let vector = designcraft_images::is_pdf(&a.data) || designcraft_images::is_svg(&a.data);
+                if min_ppi > 0.0
+                    && let Some((pw, ph)) = a.pixels.filter(|_| !vector)
+                {
+                    let placed_w = sx * g.size.0;
+                    let placed_h = sy * g.size.1;
+                    let ppi_x = pw as f64 / (placed_w / 72.0).max(1e-6);
+                    let ppi_y = ph as f64 / (placed_h / 72.0).max(1e-6);
+                    let ppi = ppi_x.min(ppi_y);
+                    if (d.settings.intent == Intent::Print || profile.disallow_rgb || profile.disallow_transparency) && ppi < min_ppi {
+                        out.push(Issue {
+                            severity: "warning",
+                            category: "IMAGES and OBJECTS",
+                            kind: "lowResolution",
+                            message: format!("{}: effective {ppi:.0} ppi (< {min_ppi:.0})", a.name),
+                            fix: "Scale the graphic down or relink to a higher-resolution source image.",
+                            item: Some(it.id.0),
+                            page,
+                        });
+                    }
+                }
             }
+        },
+        Content::Text(tf) if profile.check_empty_text && d.story(tf.story).is_some_and(|s| s.is_empty()) => {
+            out.push(Issue {
+                severity: "warning",
+                category: "TEXT",
+                kind: "emptyText",
+                message: "Empty text frame".into(),
+                fix: "Convert the empty text frame to an unassigned/graphic frame or delete it.",
+                item: Some(it.id.0),
+                page,
+            });
         }
+        _ => {}
     }
+}
 
+fn check_swatches_with_profile(d: &Document, profile: &PreflightProfile, out: &mut Vec<Issue>) {
     if d.settings.intent == Intent::Print || profile.disallow_rgb {
         let sev = if profile.rgb_is_error { "error" } else { "warning" };
         for sw in &d.swatches {
@@ -1178,7 +1211,6 @@ pub fn check_document_with_profile(d: &Document, cache: &Cache, document: Option
             page: None,
         });
     }
-    out
 }
 
 fn link_file_modified(a: &designcraft_doc::Asset, document: Option<&std::path::Path>) -> bool {

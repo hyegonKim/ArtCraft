@@ -129,7 +129,7 @@ impl Session {
                 "files": [],
             }),
             TeamList::Files { web, files } => {
-                let web_opt = (!web.is_empty()).then(|| web.as_str());
+                let web_opt = (!web.is_empty()).then_some(web.as_str());
                 let items: Vec<Value> = files
                     .iter()
                     .map(|f| {

@@ -1,11 +1,11 @@
-//! Geometric line assembly and paragraph / heading / list reflow engine for PDF spans.
+//! Geometric line assembly and paragraph / heading / list / table reflow engine for PDF spans.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use wordcraft_doc::{Align, Rgb};
 
-use crate::model::{FBlock, Fmt, Inline, Kind, ListInfo, Para, Spacing, kept_link};
+use crate::model::{Cell, FBlock, FTable, Fmt, Inline, Kind, ListInfo, Para, Spacing, kept_link};
 
 use super::content::TextSpan;
 use super::parser::LinkAnnot;
@@ -26,6 +26,13 @@ struct RichSeg {
 }
 
 #[derive(Clone, Debug)]
+struct LineCell {
+    x: f64,
+    end_x: f64,
+    segs: Vec<RichSeg>,
+}
+
+#[derive(Clone, Debug)]
 struct VisualLine {
     x: f64,
     end_x: f64,
@@ -34,6 +41,7 @@ struct VisualLine {
     all_bold: bool,
     char_count: usize,
     segs: Vec<RichSeg>,
+    cells: Vec<LineCell>,
 }
 
 impl VisualLine {
@@ -213,6 +221,7 @@ fn build_visual_line(cluster: &[&TextSpan], links: &[LinkAnnot]) -> Option<Visua
         size_weights.into_iter().max_by_key(|&(bucket, weight)| (weight, -bucket)).map(|(b, _)| b).unwrap_or((max_size * 2.0).round() as i32);
     let dominant_size = (dominant_bucket as f32) * 0.5;
     let all_bold = bold_chars * 10 >= total_non_ws * 9;
+    let cells = build_line_cells(cluster, links);
 
     Some(VisualLine {
         x: if line_x.is_finite() { line_x } else { 0.0 },
@@ -222,7 +231,99 @@ fn build_visual_line(cluster: &[&TextSpan], links: &[LinkAnnot]) -> Option<Visua
         all_bold,
         char_count: segs.iter().map(|s| s.text.chars().count()).sum(),
         segs,
+        cells,
     })
+}
+
+fn build_line_cells(cluster: &[&TextSpan], links: &[LinkAnnot]) -> Vec<LineCell> {
+    let mut cells: Vec<LineCell> = Vec::new();
+    let mut curr_segs: Vec<RichSeg> = Vec::new();
+    let mut cell_x = f64::INFINITY;
+    let mut cell_end_x = f64::NEG_INFINITY;
+    let mut prev_end_x: Option<f64> = None;
+    let mut prev_size: f32 = 12.0;
+    let mut prev_x: f64 = 0.0;
+    let mut prev_raw_text: &str = "";
+
+    for &sp in cluster {
+        if !prev_raw_text.is_empty() && sp.text == prev_raw_text && (sp.x - prev_x).abs() <= f64::from(sp.size) * 0.14 {
+            if let Some(last_seg) = curr_segs.last_mut() {
+                last_seg.bold = true;
+                last_seg.fmt.bold = true;
+            }
+            cell_end_x = cell_end_x.max(sp.end_x);
+            prev_end_x = Some(prev_end_x.unwrap_or(sp.end_x).max(sp.end_x));
+            continue;
+        }
+
+        let rounded_size = quantize_pt(sp.size);
+        let fmt = Fmt {
+            bold: sp.bold,
+            italic: sp.italic,
+            font: sp.font.clone(),
+            size: Some(rounded_size),
+            color: (sp.color != Rgb::BLACK).then_some(sp.color),
+            link: match_link(sp.raw_bbox, links),
+            ..Default::default()
+        };
+
+        if let Some(pe) = prev_end_x {
+            let gap = sp.x - pe;
+            let min_sz = f64::from(prev_size.min(sp.size));
+            if gap >= (min_sz * 1.8).max(18.0) {
+                finish_line_cell(&mut cells, &mut curr_segs, cell_x, cell_end_x);
+                cell_x = f64::INFINITY;
+                cell_end_x = f64::NEG_INFINITY;
+            } else if gap >= (min_sz * 0.18).max(1.2) && !sp.text.starts_with(char::is_whitespace) {
+                insert_cell_space(&mut curr_segs, &fmt);
+            }
+        }
+
+        cell_x = cell_x.min(sp.x);
+        cell_end_x = cell_end_x.max(sp.end_x);
+        prev_end_x = Some(prev_end_x.map_or(sp.end_x, |pe| pe.max(sp.end_x)));
+        prev_size = rounded_size;
+        prev_x = sp.x;
+        prev_raw_text = &sp.text;
+        push_seg(&mut curr_segs, &sp.text, fmt, rounded_size, sp.bold);
+    }
+
+    finish_line_cell(&mut cells, &mut curr_segs, cell_x, cell_end_x);
+    cells
+}
+
+fn finish_line_cell(cells: &mut Vec<LineCell>, curr_segs: &mut Vec<RichSeg>, cell_x: f64, cell_end_x: f64) {
+    let mut owned = std::mem::take(curr_segs);
+    trim_line_edges(&mut owned);
+    if !owned.is_empty() && owned.iter().any(|s| s.text.chars().any(|c| !c.is_whitespace())) {
+        cells.push(LineCell {
+            x: if cell_x.is_finite() { cell_x } else { 0.0 },
+            end_x: if cell_end_x.is_finite() { cell_end_x } else { 0.0 },
+            segs: owned,
+        });
+    }
+}
+
+fn insert_cell_space(curr_segs: &mut Vec<RichSeg>, next_fmt: &Fmt) {
+    let prev_ends_ws = curr_segs.last().is_some_and(|s| s.text.ends_with(char::is_whitespace));
+    if prev_ends_ws {
+        return;
+    }
+    let space_insert = curr_segs.last_mut().and_then(|last| {
+        if last.fmt == *next_fmt {
+            last.text.push(' ');
+            None
+        } else {
+            let mut space_fmt = last.fmt.clone();
+            if last.fmt.link != next_fmt.link {
+                space_fmt.link = None;
+            }
+            Some((space_fmt, last.size, last.bold))
+        }
+    });
+    if let Some((space_fmt, l_size, l_bold)) = space_insert {
+        push_seg(curr_segs, " ", space_fmt, l_size, l_bold);
+    }
 }
 
 fn push_seg(segs: &mut Vec<RichSeg>, text: &str, fmt: Fmt, size: f32, bold: bool) {
@@ -415,7 +516,9 @@ fn reflow_page_lines(lines: &[VisualLine], body_size: f32, metrics: &PageMetrics
     let mut active: Option<(Para, VisualLine)> = None;
     let mut pending_page_break = page_break_on_first;
 
-    for (idx, line) in lines.iter().enumerate() {
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let line = &lines[idx];
         let next_hint = lines.get(idx + 1);
         let mut kind = classify_line_kind(line, next_hint, body_size);
         let list_hit = if kind == Kind::Normal { detect_list_prefix(line, metrics.body_left) } else { None };
@@ -423,10 +526,34 @@ fn reflow_page_lines(lines: &[VisualLine], body_size: f32, metrics: &PageMetrics
             kind = Kind::Normal;
         }
 
+        if list_hit.is_none()
+            && line.cells.len() >= 2
+            && let Some((mut table, consumed)) = try_extract_table(&lines[idx..], body_size, metrics.body_left)
+        {
+            if let Some((finished, _)) = active.take()
+                && !finished.inlines.is_empty()
+            {
+                blocks.push(FBlock::Para(finished));
+            }
+            if pending_page_break {
+                if let Some(first_row) = table.rows.first_mut()
+                    && let Some(first_cell) = first_row.first_mut()
+                    && let Some(FBlock::Para(p)) = first_cell.blocks.first_mut()
+                {
+                    p.page_break = true;
+                }
+                pending_page_break = false;
+            }
+            blocks.push(FBlock::Table(table));
+            idx += consumed;
+            continue;
+        }
+
         if let Some((ref mut curr_para, ref mut prev_line)) = active {
             if list_hit.is_none() && should_merge_lines(curr_para, prev_line, line, kind, metrics) {
                 append_line_to_para(curr_para, &line.segs, 0);
                 *prev_line = line.clone();
+                idx += 1;
                 continue;
             }
             let (finished, _) = active.take().unwrap_or_else(|| (Para::new(Kind::Normal), line.clone()));
@@ -458,6 +585,7 @@ fn reflow_page_lines(lines: &[VisualLine], body_size: f32, metrics: &PageMetrics
             append_line_to_para(&mut para, &line.segs, 0);
         }
         active = Some((para, line.clone()));
+        idx += 1;
     }
 
     if let Some((finished, _)) = active
@@ -467,6 +595,114 @@ fn reflow_page_lines(lines: &[VisualLine], body_size: f32, metrics: &PageMetrics
     }
 
     blocks
+}
+
+fn try_extract_table(slice: &[VisualLine], body_size: f32, body_left: f64) -> Option<(FTable, usize)> {
+    let run_len = collect_table_run(slice, body_size, body_left);
+    if run_len < 2 {
+        return None;
+    }
+    let cols = cluster_column_anchors(&slice[..run_len])?;
+    let mut matched: Vec<(&VisualLine, Vec<(usize, &LineCell)>)> = Vec::with_capacity(run_len);
+    for line in &slice[..run_len] {
+        if let Some(mapped) = map_row_to_columns(line, &cols) {
+            matched.push((line, mapped));
+        } else {
+            break;
+        }
+    }
+    if matched.len() < 2 {
+        return None;
+    }
+    let total_slots = matched.len() * cols.len();
+    let populated: usize = matched.iter().map(|(_, m)| m.len()).sum();
+    if populated * 2 < total_slots {
+        return None;
+    }
+
+    let widths: Vec<f32> = (0..cols.len())
+        .map(|c| {
+            let raw_w = if c + 1 < cols.len() { cols[c + 1].0 - cols[c].0 } else { (cols[c].1 - cols[c].0).max(48.0) };
+            (raw_w as f32).clamp(24.0, 540.0)
+        })
+        .collect();
+    let first_is_header = matched[0].0.all_bold && matched.get(1).is_some_and(|(r, _)| !r.all_bold);
+    let mut rows: Vec<Vec<Cell>> = Vec::with_capacity(matched.len());
+    for (r_idx, (_line, mapped)) in matched.iter().enumerate() {
+        let is_hdr = r_idx == 0 && first_is_header;
+        let mut row: Vec<Cell> =
+            (0..cols.len()).map(|_| Cell { header: is_hdr, blocks: vec![FBlock::Para(Para::new(Kind::Normal))], ..Default::default() }).collect();
+        for &(col_idx, lc) in mapped {
+            if let Some(slot) = row.get_mut(col_idx) {
+                let mut cell_para = Para::new(Kind::Normal);
+                append_line_to_para(&mut cell_para, &lc.segs, 0);
+                slot.blocks = vec![FBlock::Para(cell_para)];
+            }
+        }
+        rows.push(row);
+    }
+
+    let consumed = matched.len();
+    Some((FTable { rows, widths, borderless: false, extra: None, kept: None, wrap: None }, consumed))
+}
+
+fn collect_table_run(slice: &[VisualLine], body_size: f32, body_left: f64) -> usize {
+    let Some(first) = slice.first() else { return 0 };
+    if !(2..=16).contains(&first.cells.len()) || first.dominant_size > body_size * 1.45 || detect_list_prefix(first, body_left).is_some() {
+        return 0;
+    }
+    let mut len = 1usize;
+    for curr in slice.iter().skip(1) {
+        let prev = &slice[len - 1];
+        let ref_sz = f64::from(prev.dominant_size.max(curr.dominant_size));
+        let dy = prev.y - curr.y;
+        if !(2..=16).contains(&curr.cells.len())
+            || curr.dominant_size > body_size * 1.45
+            || detect_list_prefix(curr, body_left).is_some()
+            || dy < ref_sz * 0.65
+            || dy > ref_sz * 3.0
+        {
+            break;
+        }
+        len += 1;
+    }
+    len
+}
+
+fn cluster_column_anchors(rows: &[VisualLine]) -> Option<Vec<(f64, f64)>> {
+    let mut spans: Vec<(f64, f64)> = rows.iter().flat_map(|r| r.cells.iter().map(|c| (c.x, c.end_x))).collect();
+    spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut cols: Vec<(f64, f64)> = Vec::new();
+    for (x, end_x) in spans {
+        if let Some(last) = cols.last_mut()
+            && (x <= last.0 + 24.0 || x < last.1 - 4.0)
+        {
+            last.0 = last.0.min(x);
+            last.1 = last.1.max(end_x);
+        } else {
+            cols.push((x, end_x));
+        }
+    }
+    (2..=16).contains(&cols.len()).then_some(cols)
+}
+
+fn map_row_to_columns<'a>(line: &'a VisualLine, cols: &[(f64, f64)]) -> Option<Vec<(usize, &'a LineCell)>> {
+    let mut out: Vec<(usize, &'a LineCell)> = Vec::with_capacity(line.cells.len());
+    let mut prev_col: Option<usize> = None;
+    for lc in &line.cells {
+        let best = cols
+            .iter()
+            .enumerate()
+            .filter(|&(_, &(c_start, c_end))| (lc.x - c_start).abs() <= 28.0 || (lc.x >= c_start - 16.0 && lc.x <= c_end + 16.0))
+            .min_by(|&(_, &(a_s, _)), &(_, &(b_s, _))| (lc.x - a_s).abs().total_cmp(&(lc.x - b_s).abs()))
+            .map(|(i, _)| i)?;
+        if prev_col.is_some_and(|p| best <= p) {
+            return None;
+        }
+        prev_col = Some(best);
+        out.push((best, lc));
+    }
+    (out.len() >= 2).then_some(out)
 }
 
 fn detect_centered_line(line: &VisualLine, metrics: &PageMetrics) -> Option<Align> {

@@ -794,6 +794,12 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "psd",
             "psb",
             "8bf",
+            "8bi",
+            "8ba",
+            "8li",
+            "8bx",
+            "zxp",
+            "ccx",
         ],
     },
     CounterpartSpec {
@@ -840,6 +846,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "fcpxml",
             "prm",
             "aex",
+            "ofx",
         ],
     },
     CounterpartSpec {
@@ -864,6 +871,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "cr3",
             "lrcat",
             "8bf",
+            "8bi",
         ],
     },
     CounterpartSpec {
@@ -874,7 +882,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
         adobe_products: &[AdobeProductId::AcrobatDc, AdobeProductId::AcrobatDistiller],
         non_adobe_windows_exes: &[],
         non_adobe_mac_bundles: &[],
-        search_terms: &["adobe acrobat", "acrobat dc", "acrobat pro", "acrobat distiller", "distiller", "acrobat", "pdf"],
+        search_terms: &["adobe acrobat", "acrobat dc", "acrobat pro", "acrobat distiller", "distiller", "acrobat", "pdf", "api"],
     },
     CounterpartSpec {
         app_id: "effectcraft",
@@ -897,6 +905,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "motn",
             "aex",
             "prm",
+            "ofx",
         ],
     },
     CounterpartSpec {
@@ -907,7 +916,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
         adobe_products: &[AdobeProductId::Animate, AdobeProductId::CharacterAnimator],
         non_adobe_windows_exes: &[],
         non_adobe_mac_bundles: &[],
-        search_terms: &["adobe animate", "animate", "adobe character animator", "character animator", "flash", "fla", "xfl"],
+        search_terms: &["adobe animate", "animate", "adobe character animator", "character animator", "flash", "fla", "xfl", "jsfl"],
     },
     CounterpartSpec {
         app_id: "designcraft",
@@ -933,6 +942,8 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "indd",
             "idml",
             "icml",
+            "apln",
+            "rpln",
         ],
     },
     CounterpartSpec {
@@ -953,7 +964,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
         adobe_products: &[AdobeProductId::Audition],
         non_adobe_windows_exes: &[],
         non_adobe_mac_bundles: &[],
-        search_terms: &["adobe audition", "audition", "pro tools", "daw", "sesx", "wav", "flac"],
+        search_terms: &["adobe audition", "audition", "pro tools", "daw", "sesx", "wav", "flac", "clap", "vst3", "amio"],
     },
     CounterpartSpec {
         app_id: "wordcraft",
@@ -983,7 +994,19 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
         adobe_products: &[AdobeProductId::Substance3DModeler],
         non_adobe_windows_exes: &[r"Autodesk\AutoCAD 2027\acad.exe", r"Autodesk\AutoCAD 2026\acad.exe", r"Autodesk\AutoCAD 2025\acad.exe"],
         non_adobe_mac_bundles: &["Autodesk/AutoCAD 2027/AutoCAD 2027.app", "Autodesk/AutoCAD 2026/AutoCAD 2026.app"],
-        search_terms: &["autocad", "autodesk", "adobe substance 3d modeler", "substance 3d modeler", "substance modeler", "dwg", "dxf", "stl"],
+        search_terms: &[
+            "autocad",
+            "autodesk",
+            "adobe substance 3d modeler",
+            "substance 3d modeler",
+            "substance modeler",
+            "dwg",
+            "dxf",
+            "stl",
+            "arx",
+            "crx",
+            "dbx",
+        ],
     },
     CounterpartSpec {
         app_id: "gridcraft",
@@ -993,7 +1016,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
         adobe_products: &[],
         non_adobe_windows_exes: &[r"Microsoft Office\root\Office16\EXCEL.EXE"],
         non_adobe_mac_bundles: &["Microsoft Excel.app"],
-        search_terms: &["microsoft excel", "excel", "xlsx", "csv"],
+        search_terms: &["microsoft excel", "excel", "xlsx", "csv", "xll"],
     },
     CounterpartSpec {
         app_id: "texturecraft",
@@ -1014,6 +1037,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "dimension",
             "glb",
             "usdz",
+            "sbsar",
         ],
     },
     CounterpartSpec {
@@ -1032,6 +1056,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "substance 3d sampler",
             "substance sampler",
             "sbs",
+            "sbsar",
             "mcmat",
         ],
     },
@@ -1058,7 +1083,7 @@ pub const EXTENDED_COUNTERPARTS: [CounterpartSpec; 4] = [
         adobe_products: &[AdobeProductId::UxpDeveloperTools, AdobeProductId::CreativeCloudDesktop],
         non_adobe_windows_exes: &[],
         non_adobe_mac_bundles: &[],
-        search_terms: &["uxp developer tools", "uxp", "extension manager", "adobe cep", "cep", "creative cloud"],
+        search_terms: &["uxp developer tools", "uxp", "extension manager", "adobe cep", "cep", "zxp", "ccx", "creative cloud"],
     },
     CounterpartSpec {
         app_id: "solidcraft",
@@ -1165,58 +1190,67 @@ fn normalize_ext_token(ext: &str) -> String {
     token.trim().to_ascii_lowercase()
 }
 
-/// Route a file extension (`".psd"`, `"PSD"`, `".8bf"`, `".aip"`, `".prm"`, `".aex"`, ...) to the
-/// primary canonical Craft Suite `app_id`.
+/// Route a file extension (`".psd"`, `"PSD"`, `".8bf"`, `".8bi"`, `".aip"`, `".prm"`, `".aex"`,
+/// `".ofx"`, `".clap"`, `".vst3"`, `".amio"`, `".apln"`, `".api"`, `".arx"`, `".xll"`, `".sbsar"`,
+/// `".jsfl"`, `".zxp"`, ...) to the primary canonical Craft Suite `app_id`.
 pub fn route_file_extension(ext: &str) -> Option<&'static str> {
     let lower = normalize_ext_token(ext);
     match lower.as_str() {
-        // PhotoCraft: raster documents, layered files, swatches, C++ .8bf filter plug-ins, and CC Libraries
-        "psd" | "psb" | "pcraft" | "ase" | "aco" | "cclibs" | "cclib" | "ora" | "kra" | "xcf" | "pdn" | "abr" | "asl" | "atn" | "8bf" => {
-            Some("photocraft")
-        }
+        // PhotoCraft: raster documents, swatches, CC Libraries, C++ .8bf/.8bi/.8ba/.8li/.8bx plug-ins, and CEP/UXP .zxp/.ccx packages
+        "psd" | "psb" | "pcraft" | "ase" | "aco" | "cclibs" | "cclib" | "ora" | "kra" | "xcf" | "pdn" | "abr" | "asl" | "atn" | "8bf" | "8bi"
+        | "8ba" | "8li" | "8bx" | "zxp" | "ccx" => Some("photocraft"),
         // LightCraft: camera raw and photo catalogs
         "raw" | "cr3" | "cr2" | "dng" | "lrcat" | "nef" | "arw" | "raf" | "orf" | "rw2" | "pef" | "xmp" => Some("lightcraft"),
         // VectorCraft: vector illustration, artwork, and C++ .aip SweetPea/PICA plug-ins
         "ai" | "eps" | "svg" | "svgz" | "vcraft" | "aip" => Some("vectorcraft"),
-        // FilmCraft: non-linear video editing timelines, interchange, and C++ .prm plug-ins
-        "fcproj" | "prproj" | "fcpxml" | "mp4" | "mov" | "mxf" | "mkv" | "prm" => Some("filmcraft"),
+        // FilmCraft: non-linear video editing timelines, interchange, and C++ .prm / .ofx plug-ins
+        "fcproj" | "prproj" | "fcpxml" | "mp4" | "mov" | "mxf" | "mkv" | "prm" | "ofx" => Some("filmcraft"),
         // EffectCraft: motion graphics, compositing, and C++ .aex plug-ins
         "ecproj" | "aep" | "aepx" | "motn" | "aex" => Some("effectcraft"),
-        // DesignCraft: page layout, editorial stories, and publishing
-        "indd" | "indt" | "idml" | "icml" | "designcraft" | "dcdoc" => Some("designcraft"),
-        // PdfCraft: PDF documents and forms
-        "pdf" | "fdf" | "xfdf" => Some("pdfcraft"),
-        // AniCraft: 2D timeline vector animation
-        "xfl" | "fla" | "anicraft" | "swf" => Some("anicraft"),
-        // SoundCraft: DAW sessions and audio
-        "sesx" | "wav" | "flac" | "scraft" | "aiff" | "aif" | "mp3" | "ogg" | "mid" | "midi" => Some("soundcraft"),
-        // MaterialCraft: procedural materials
+        // DesignCraft: page layout, editorial stories, publishing, and C++ .apln/.rpln plug-ins
+        "indd" | "indt" | "idml" | "icml" | "designcraft" | "dcdoc" | "apln" | "rpln" | "pln" => Some("designcraft"),
+        // PdfCraft: PDF documents, forms, and Acrobat C++ .api HFT plug-ins
+        "pdf" | "fdf" | "xfdf" | "api" => Some("pdfcraft"),
+        // AniCraft: 2D timeline vector animation and Animate .jsfl scripts
+        "xfl" | "fla" | "anicraft" | "swf" | "jsfl" => Some("anicraft"),
+        // SoundCraft: DAW sessions, audio, and C++ .clap / .vst3 / .amio audio plug-ins
+        "sesx" | "wav" | "flac" | "scraft" | "aiff" | "aif" | "mp3" | "ogg" | "mid" | "midi" | "clap" | "vst3" | "amio" => Some("soundcraft"),
+        // MaterialCraft: procedural materials and Substance 3D .sbsar archives
         "sbs" | "sbsar" | "mcmat" | "mtlx" => Some("materialcraft"),
         // TextureCraft: 3D texture painting and scene staging
         "tcraft" | "glb" | "gltf" | "usdz" | "spp" | "obj" | "fbx" => Some("texturecraft"),
         // FigCraft: UI/UX design, web layouts, and prototypes
         "fig" | "figcraft" | "xd" | "html" | "htm" | "css" | "sketch" | "penpot" => Some("figcraft"),
-        // CADCraft: 2D/3D CAD drafting and meshes
-        "dwg" | "dxf" | "stl" | "step" | "stp" | "iges" | "igs" => Some("cadcraft"),
+        // CADCraft: 2D/3D CAD drafting, meshes, and AutoCAD ObjectARX .arx/.crx/.dbx C++ DLLs
+        "dwg" | "dxf" | "stl" | "step" | "stp" | "iges" | "igs" | "arx" | "crx" | "dbx" => Some("cadcraft"),
         // WordCraft: word processing
         "docx" | "doc" | "rtf" | "odt" => Some("wordcraft"),
         // DeckCraft: slide decks and presentations
         "pptx" | "ppt" | "odp" => Some("deckcraft"),
-        // GridCraft: spreadsheets and tabular data
-        "xlsx" | "xls" | "xlsm" | "ods" | "csv" | "tsv" => Some("gridcraft"),
+        // GridCraft: spreadsheets, tabular data, and Excel .xll C++ UDF add-ins
+        "xlsx" | "xls" | "xlsm" | "ods" | "csv" | "tsv" | "xll" => Some("gridcraft"),
         // MailCraft: mail, calendar, and contact archives
         "eml" | "mbox" | "pst" | "ics" | "vcf" => Some("mailcraft"),
         _ => None,
     }
 }
 
-/// Secondary Craft Suite host `app_id`s that also load a shared third-party C++ plug-in extension
-/// (`.8bf` -> `lightcraft`, `.prm` -> `effectcraft`, `.aex` -> `filmcraft`).
+/// Route a filename, filesystem path string, or bare extension (`"Solarize.8bf"`, `".xll"`,
+/// `"brick.sbsar"`, `"panel.zxp"`) to its primary canonical Craft Suite `app_id`.
+pub fn route_file_to_craft_app(path_or_ext: &str) -> Option<&'static str> {
+    route_file_extension(path_or_ext)
+}
+
+/// Secondary Craft Suite host `app_id`s that also load a shared third-party C++ plug-in or archive
+/// extension (`.8bf`/`.8bi` -> `lightcraft`, `.prm`/`.ofx` -> `effectcraft`, `.aex` -> `filmcraft`,
+/// `.sbsar` -> `texturecraft`, `.zxp`/`.ccx` -> `craft-anything`).
 pub fn route_secondary_file_extensions(ext: &str) -> &'static [&'static str] {
     match normalize_ext_token(ext).as_str() {
-        "8bf" => &["lightcraft"],
-        "prm" => &["effectcraft"],
+        "8bf" | "8bi" => &["lightcraft"],
+        "prm" | "ofx" => &["effectcraft"],
         "aex" => &["filmcraft"],
+        "sbsar" => &["texturecraft"],
+        "zxp" | "ccx" => &["craft-anything"],
         _ => &[],
     }
 }
@@ -1472,12 +1506,32 @@ mod tests {
     fn binary_cpp_plugin_extensions_route_to_primary_and_secondary_craft_hosts() {
         let plugin_cases: &[(&str, &str, &[&str])] = &[
             (".8bf", "photocraft", &["lightcraft"]),
+            (".8bi", "photocraft", &["lightcraft"]),
+            (".8ba", "photocraft", &[]),
+            (".8li", "photocraft", &[]),
+            (".8bx", "photocraft", &[]),
             (".prm", "filmcraft", &["effectcraft"]),
+            (".ofx", "filmcraft", &["effectcraft"]),
             (".aex", "effectcraft", &["filmcraft"]),
             (".aip", "vectorcraft", &[]),
+            (".clap", "soundcraft", &[]),
+            (".vst3", "soundcraft", &[]),
+            (".amio", "soundcraft", &[]),
+            (".apln", "designcraft", &[]),
+            (".rpln", "designcraft", &[]),
+            (".api", "pdfcraft", &[]),
+            (".arx", "cadcraft", &[]),
+            (".crx", "cadcraft", &[]),
+            (".dbx", "cadcraft", &[]),
+            (".xll", "gridcraft", &[]),
+            (".sbsar", "materialcraft", &["texturecraft"]),
+            (".jsfl", "anicraft", &[]),
+            (".zxp", "photocraft", &["craft-anything"]),
         ];
         for &(ext, primary, expected_secondary) in plugin_cases {
             assert_eq!(route_file_extension(ext), Some(primary), "primary {ext}");
+            assert_eq!(route_file_to_craft_app(ext), Some(primary), "route_file_to_craft_app {ext}");
+            assert_eq!(route_file_to_craft_app(&format!("SamplePlugin{ext}")), Some(primary), "filename {ext}");
             assert_eq!(route_file_extension(&ext.to_ascii_uppercase()), Some(primary), "upper {ext}");
             assert_eq!(route_secondary_file_extensions(ext), expected_secondary, "secondary {ext}");
 
@@ -1487,9 +1541,9 @@ mod tests {
             assert_eq!(sec_ids, expected_secondary);
 
             let needle = ext.trim_start_matches('.');
-            assert!(CounterpartSpec::by_app_id(primary).unwrap().matches_query(needle), "{primary} search term {needle}");
+            assert!(extended_counterpart_by_app_id(primary).unwrap().matches_query(needle), "{primary} search term {needle}");
             for &sec in expected_secondary {
-                assert!(CounterpartSpec::by_app_id(sec).unwrap().matches_query(needle), "{sec} search term {needle}");
+                assert!(extended_counterpart_by_app_id(sec).unwrap().matches_query(needle), "{sec} search term {needle}");
             }
         }
     }

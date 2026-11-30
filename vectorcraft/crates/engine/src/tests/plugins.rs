@@ -5048,3 +5048,191 @@ fn a_plugin_command_that_calls_commands_is_given_a_deferred_move() {
     assert_moved_once(&s, r, "Same");
     run(&mut s, "plugin.remove", json!({"id": id}));
 }
+
+fn build_engine_test_pe64(export_name: &str, code: &[u8], pipl_kind: &[u8; 4], pipl_name: &str, match_name: &str) -> Vec<u8> {
+    let mut pipl = Vec::new();
+    let push_prop = |buf: &mut Vec<u8>, key: &[u8; 4], data: &[u8]| {
+        buf.extend_from_slice(b"MIB8");
+        buf.extend_from_slice(&[key[3], key[2], key[1], key[0]]);
+        buf.extend_from_slice(&0u32.to_le_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        buf.extend_from_slice(data);
+        while !buf.len().is_multiple_of(4) {
+            buf.push(0);
+        }
+    };
+    push_prop(&mut pipl, b"kind", &[pipl_kind[3], pipl_kind[2], pipl_kind[1], pipl_kind[0]]);
+    let mut pname = vec![pipl_name.len() as u8];
+    pname.extend_from_slice(pipl_name.as_bytes());
+    push_prop(&mut pipl, b"name", &pname);
+    let mut pmna = vec![match_name.len() as u8];
+    pmna.extend_from_slice(match_name.as_bytes());
+    push_prop(&mut pipl, b"eMNA", &pmna);
+    let mut pep = export_name.as_bytes().to_vec();
+    pep.push(0);
+    push_prop(&mut pipl, b"8664", &pep);
+
+    let mut img = vec![0u8; 0x4000];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    let pe = 0x80usize;
+    img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    img[pe + 6..pe + 8].copy_from_slice(&3u16.to_le_bytes());
+    img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+    img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+    let opt = pe + 24;
+    img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+    img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 56..opt + 60].copy_from_slice(&0x5000u32.to_le_bytes());
+    img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    let dd = opt + 112;
+    img[dd..dd + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+    img[dd + 4..dd + 8].copy_from_slice(&0x200u32.to_le_bytes());
+    img[dd + 16..dd + 20].copy_from_slice(&0x3000u32.to_le_bytes());
+    img[dd + 20..dd + 24].copy_from_slice(&0x800u32.to_le_bytes());
+    let sh = opt + 0xF0;
+    for (idx, (name, vsize, rva, rsz, roff)) in [
+        (b".text\0", 0x1000u32, 0x1000u32, 0x0800u32, 0x0400u32),
+        (b".edata", 0x1000, 0x2000, 0x0400, 0x0C00),
+        (b".rsrc\0", 0x1000, 0x3000, 0x0800, 0x1000),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = sh + idx * 40;
+        img[o..o + 6].copy_from_slice(name);
+        img[o + 8..o + 12].copy_from_slice(&vsize.to_le_bytes());
+        img[o + 12..o + 16].copy_from_slice(&rva.to_le_bytes());
+        img[o + 16..o + 20].copy_from_slice(&rsz.to_le_bytes());
+        img[o + 20..o + 24].copy_from_slice(&roff.to_le_bytes());
+    }
+    img[0x0400..0x0400 + code.len()].copy_from_slice(code);
+    let eo = 0x0C00usize;
+    img[eo + 16..eo + 20].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 20..eo + 24].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 24..eo + 28].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 28..eo + 32].copy_from_slice(&0x2040u32.to_le_bytes());
+    img[eo + 32..eo + 36].copy_from_slice(&0x2044u32.to_le_bytes());
+    img[eo + 36..eo + 40].copy_from_slice(&0x2048u32.to_le_bytes());
+    img[eo + 0x40..eo + 0x44].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[eo + 0x44..eo + 0x48].copy_from_slice(&0x2050u32.to_le_bytes());
+    img[eo + 0x50..eo + 0x50 + export_name.len()].copy_from_slice(export_name.as_bytes());
+    let ro = 0x1000usize;
+    img[ro + 14..ro + 16].copy_from_slice(&1u16.to_le_bytes());
+    img[ro + 16..ro + 20].copy_from_slice(&10u32.to_le_bytes());
+    img[ro + 20..ro + 24].copy_from_slice(&0x8000_0020u32.to_le_bytes());
+    img[ro + 0x20 + 14..ro + 0x20 + 16].copy_from_slice(&1u16.to_le_bytes());
+    img[ro + 0x20 + 16..ro + 0x20 + 20].copy_from_slice(&16000u32.to_le_bytes());
+    img[ro + 0x20 + 20..ro + 0x20 + 24].copy_from_slice(&0x8000_0040u32.to_le_bytes());
+    img[ro + 0x40 + 14..ro + 0x40 + 16].copy_from_slice(&1u16.to_le_bytes());
+    img[ro + 0x40 + 16..ro + 0x40 + 20].copy_from_slice(&1033u32.to_le_bytes());
+    img[ro + 0x40 + 20..ro + 0x40 + 24].copy_from_slice(&0x60u32.to_le_bytes());
+    img[ro + 0x60..ro + 0x64].copy_from_slice(&0x3080u32.to_le_bytes());
+    img[ro + 0x64..ro + 0x68].copy_from_slice(&(pipl.len() as u32).to_le_bytes());
+    img[ro + 0x80..ro + 0x80 + pipl.len()].copy_from_slice(&pipl);
+    img
+}
+
+fn build_engine_invert_8bf() -> Vec<u8> {
+    let mut patched = vec![
+        0x66, 0x41, 0xC7, 0x01, 0x00, 0x00, // mov word ptr [r9], 0
+        0x66, 0x83, 0xF9, 0x03, // cmp cx, 3
+        0x75, 0x00, // jne done
+        0x56, 0x57, // push rsi; push rdi
+        0x0F, 0xB7, 0x42, 0x50, // movzx eax, word ptr [rdx + 0x50]
+        0x0F, 0xAF, 0x42, 0x6C, // imul eax, dword ptr [rdx + 0x6C]
+        0x48, 0x8B, 0x72, 0x58, // mov rsi, [rdx + 0x58]
+        0x48, 0x8B, 0x7A, 0x64, // mov rdi, [rdx + 0x64]
+        0x45, 0x31, 0xC0, // xor r8d, r8d
+        // loop_px (0x21):
+        0x44, 0x39, 0xC0, // cmp eax, r8d
+        0x7E, 0x00, // jle finish_rects
+        0x42, 0x8A, 0x0C, 0x06, 0xF6, 0xD1, 0x42, 0x88, 0x0C, 0x07, // R
+        0x42, 0x8A, 0x4C, 0x06, 0x01, 0xF6, 0xD1, 0x42, 0x88, 0x4C, 0x07, 0x01, // G
+        0x42, 0x8A, 0x4C, 0x06, 0x02, 0xF6, 0xD1, 0x42, 0x88, 0x4C, 0x07, 0x02, // B
+        0x42, 0x8A, 0x4C, 0x06, 0x03, 0x42, 0x88, 0x4C, 0x07, 0x03, // A
+        0x41, 0x83, 0xC0, 0x04, // add r8d, 4
+        0xEB, 0x00, // jmp loop_px
+        // finish_rects:
+        0x48, 0xC7, 0x42, 0x40, 0x00, 0x00, 0x00, 0x00, // in_rect = 0
+        0x48, 0xC7, 0x42, 0x4C, 0x00, 0x00, 0x00, 0x00, // out_rect = 0
+        0x5F, 0x5E, // pop rdi; pop rsi
+        // done:
+        0x31, 0xC0, 0xC3, // xor eax, eax; ret
+    ];
+    let done_off = patched.len() - 3;
+    patched[11] = (done_off as isize - 12) as i8 as u8;
+    let finish_off = done_off - 18;
+    patched[0x25] = (finish_off as isize - 0x26) as i8 as u8;
+    patched[finish_off - 1] = (0x21isize - finish_off as isize) as i8 as u8;
+    build_engine_test_pe64("PluginMain", &patched, b"8BFM", "Invert RGB C++", "com.vectorcraft.engine_invert_8bf")
+}
+
+#[test]
+fn plugin_apply8bf_filters_placed_raster_image_with_undo_and_redo() {
+    let mut s = session();
+    let orig_px: Vec<u8> = vec![
+        240, 20, 40, 255, // top-left
+        10, 200, 220, 180, // top-right
+        100, 50, 150, 255, // bottom-left
+        0, 128, 255, 64, // bottom-right
+    ];
+    let img = image::RgbaImage::from_raw(2, 2, orig_px.clone()).unwrap();
+    let mut png = Vec::new();
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+
+    let placed = run(&mut s, "file.place", json!({"name": "swatch.png", "dataBase64": vectorcraft_format::base64_encode(&png)}));
+    let img_id = NodeId(placed["ids"][0].as_u64().unwrap());
+    let read_rgba = |s: &Session| -> Vec<u8> {
+        let st = s.doc().unwrap();
+        let vectorcraft_doc::NodeKind::Image(im) = &st.doc.node(img_id).unwrap().kind else { panic!("expected Image node") };
+        st.doc.images.get(&im.key).unwrap().rgba().unwrap().2
+    };
+    assert_eq!(read_rgba(&s), orig_px);
+    let orig_xf = match &node(&s, img_id).kind {
+        vectorcraft_doc::NodeKind::Image(im) => im.xf,
+        other => panic!("expected image, got {other:?}"),
+    };
+
+    let bin_8bf = build_engine_invert_8bf();
+    let undo_before = s.doc().unwrap().history.undo.len();
+    let res = run(&mut s, "plugin.apply8bf", json!({"dataBase64": vectorcraft_format::base64_encode(&bin_8bf), "name": "InvertRgb.8bf"}));
+    assert_eq!(res["changed"], json!(1));
+    assert_eq!(res["ids"], json!([img_id.0]));
+    assert_eq!(res["pluginName"], json!("Invert RGB C++"));
+    assert_eq!(res["format"], json!("photoshop_8bf"));
+    assert_eq!(res["arch"], json!("x86_64"));
+
+    let expected_inv: Vec<u8> = vec![
+        15, 235, 215, 255, // inverted RGB, same A
+        245, 55, 35, 180, // inverted RGB, same A
+        155, 205, 105, 255, // inverted RGB, same A
+        255, 127, 0, 64, // inverted RGB, same A
+    ];
+    assert_eq!(read_rgba(&s), expected_inv);
+    assert_eq!(s.doc().unwrap().history.undo.len(), undo_before + 1);
+    assert_eq!(s.doc().unwrap().history.undo.last().unwrap().label, "Invert RGB C++");
+    if let vectorcraft_doc::NodeKind::Image(im) = &node(&s, img_id).kind {
+        assert_eq!(im.xf, orig_xf, "transform preserved");
+        assert!(im.link.is_none());
+    }
+
+    // Undo restores exact original pixels; Redo reapplies C++ .8bf filter!
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(read_rgba(&s), orig_px);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(read_rgba(&s), expected_inv);
+
+    // Explicit `ids` with nothing selected inverts back to `orig_px` via file path on disk!
+    run(&mut s, "select.none", json!({}));
+    let folder = crate::tests_links::Folder::new("plugin-apply8bf-path");
+    let filter_path = folder.0.join("InvertRgb.8bf");
+    std::fs::write(&filter_path, &bin_8bf).unwrap();
+    let res2 = run(&mut s, "plugin.apply8bf", json!({"path": filter_path.to_string_lossy(), "ids": [img_id.0]}));
+    assert_eq!(res2["changed"], json!(1));
+    assert_eq!(read_rgba(&s), orig_px);
+}

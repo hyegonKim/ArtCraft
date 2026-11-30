@@ -21,14 +21,14 @@ pub const MAX_UXP_DOMAINS: usize = 64;
 /// Map a Creative Cloud `host.app` SAPCode to its canonical Craft Suite `app_id` string.
 pub fn map_sap_code_to_slug(sap_code: &str) -> Option<&'static str> {
     match sap_code.trim().to_ascii_uppercase().as_str() {
-        "PHSP" | "PS" => Some("photocraft"),
+        "PHSP" | "PHXS" | "PS" => Some("photocraft"),
         "ILST" | "AI" => Some("vectorcraft"),
         "IDSN" | "ID" | "AICY" => Some("designcraft"),
-        "PPRO" => Some("filmcraft"),
+        "PPRO" | "AME" | "PRLD" => Some("filmcraft"),
         "AEFT" => Some("effectcraft"),
         "AUDT" => Some("soundcraft"),
         "FLPR" => Some("anicraft"),
-        "XD" => Some("figcraft"),
+        "XD" | "DRWV" => Some("figcraft"),
         "LRCC" | "LTRM" | "KBRG" => Some("lightcraft"),
         _ => None,
     }

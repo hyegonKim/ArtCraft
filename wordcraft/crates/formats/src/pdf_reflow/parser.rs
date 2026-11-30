@@ -114,14 +114,14 @@ impl PageInfo {
         let w = (self.media_box[2] - self.media_box[0]).abs();
         let h = (self.media_box[3] - self.media_box[1]).abs();
         let raw = if matches!(self.rotate.rem_euclid(360), 90 | 270) { h } else { w };
-        if raw.is_finite() && raw >= 36.0 && raw <= 14_400.0 { raw } else { 612.0 }
+        if raw.is_finite() && (36.0..=14_400.0).contains(&raw) { raw } else { 612.0 }
     }
 
     pub(super) fn height(&self) -> f64 {
         let w = (self.media_box[2] - self.media_box[0]).abs();
         let h = (self.media_box[3] - self.media_box[1]).abs();
         let raw = if matches!(self.rotate.rem_euclid(360), 90 | 270) { w } else { h };
-        if raw.is_finite() && raw >= 36.0 && raw <= 14_400.0 { raw } else { 792.0 }
+        if raw.is_finite() && (36.0..=14_400.0).contains(&raw) { raw } else { 792.0 }
     }
 
     pub(super) fn section_props(&self) -> Option<SectionProps> {
@@ -295,7 +295,7 @@ impl<'a> PdfDoc<'a> {
         }
     }
 
-    pub(super) fn resolve<'b>(&self, val: &'b PdfVal, depth: usize) -> Option<PdfVal> {
+    pub(super) fn resolve(&self, val: &PdfVal, depth: usize) -> Option<PdfVal> {
         if depth > MAX_PARSE_DEPTH {
             return None;
         }
@@ -599,11 +599,8 @@ pub(super) fn decode_pdf_text_string(bytes: &[u8]) -> String {
 }
 
 pub(super) fn decode_utf16be_bytes(bytes: &[u8]) -> String {
-    let mut u16s = Vec::with_capacity(bytes.len() / 2);
-    let mut chunks = bytes.chunks_exact(2);
-    for pair in &mut chunks {
-        u16s.push(u16::from_be_bytes([pair[0], pair[1]]));
-    }
+    let (chunks, _) = bytes.as_chunks::<2>();
+    let u16s: Vec<u16> = chunks.iter().map(|&pair| u16::from_be_bytes(pair)).collect();
     char::decode_utf16(u16s).map(|r| r.unwrap_or('\u{FFFD}')).collect()
 }
 
@@ -966,8 +963,8 @@ fn parse_xref_stream(dict: &PdfDict, data: &[u8], xref: &mut HashMap<u32, XrefEn
     let size = dict.get(b"Size".as_slice()).and_then(PdfVal::as_int).unwrap_or(0).max(0) as u32;
     let subsections: Vec<(u32, u32)> = if let Some(idx_arr) = dict.get(b"Index".as_slice()).and_then(PdfVal::as_array) {
         let mut v = Vec::new();
-        let mut it = idx_arr.chunks_exact(2);
-        for pair in &mut it {
+        let (pairs, _) = idx_arr.as_chunks::<2>();
+        for pair in pairs {
             if let (Some(start), Some(cnt)) = (pair[0].as_int(), pair[1].as_int())
                 && start >= 0
                 && cnt >= 0
