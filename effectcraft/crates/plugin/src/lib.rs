@@ -34,6 +34,7 @@ pub use effectcraft_effects::plugin::{
 pub mod native_ae;
 pub mod native_frei0r;
 pub mod native_ofx;
+pub mod native_vapoursynth;
 pub mod native_vm;
 #[cfg(feature = "wasm")]
 mod wasm;
@@ -41,6 +42,7 @@ mod wasm;
 pub use native_ae::NativeAePrmPlugin;
 pub use native_frei0r::NativeFrei0rPlugin;
 pub use native_ofx::NativeOfxPlugin;
+pub use native_vapoursynth::NativeVapourSynthPlugin;
 pub use native_vm::{AudioDllHost, AudioDllSummary, Frei0rHost, Frei0rParamSpec, Frei0rPluginSummary, SynthFilterSpec, VideoExtDllHost, VideoExtDllSummary};
 
 /// Error message returned when loading or validating an effect plug-in fails.
@@ -121,11 +123,40 @@ pub fn is_openfx_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     false
 }
 
+/// Whether `bytes` (or `file_hint`) identifies a VapourSynth R4 (`VapourSynthPluginInit2`) C/C++ video filter DLL.
+pub fn is_vapoursynth_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
+    if let Ok(desc) = native_vm::inspect_plugin_binary(bytes, file_hint) {
+        return desc.plugin_format == native_vm::PluginFormat::VapourSynth
+            || desc.exported_symbols.iter().any(|s| s == "VapourSynthPluginInit2" || s == "_VapourSynthPluginInit2");
+    }
+    file_hint.is_some_and(|hint| {
+        let lower = hint.trim().to_ascii_lowercase();
+        lower.ends_with(".vpydll") || lower.contains("vapoursynth")
+    })
+}
+
 /// Inspects a VapourSynth R4 (`VapourSynthPluginInit2`), AviSynth+ (`AvisynthPluginInit3`), or
 /// Movavi C++ binary module (`MovaviModule`) inside the zero-JIT VM.
 pub fn inspect_video_ext_dll(bytes: &[u8], file_hint: Option<&str>) -> Result<VideoExtDllSummary, PluginLoadError> {
     let host = VideoExtDllHost::from_bytes(bytes.to_vec(), file_hint, native_vm::Limits::default()).map_err(|e| e.to_string())?;
     Ok(host.summary().clone())
+}
+
+/// Executes a registered VapourSynth R4 (`VapourSynthPluginInit2` / `VSAPI` v4 `createVideoFilter`)
+/// planar filter on straight RGBA `f32` pixels (`width × height`) inside the zero-JIT VM.
+pub fn render_vapoursynth_dll(
+    bytes: &[u8],
+    file_hint: Option<&str>,
+    filter_name: Option<&str>,
+    (width, height): (u32, u32),
+    pixels: &[[f32; 4]],
+    frame_index: i32,
+    param_values: &std::collections::BTreeMap<String, f64>,
+) -> Result<Vec<[f32; 4]>, PluginLoadError> {
+    let host = VideoExtDllHost::from_bytes(bytes.to_vec(), file_hint, native_vm::Limits::default()).map_err(|e| e.to_string())?;
+    let rgba_in = native_vm::RgbaFrame::new(width, height, pixels.to_vec()).map_err(|e| e.to_string())?;
+    let out = host.render_filter(filter_name, &rgba_in, frame_index, param_values).map_err(|e| e.to_string())?;
+    Ok(out.pixels)
 }
 
 /// Inspects a C/C++ `.clap`, `.vst3`, `LADSPA` (`ladspa_descriptor`), or Audition `.amio` audio DLL.
@@ -156,6 +187,9 @@ pub fn process_audio_dll(bytes: &[u8], file_hint: Option<&str>, inputs: &[Vec<f3
 pub fn load_native_binary(bytes: &[u8], file_hint: Option<&str>) -> Result<&'static EffectSpec, PluginLoadError> {
     if is_frei0r_binary(bytes, file_hint) {
         let plugin = NativeFrei0rPlugin::new(bytes, file_hint)?;
+        register_plugin(Arc::new(plugin))
+    } else if is_vapoursynth_binary(bytes, file_hint) {
+        let plugin = NativeVapourSynthPlugin::new(bytes, file_hint)?;
         register_plugin(Arc::new(plugin))
     } else if is_openfx_binary(bytes, file_hint) {
         let plugin = NativeOfxPlugin::new(bytes, file_hint)?;
@@ -277,6 +311,10 @@ pub fn preview(bytes: &[u8], width: u32, height: u32, pixels: &[[f32; 4]], times
     if is_native_plugin_binary(bytes, None) {
         if is_frei0r_binary(bytes, None) {
             let p = NativeFrei0rPlugin::new(bytes, Some("preview.frei0r"))?;
+            return preview_effect_plugin(&p, width, height, pixels, times);
+        }
+        if is_vapoursynth_binary(bytes, None) {
+            let p = NativeVapourSynthPlugin::new(bytes, Some("preview.vpydll"))?;
             return preview_effect_plugin(&p, width, height, pixels, times);
         }
         if is_openfx_binary(bytes, None) {

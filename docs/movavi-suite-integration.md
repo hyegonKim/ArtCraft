@@ -93,7 +93,7 @@ Every binary plug-in executes inside ArtCraft's `#![forbid(unsafe_code)]` sandbo
 | 5 | `.aip` | Illustrator SweetPea / PICA | `PluginMain` (`SPBasicSuite`) | `VectorCraft` | — |
 | 6 | `.ofx` | OpenFX Video Effect | `OfxGetPlugin` | `FilmCraft` | `EffectCraft` |
 | 7 | `.frei0r` | Frei0r Video Effect | `f0r_init` / `f0r_update2` | `FilmCraft` | `EffectCraft` |
-| 8 | `.vpydll` | VapourSynth Video Filter | `VapourSynthPluginInit2` | `FilmCraft` | `EffectCraft` |
+| 8 | `.vpydll` | VapourSynth Video Filter | `VapourSynthPluginInit2` (`VSAPI` v4 `createVideoFilter2` planar frame execution) | `FilmCraft` | `EffectCraft` |
 | 9 | `.clap` | CLAP Audio Plug-in | `clap_entry` | `SoundCraft` | — |
 | 10 | `.vst3` | Steinberg VST3 Audio Plug-in | `GetPluginFactory` | `SoundCraft` | — |
 | 11 | `.ladspa` | LADSPA Audio Plug-in | `ladspa_descriptor` | `SoundCraft` | — |
@@ -103,3 +103,21 @@ Every binary plug-in executes inside ArtCraft's `#![forbid(unsafe_code)]` sandbo
 | 15 | `.arx` | AutoCAD ObjectARX Plug-in | `acrxEntryPoint` | `CADCraft` | — |
 | 16 | `.xll` | Excel Worksheet UDF Add-in | `xlAutoOpen` / `xlAddInManagerInfo12` | `GridCraft` | — |
 | 17 | `Filters*.dll` | Movavi Native Filter / Speex Module | `Core::IFilter` / `FiltersSpeex` | `FilmCraft` | `SoundCraft`, `EffectCraft` |
+
+---
+
+## 6. End-to-End Pure-Rust FilmCraft Execution (`#![forbid(unsafe_code)]`)
+
+- **Real-Time Linear-Light Movavi Video Effects (`filmcraft-project` + `filmcraft-render`)**:
+  - `vertical_backdrop` (*Vertical Video Backdrop*): 2-pass separable blur, radial vignette, drop shadow, and crisp foreground fit compositing (`movavi_fx.rs`).
+  - `highlight_conceal` (*Highlight & Conceal*): `Pixelate`, `Blur`, `Spotlight`, and `Outline` with animatable `Ellipse`/`Rectangle` masks.
+  - `capture_overlays` (*Screen Capture Overlays*): cursor halo, click ripples, tapered `Shaped Arrow`, numbered step badges, and keystroke HUD pill.
+- **Undoable Timeline & Preview Mutations (`filmcraft-engine/src/movavi_editor.rs`)**:
+  - `montage.build` mixes sequence audio, detects beats, arranges `V1` clips, inserts centered transitions, trims `A1`, and creates `V2` Essential Graphics intro/outro titles in one `s.edit("Montage Wizard", ...)` step.
+  - `edit.removeSilence` mixes sequence audio and ripple-slices all unlocked video/audio tracks across `KeepSegment` windows.
+  - `audio.detectBeats` and `clip.detectScenes` sample live sequence audio/video and place markers or split clips undoably; `movavi.clearPreviewCache` purges rendered preview files via `PreviewStore::delete(None)`.
+- **Lossless ISO-BMFF `tkhd` Rotation & H.264 `.mp4` Screen Capture Muxer**:
+  - `converter.losslessRotateMp4` (`patch_mp4_tkhd_rotation_bytes`) walks `moov -> trak -> tkhd` (v0 & v1) and patches the 3×3 fixed-point rotation matrix in-place with zero re-encoding.
+  - `recorder.encodeCaptureMp4` (`encode_capture_frames_h264_mp4`) burns `SCUtilCaptureOverlays`, converts RGBA8 -> BT.709 `YUV420p`, encodes H.264/AVC (`filmcraft-h264enc`), and muxes a fast-start `.mp4` (`filmcraft-isobmff`).
+- **Interactive 3-Tab Movavi Suite Studio Modal (`filmcraft-ui-egui/src/movavi_ui.rs`)**:
+  - Accessible from `Sequence ▸ Movavi Quick Actions ▸ Movavi Suite Studio…` (`movavi.quick.openStudio`) with **Montage Wizard**, **SuperSpeed & Smart Fit**, and **Capture & Overlays** tabs.

@@ -1205,13 +1205,12 @@ fn executes_frei0r_video_filter_and_two_input_transition() {
 
 #[test]
 fn executes_vapoursynth_init_and_ladspa_planar_audio_dsp() {
-    // 1. VapourSynth R4 `VapourSynthPluginInit2(rdi=plugin, rsi=vspapi)`:
-    //    Calls vspapi->configPlugin(id, ns, desc, 1, 4<<16, 0, plugin) and vspapi->registerFunction("TemporalDegrain", args, ret, 0, 0, plugin)
-    let mut vs_code = vec![0u8; 0x200];
+    // 1. VapourSynth R4 `VapourSynthPluginInit2(rdi=plugin, rsi=vspapi)` + full `VSAPI` v4 planar RGB24 pixel filter execution!
+    let mut vs_code = vec![0u8; 0x240];
     let vs_seq: &[u8] = &[
         0x53, // 0x00: push rbx
-        0x41, 0x54, // 0x01: push r12 (2 pushes + ret_addr = 24 bytes -> sub rsp, 8 aligns stack to 16!)
-        0x48, 0x83, 0xEC, 0x10, // 0x03: sub rsp, 16 (rsp+0 holds 7th stack arg for SysV!)
+        0x41, 0x54, // 0x01: push r12
+        0x48, 0x83, 0xEC, 0x10, // 0x03: sub rsp, 16
         0x48, 0x89, 0xFB, // 0x07: mov rbx, rdi (plugin)
         0x49, 0x89, 0xF4, // 0x0A: mov r12, rsi (vspapi)
         0x48, 0x89, 0x1C, 0x24, // 0x0D: mov [rsp], rbx (arg6 = plugin)
@@ -1223,19 +1222,19 @@ fn executes_vapoursynth_init_and_ladspa_planar_audio_dsp() {
         0x45, 0x31, 0xC9, // 0x31: xor r9d, r9d
         0x49, 0x8B, 0x44, 0x24, 0x08, // 0x34: mov rax, [r12 + 8] (configPlugin)
         0xFF, 0xD0, // 0x39: call rax
-        // registerFunction("TemporalDegrain", "clip:vnode;sigma:float;", "clip:vnode;", 0, 0, plugin):
+        // registerFunction("TemporalDegrain", "clip:vnode;sigma:float;", "clip:vnode;", argsFunc=0x160, 0, plugin):
         0x48, 0x8D, 0x3D, 0xDF, 0x00, 0x00, 0x00, // 0x3B (next=0x42): lea rdi, [rip+0xDF] -> 0x121 ("TemporalDegrain\0")
         0x48, 0x8D, 0x35, 0xE8, 0x00, 0x00, 0x00, // 0x42 (next=0x49): lea rsi, [rip+0xE8] -> 0x131 ("clip:vnode;sigma:float;\0")
         0x48, 0x8D, 0x15, 0xF9, 0x00, 0x00, 0x00, // 0x49 (next=0x50): lea rdx, [rip+0xF9] -> 0x149 ("clip:vnode;\0")
-        0x31, 0xC9, // 0x50: xor ecx, ecx
-        0x45, 0x31, 0xC0, // 0x52: xor r8d, r8d
-        0x49, 0x89, 0xD9, // 0x55: mov r9, rbx (arg5 = plugin)
-        0x49, 0x8B, 0x44, 0x24, 0x10, // 0x58: mov rax, [r12 + 0x10] (registerFunction)
-        0xFF, 0xD0, // 0x5D: call rax
-        0x48, 0x83, 0xC4, 0x10, // 0x5F: add rsp, 16
-        0x41, 0x5C, // 0x63: pop r12
-        0x5B, // 0x65: pop rbx
-        0xC3, // 0x66: ret
+        0x48, 0x8D, 0x0D, 0x09, 0x01, 0x00, 0x00, // 0x50 (next=0x57): lea rcx, [rip+0x109] -> 0x160 (argsFunc!)
+        0x45, 0x31, 0xC0, // 0x57: xor r8d, r8d
+        0x49, 0x89, 0xD9, // 0x5A: mov r9, rbx (arg5 = plugin)
+        0x49, 0x8B, 0x44, 0x24, 0x10, // 0x5D: mov rax, [r12 + 0x10] (registerFunction)
+        0xFF, 0xD0, // 0x62: call rax
+        0x48, 0x83, 0xC4, 0x10, // 0x64: add rsp, 16
+        0x41, 0x5C, // 0x68: pop r12
+        0x5B, // 0x6A: pop rbx
+        0xC3, // 0x6B: ret
     ];
     vs_code[..vs_seq.len()].copy_from_slice(vs_seq);
     vs_code[0xF4..0xF4 + 23].copy_from_slice(b"com.artcraft.vsdegrain\0");
@@ -1245,6 +1244,61 @@ fn executes_vapoursynth_init_and_ladspa_planar_audio_dsp() {
     vs_code[0x131..0x131 + 24].copy_from_slice(b"clip:vnode;sigma:float;\0");
     vs_code[0x149..0x149 + 12].copy_from_slice(b"clip:vnode;\0");
 
+    // 0x160 argsFunc(rdi=in, rsi=out, rdx=userData, rcx=core, r8=vsapi):
+    // Calls vsapi->createVideoFilter2(0, 0, getFrame=0x1A0, 0, 0, 0, 0, 0xCAFE, core)
+    let vs_create_seq: &[u8] = &[
+        0x48, 0x83, 0xEC, 0x28, // 0x00: sub rsp, 40
+        0x49, 0x8B, 0x40, 0x08, // 0x04: mov rax, [r8 + 8] (createVideoFilter2)
+        0x48, 0xC7, 0x04, 0x24, 0x00, 0x00, 0x00, 0x00, // 0x08: mov qword ptr [rsp], 0 (numDeps)
+        0x48, 0xC7, 0x44, 0x24, 0x08, 0xFE, 0xCA, 0x00, 0x00, // 0x10: mov qword ptr [rsp+8], 0xCAFE (instanceData)
+        0x48, 0x89, 0x4C, 0x24, 0x10, // 0x19: mov [rsp+16], rcx (core)
+        0x31, 0xFF, // 0x1E: xor edi, edi
+        0x31, 0xF6, // 0x20: xor esi, esi
+        0x48, 0x8D, 0x15, 0x17, 0x00, 0x00, 0x00, // 0x22 (next=0x29 -> 0x189): lea rdx, [rip+0x17] -> 0x1A0 (getFrame!)
+        0x31, 0xC9, // 0x29: xor ecx, ecx
+        0x45, 0x31, 0xC0, // 0x2B: xor r8d, r8d
+        0x45, 0x31, 0xC9, // 0x2E: xor r9d, r9d
+        0xFF, 0xD0, // 0x31: call rax
+        0x48, 0x83, 0xC4, 0x28, // 0x33: add rsp, 40
+        0xC3, // 0x37: ret
+    ];
+    vs_code[0x160..0x160 + vs_create_seq.len()].copy_from_slice(vs_create_seq);
+
+    // 0x1A0 getFrame(edi=n, esi=ar, rdx=inst, rcx=frameData, r8=frameCtx, r9=core, [rsp+8]=vsapi):
+    // Calls getFrameFilter -> copyFrame -> getWritePtr(0..2) and inverts RGB of pixel 0!
+    let vs_getframe_seq: &[u8] = &[
+        0x53, // push rbx
+        0x41, 0x54, // push r12
+        0x41, 0x55, // push r13
+        0x4C, 0x8B, 0x64, 0x24, 0x20, // mov r12, [rsp + 32] (vsapi)
+        0x4C, 0x89, 0xCB, // mov rbx, r9 (core)
+        0xBE, 0x01, 0x00, 0x00, 0x70, // mov esi, 0x7000_0001 (SRC_NODE_HANDLE)
+        0x4C, 0x89, 0xC2, // mov rdx, r8 (frameCtx)
+        0x49, 0x8B, 0x84, 0x24, 0x30, 0x01, 0x00, 0x00, // mov rax, [r12 + 0x130] (getFrameFilter)
+        0xFF, 0xD0, // call rax
+        0x48, 0x89, 0xC7, // mov rdi, rax (src_frame)
+        0x48, 0x89, 0xDE, // mov rsi, rbx (core)
+        0x49, 0x8B, 0x84, 0x24, 0x90, 0x00, 0x00, 0x00, // mov rax, [r12 + 0x90] (copyFrame)
+        0xFF, 0xD0, // call rax
+        0x49, 0x89, 0xC5, // mov r13, rax (dst_frame)
+        0x31, 0xDB, // xor ebx, ebx (plane = 0)
+        // plane_loop (offset 50):
+        0x4C, 0x89, 0xEF, // mov rdi, r13 (3 bytes)
+        0x89, 0xDE, // mov esi, ebx (2 bytes)
+        0x49, 0x8B, 0x84, 0x24, 0xB8, 0x00, 0x00, 0x00, // mov rax, [r12 + 0xB8] (getWritePtr, 8 bytes)
+        0xFF, 0xD0, // call rax (2 bytes)
+        0x80, 0x30, 0xFF, // xor byte ptr [rax], 0xFF (3 bytes)
+        0xFF, 0xC3, // inc ebx (2 bytes)
+        0x83, 0xFB, 0x03, // cmp ebx, 3 (3 bytes)
+        0x72, 0xE7, // jb plane_loop (-25 bytes: 3+2+8+2+3+2+3+2 = 25 -> 0xE7!)
+        0x4C, 0x89, 0xE8, // mov rax, r13
+        0x41, 0x5D, // pop r13
+        0x41, 0x5C, // pop r12
+        0x5B, // pop rbx
+        0xC3, // ret
+    ];
+    vs_code[0x1A0..0x1A0 + vs_getframe_seq.len()].copy_from_slice(vs_getframe_seq);
+
     let vs_elf = build_test_elf64(62, "VapourSynthPluginInit2", &vs_code, None, false);
     let vs_desc = inspect_plugin_binary(&vs_elf, None).expect("inspect VapourSynth");
     assert_eq!(vs_desc.plugin_format, PluginFormat::VapourSynth);
@@ -1253,6 +1307,15 @@ fn executes_vapoursynth_init_and_ladspa_planar_audio_dsp() {
     assert_eq!(vs_host.summary().plugin_namespace, "degrain");
     assert_eq!(vs_host.summary().registered_filters.len(), 1);
     assert_eq!(vs_host.summary().registered_filters[0].name, "TemporalDegrain");
+
+    let vs_in = RgbaFrame::new(2, 1, vec![[0.2, 0.4, 0.8, 0.75], [0.1, 0.5, 0.9, 1.0]]).expect("vs_in");
+    let vs_out = vs_host
+        .render_filter(Some("TemporalDegrain"), &vs_in, 0, &std::collections::BTreeMap::new())
+        .expect("execute 64-bit VapourSynth R4 planar RGB24 filter");
+    assert!((vs_out.pixels[0][0] - 0.8).abs() < 0.02, "px0={:?}", vs_out.pixels[0]);
+    assert!((vs_out.pixels[0][1] - 0.6).abs() < 0.02, "px0={:?}", vs_out.pixels[0]);
+    assert!((vs_out.pixels[0][2] - 0.2).abs() < 0.02, "px0={:?}", vs_out.pixels[0]);
+    assert!((vs_out.pixels[0][3] - 0.75).abs() < 0.02, "alpha preserved");
 
     // 2. LADSPA 1.1 `ladspa_descriptor(0)` stereo audio DSP (Gain = 0.5 via LADSPA_HINT_DEFAULT_MIDDLE on [0.0, 1.0]):
     let base_text = 0x0000_0001_8000_1000u64;
