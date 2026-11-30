@@ -800,6 +800,9 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "8bx",
             "zxp",
             "ccx",
+            "mpack",
+            "movavi",
+            "movavi photo editor",
         ],
     },
     CounterpartSpec {
@@ -847,6 +850,16 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "prm",
             "aex",
             "ofx",
+            "frei0r",
+            "vpydll",
+            "mepx",
+            "mepb",
+            "mepj",
+            "mpack",
+            "movavi",
+            "movavi video editor",
+            "movavi video converter",
+            "movavi screen recorder",
         ],
     },
     CounterpartSpec {
@@ -906,6 +919,10 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
             "aex",
             "prm",
             "ofx",
+            "frei0r",
+            "vpydll",
+            "mpack",
+            "movavi",
         ],
     },
     CounterpartSpec {
@@ -964,7 +981,7 @@ pub const CRAFT_SUITE_COUNTERPARTS: [CounterpartSpec; 16] = [
         adobe_products: &[AdobeProductId::Audition],
         non_adobe_windows_exes: &[],
         non_adobe_mac_bundles: &[],
-        search_terms: &["adobe audition", "audition", "pro tools", "daw", "sesx", "wav", "flac", "clap", "vst3", "amio"],
+        search_terms: &["adobe audition", "audition", "pro tools", "daw", "sesx", "wav", "flac", "clap", "vst3", "ladspa", "amio", "mpack", "movavi"],
     },
     CounterpartSpec {
         app_id: "wordcraft",
@@ -1083,7 +1100,7 @@ pub const EXTENDED_COUNTERPARTS: [CounterpartSpec; 4] = [
         adobe_products: &[AdobeProductId::UxpDeveloperTools, AdobeProductId::CreativeCloudDesktop],
         non_adobe_windows_exes: &[],
         non_adobe_mac_bundles: &[],
-        search_terms: &["uxp developer tools", "uxp", "extension manager", "adobe cep", "cep", "zxp", "ccx", "creative cloud"],
+        search_terms: &["uxp developer tools", "uxp", "extension manager", "adobe cep", "cep", "zxp", "ccx", "mpack", "movavi", "creative cloud"],
     },
     CounterpartSpec {
         app_id: "solidcraft",
@@ -1196,15 +1213,18 @@ fn normalize_ext_token(ext: &str) -> String {
 pub fn route_file_extension(ext: &str) -> Option<&'static str> {
     let lower = normalize_ext_token(ext);
     match lower.as_str() {
-        // PhotoCraft: raster documents, swatches, CC Libraries, C++ .8bf/.8bi/.8ba/.8li/.8bx plug-ins, and CEP/UXP .zxp/.ccx packages
-        "psd" | "psb" | "pcraft" | "ase" | "aco" | "cclibs" | "cclib" | "ora" | "kra" | "xcf" | "pdn" | "abr" | "asl" | "atn" | "8bf" | "8bi"
-        | "8ba" | "8li" | "8bx" | "zxp" | "ccx" => Some("photocraft"),
-        // LightCraft: camera raw and photo catalogs
-        "raw" | "cr3" | "cr2" | "dng" | "lrcat" | "nef" | "arw" | "raf" | "orf" | "rw2" | "pef" | "xmp" => Some("lightcraft"),
+        // PhotoCraft: raster documents, images, swatches, CC Libraries, C++ .8bf/.8bi/.8ba/.8li/.8bx plug-ins, and CEP/UXP .zxp/.ccx packages
+        "psd" | "psb" | "pcraft" | "png" | "jpg" | "jpeg" | "webp" | "avif" | "heic" | "tiff" | "tif" | "bmp" | "gif" | "ase" | "aco" | "cclibs"
+        | "cclib" | "ora" | "kra" | "xcf" | "pdn" | "abr" | "asl" | "atn" | "8bf" | "8bi" | "8ba" | "8li" | "8bx" | "zxp" | "ccx" => {
+            Some("photocraft")
+        }
+        // LightCraft: camera raw, LUTs, and photo catalogs
+        "raw" | "cr3" | "cr2" | "dng" | "lrcat" | "nef" | "arw" | "raf" | "orf" | "rw2" | "pef" | "xmp" | "cube" | "3dl" => Some("lightcraft"),
         // VectorCraft: vector illustration, artwork, and C++ .aip SweetPea/PICA plug-ins
         "ai" | "eps" | "svg" | "svgz" | "vcraft" | "aip" => Some("vectorcraft"),
-        // FilmCraft: non-linear video editing timelines, interchange, and C++ .prm / .ofx plug-ins
-        "fcproj" | "prproj" | "fcpxml" | "mp4" | "mov" | "mxf" | "mkv" | "prm" | "ofx" => Some("filmcraft"),
+        // FilmCraft: non-linear video editing timelines, Movavi .mepx/.mepb/.mepj & .mpack, video media, and C/C++ .prm/.ofx/.frei0r/.vpydll plug-ins
+        "fcproj" | "prproj" | "fcpxml" | "mepx" | "mepb" | "mepj" | "mpack" | "mp4" | "mov" | "mxf" | "mkv" | "webm" | "avi" | "ts" | "m4v"
+        | "prm" | "ofx" | "frei0r" | "vpydll" => Some("filmcraft"),
         // EffectCraft: motion graphics, compositing, and C++ .aex plug-ins
         "ecproj" | "aep" | "aepx" | "motn" | "aex" => Some("effectcraft"),
         // DesignCraft: page layout, editorial stories, publishing, and C++ .apln/.rpln plug-ins
@@ -1213,8 +1233,9 @@ pub fn route_file_extension(ext: &str) -> Option<&'static str> {
         "pdf" | "fdf" | "xfdf" | "api" => Some("pdfcraft"),
         // AniCraft: 2D timeline vector animation and Animate .jsfl scripts
         "xfl" | "fla" | "anicraft" | "swf" | "jsfl" => Some("anicraft"),
-        // SoundCraft: DAW sessions, audio, and C++ .clap / .vst3 / .amio audio plug-ins
-        "sesx" | "wav" | "flac" | "scraft" | "aiff" | "aif" | "mp3" | "ogg" | "mid" | "midi" | "clap" | "vst3" | "amio" => Some("soundcraft"),
+        // SoundCraft: DAW sessions, audio, and C/C++ .clap / .vst3 / .ladspa / .amio audio plug-ins
+        "sesx" | "wav" | "flac" | "scraft" | "aiff" | "aif" | "mp3" | "ogg" | "m4a" | "aac" | "opus" | "wma" | "mid" | "midi" | "clap" | "vst3"
+        | "ladspa" | "amio" => Some("soundcraft"),
         // MaterialCraft: procedural materials and Substance 3D .sbsar archives
         "sbs" | "sbsar" | "mcmat" | "mtlx" => Some("materialcraft"),
         // TextureCraft: 3D texture painting and scene staging
@@ -1247,7 +1268,9 @@ pub fn route_file_to_craft_app(path_or_ext: &str) -> Option<&'static str> {
 pub fn route_secondary_file_extensions(ext: &str) -> &'static [&'static str] {
     match normalize_ext_token(ext).as_str() {
         "8bf" | "8bi" => &["lightcraft"],
-        "prm" | "ofx" => &["effectcraft"],
+        "prm" | "ofx" | "frei0r" | "vpydll" | "mepx" | "mepb" | "mepj" => &["effectcraft"],
+        "mpack" => &["effectcraft", "photocraft", "soundcraft", "craft-anything"],
+        "cube" | "3dl" => &["filmcraft", "effectcraft", "photocraft"],
         "aex" => &["filmcraft"],
         "sbsar" => &["texturecraft"],
         "zxp" | "ccx" => &["craft-anything"],

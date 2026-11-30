@@ -355,11 +355,12 @@ impl LauncherUi {
         });
     }
 
-    /// Quick File Router modal: routes a creative file path or extension (`.psd`, `.ai`, `.prproj`,
-    /// `.pdf`, `.glb`, `.cclibs`, …) to its matching Craft Suite app and opens or installs it.
+    /// Universal File Drop / Open Router modal: routes creative projects, Movavi `.mepx`/`.mepb`/`.mepj`
+    /// timelines, `.mpack` effect packs, media files, and all 17 C/C++ binary plug-in formats to
+    /// primary & secondary ArtCraft apps with suggested Quick Actions.
     fn file_router_dialog(&mut self, ui: &mut egui::Ui, path: &mut String, host: &mut dyn Host) -> bool {
         let t = Tokens::get(ui.ctx());
-        ui.set_width(480.0f32.min(ui.ctx().content_rect().width() - 80.0));
+        ui.set_width(540.0f32.min(ui.ctx().content_rect().width() - 80.0));
         Self::title(ui, Some(crate::icons::artcraft_mark()), tl!("Open File in Craft App"), "");
         let label = ui.label(tl!("File path or extension"));
         ui.horizontal(|ui| {
@@ -368,7 +369,7 @@ impl LauncherUi {
             ui.add(
                 egui::TextEdit::singleline(path)
                     .id_salt("file_router_path")
-                    .hint_text(".psd, .ai, .prproj, .pdf, .glb, .cclibs…")
+                    .hint_text(".mepx, .mpack, .psd, .prproj, .8bf, .prm, .ladspa, .mp4…")
                     .desired_width(field_w),
             )
             .labelled_by(label.id);
@@ -380,37 +381,24 @@ impl LauncherUi {
         });
         ui.add_space(10.0);
         let trimmed = path.trim().trim_matches(['"', '\'']).to_string();
-        let routed = (!trimmed.is_empty()).then(|| artcraft_launcher_core::counterpart::route_file_path(std::path::Path::new(&trimmed))).flatten();
-        match (trimmed.is_empty(), routed) {
+        let route = (!trimmed.is_empty()).then(|| artcraft_launcher_core::movavi::route_universal_file(&trimmed)).flatten();
+        let mut close = false;
+
+        match (trimmed.is_empty(), &route) {
             (true, _) => {
                 ui.label(RichText::new(tl!("Enter a file path or extension to open it in its matching Craft app.")).color(t.muted));
             }
-            (false, Some(app)) => {
-                egui::Frame::new().fill(t.sunken).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        if let Some(icon) = crate::icons::app(app.id) {
-                            ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(32.0, 32.0)));
-                        }
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 2.0;
-                            widgets::wordmark(ui, app, 16.0);
-                            let tagline = crate::i18n::tr_ctx(crate::i18n::current(), app.id, app.tagline);
-                            ui.label(RichText::new(tagline).size(12.5).color(t.muted));
-                        });
-                    });
-                });
+            (false, Some(info)) => {
+                close |= self.render_universal_route_card(ui, &t, &trimmed, info);
             }
             (false, None) => {
                 ui.label(RichText::new(tl!("No matching Craft app for this file format.")).color(t.bad));
             }
         }
         ui.add_space(16.0);
-        let mut close = false;
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                match routed {
+                match route.as_ref().map(|r| r.primary_app) {
                     Some(app) if self.caps.manage_apps && self.is_installed(app.id) => {
                         let btn = fmt(tl!("Open in {name}"), &[("name", app.name)]);
                         if widgets::button(ui, &btn, Kind::Primary, 0.0).clicked() {
@@ -437,6 +425,66 @@ impl LauncherUi {
                 }
                 close |= widgets::button(ui, tl!("Cancel"), Kind::Secondary, 90.0).clicked();
             });
+        });
+        close
+    }
+
+    fn render_universal_route_card(
+        &mut self,
+        ui: &mut egui::Ui,
+        t: &Tokens,
+        trimmed: &str,
+        info: &artcraft_launcher_core::movavi::UniversalFileRoute,
+    ) -> bool {
+        let mut close = false;
+        let app = info.primary_app;
+        egui::Frame::new().fill(t.sunken).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if let Some(icon) = crate::icons::app(app.id) {
+                    ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(32.0, 32.0)));
+                }
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal_wrapped(|ui| {
+                        widgets::wordmark(ui, app, 16.0);
+                        widgets::badge(ui, &info.extension, t.app_ink(app));
+                        widgets::badge(ui, info.kind.badge(), t.muted);
+                    });
+                    let tagline = crate::i18n::tr_ctx(crate::i18n::current(), app.id, app.tagline);
+                    ui.label(RichText::new(format!("{} · {tagline}", info.format_label)).size(12.0).color(t.muted));
+                });
+            });
+            if !info.secondary_apps.is_empty() || !info.suggested_actions.is_empty() {
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    for sec in &info.secondary_apps {
+                        if self.caps.manage_apps && self.is_installed(sec.id) {
+                            let lbl = fmt(tl!("Open in {name}"), &[("name", sec.name)]);
+                            if widgets::button(ui, &lbl, Kind::Secondary, 0.0).clicked() {
+                                self.launch_app_with_file(sec.id, trimmed);
+                                close = true;
+                            }
+                        } else if self.caps.manage_apps {
+                            let lbl = fmt(tl!("Install {name}"), &[("name", sec.name)]);
+                            if widgets::button(ui, &lbl, Kind::Secondary, 0.0).clicked() {
+                                self.install_app(sec.id);
+                                close = true;
+                            }
+                        }
+                    }
+                    for act in &info.suggested_actions {
+                        if self.caps.manage_apps
+                            && self.is_installed(act.target_app_id)
+                            && widgets::button(ui, act.title, Kind::Secondary, 0.0).clicked()
+                        {
+                            self.launch_quick_action(act, Some(trimmed));
+                            close = true;
+                        }
+                    }
+                });
+            }
         });
         close
     }

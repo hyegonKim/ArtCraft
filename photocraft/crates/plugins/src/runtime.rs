@@ -1,6 +1,7 @@
 //! The plug-in host: loading, instantiating and calling WebAssembly (`.wasm`) and native
 //! Photoshop `.8bf` / Mach-O (`.plugin`) filter plug-ins under resource limits.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use wasmi::{
@@ -9,7 +10,9 @@ use wasmi::{
 };
 
 use crate::manifest::{Area, Kind, Manifest, printable_name, trim_name};
-use crate::native_vm::{CompanionLibrary, Filter8bfHost, PluginDescriptor, PluginFormat, PluginHostError};
+use crate::native_vm::{
+    CompanionLibrary, Filter8bfHost, Frei0rHost, Frei0rPluginSummary, PluginDescriptor, PluginFormat, PluginHostError, inspect_plugin_binary,
+};
 use crate::{Error, Result};
 
 /// The plug-in ABI version this host implements (`pc_abi_version` must return it).
@@ -68,9 +71,16 @@ impl Limits {
     }
 }
 
+struct NativeFrei0rBackend {
+    host: Frei0rHost,
+    descriptor: PluginDescriptor,
+    param_map: BTreeMap<String, String>,
+}
+
 enum Backend {
     Wasm { engine: Engine, module: Module },
     Native8bf(Box<Filter8bfHost>),
+    NativeFrei0r(Box<NativeFrei0rBackend>),
 }
 
 /// A loaded, validated plug-in. Cheap to share (`Arc`) and safe to run from several threads:
@@ -93,6 +103,7 @@ impl std::fmt::Debug for Plugin {
         f.debug_struct("Plugin")
             .field("manifest", &self.manifest)
             .field("native_8bf", &self.is_native_8bf())
+            .field("native_frei0r", &self.is_native_frei0r())
             .field("size", &self.size)
             .field("source", &self.source)
             .finish()
@@ -330,6 +341,9 @@ impl Plugin {
             return Self::load_wasm(bytes, limits);
         }
         if crate::native_vm::pe::is_pe_binary(bytes) || crate::native_vm::macho::is_macho_or_fat(bytes) || crate::native_vm::elf::is_elf64(bytes) {
+            if crate::format_frei0r::is_frei0r_candidate(bytes, file_hint) {
+                return Self::load_native_frei0r(bytes, companions, file_hint, limits);
+            }
             return Self::load_native_8bf(bytes, companions, file_hint, limits);
         }
         let msg = "not a WebAssembly binary (missing \\0asm header)";
@@ -400,15 +414,50 @@ impl Plugin {
         Ok(Plugin { manifest, backend: Backend::Native8bf(Box::new(host)), limits, size: bytes.len(), source: None })
     }
 
+    fn load_native_frei0r(bytes: &[u8], companions: Vec<CompanionLibrary>, file_hint: Option<&str>, limits: Limits) -> Result<Plugin> {
+        let vm_limits = crate::native_vm::Limits {
+            max_binary_bytes: limits.max_module_bytes,
+            max_memory_bytes: limits.max_memory_bytes,
+            instruction_budget: limits.fuel_base,
+            max_call_depth: limits.max_recursion_depth.clamp(16, 512),
+        };
+        let descriptor = inspect_plugin_binary(bytes, file_hint.or(Some("effect.frei0r"))).map_err(native_err)?;
+        let run =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Frei0rHost::from_bytes_with_companions(bytes.to_vec(), companions, file_hint, vm_limits)));
+        let host = run.map_err(|_| Error::Trap("the runtime panicked".into()))?.map_err(native_err)?;
+        let (manifest, param_map) = crate::format_frei0r::synthesize_frei0r_manifest(host.summary(), file_hint)?;
+        Ok(Plugin {
+            manifest,
+            backend: Backend::NativeFrei0r(Box::new(NativeFrei0rBackend { host, descriptor, param_map })),
+            limits,
+            size: bytes.len(),
+            source: None,
+        })
+    }
+
     /// Returns `true` when this plug-in is a native C++ `.8bf` / Mach-O `.plugin` filter running in `native_vm`.
     pub fn is_native_8bf(&self) -> bool {
         matches!(self.backend, Backend::Native8bf(_))
+    }
+
+    /// Returns `true` when this plug-in is a native C/C++ Frei0r (`.frei0r`) filter running in `native_vm`.
+    pub fn is_native_frei0r(&self) -> bool {
+        matches!(self.backend, Backend::NativeFrei0r(_))
+    }
+
+    /// Returns the discovered [`Frei0rPluginSummary`] when this plug-in is a Frei0r module.
+    pub fn frei0r_summary(&self) -> Option<&Frei0rPluginSummary> {
+        match &self.backend {
+            Backend::NativeFrei0r(b) => Some(b.host.summary()),
+            Backend::Native8bf(_) | Backend::Wasm { .. } => None,
+        }
     }
 
     /// Static binary descriptor (`PiPL`, guest OS, CPU ISA, entrypoint) when backed by `native_vm`.
     pub fn native_descriptor(&self) -> Option<&PluginDescriptor> {
         match &self.backend {
             Backend::Native8bf(host) => Some(host.descriptor()),
+            Backend::NativeFrei0r(b) => Some(&b.descriptor),
             Backend::Wasm { .. } => None,
         }
     }
@@ -416,7 +465,14 @@ impl Plugin {
     pub(crate) fn native_8bf_host(&self) -> Option<&Filter8bfHost> {
         match &self.backend {
             Backend::Native8bf(host) => Some(host),
-            Backend::Wasm { .. } => None,
+            Backend::NativeFrei0r(_) | Backend::Wasm { .. } => None,
+        }
+    }
+
+    pub(crate) fn native_frei0r(&self) -> Option<(&Frei0rHost, &BTreeMap<String, String>)> {
+        match &self.backend {
+            Backend::NativeFrei0r(b) => Some((&b.host, &b.param_map)),
+            Backend::Native8bf(_) | Backend::Wasm { .. } => None,
         }
     }
 

@@ -127,6 +127,7 @@ pub mod magnetic_cmds;
 pub mod mask_view_cmds;
 pub(super) mod migrate_cmds;
 pub mod mode_cmds;
+pub mod movavi_cmds;
 pub mod multichannel_cmds;
 #[cfg(test)]
 mod new_document_history_name_tests;
@@ -1469,6 +1470,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::ps2027_cmds::specs());
     v.extend(crate::substance3d_cmds::specs());
     v.extend(crate::fresco_cmds::specs());
+    v.extend(crate::movavi_cmds::specs());
     // The dispatch guard's unit test needs a command that panics on purpose (REL-3).
     #[cfg(test)]
     v.push(test_panic_command());

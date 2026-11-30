@@ -32,13 +32,16 @@ pub use effectcraft_effects::plugin::{
 };
 
 pub mod native_ae;
+pub mod native_frei0r;
 pub mod native_ofx;
 pub mod native_vm;
 #[cfg(feature = "wasm")]
 mod wasm;
 
 pub use native_ae::NativeAePrmPlugin;
+pub use native_frei0r::NativeFrei0rPlugin;
 pub use native_ofx::NativeOfxPlugin;
+pub use native_vm::{AudioDllHost, AudioDllSummary, Frei0rHost, Frei0rParamSpec, Frei0rPluginSummary, SynthFilterSpec, VideoExtDllHost, VideoExtDllSummary};
 
 /// Error message returned when loading or validating an effect plug-in fails.
 pub type PluginLoadError = String;
@@ -70,8 +73,13 @@ pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
             && (lower.ends_with(".aex")
                 || lower.ends_with(".prm")
                 || lower.ends_with(".ofx")
+                || lower.ends_with(".frei0r")
+                || lower.ends_with(".ladspa")
+                || lower.ends_with(".vpydll")
                 || lower.ends_with(".plugin")
                 || lower.ends_with(".bundle")
+                || lower.ends_with(".dll")
+                || lower.ends_with(".dylib")
                 || lower.ends_with(".so"))
         {
             return true;
@@ -80,30 +88,76 @@ pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     false
 }
 
+/// Whether `bytes` (or `file_hint`) identifies a Frei0r 1.x (`f0r_get_plugin_info`) C/C++ binary plug-in.
+pub fn is_frei0r_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
+    if let Ok(desc) = native_vm::inspect_plugin_binary(bytes, file_hint) {
+        if desc.plugin_format == native_vm::PluginFormat::Frei0r
+            || desc.exported_symbols.iter().any(|s| s == "f0r_get_plugin_info" || s == "_f0r_get_plugin_info")
+        {
+            return true;
+        }
+        return false;
+    }
+    file_hint.is_some_and(|hint| {
+        let lower = hint.trim().to_ascii_lowercase();
+        lower.ends_with(".frei0r") || lower.contains("frei0r")
+    })
+}
+
 /// Whether `bytes` (or `file_hint`) identifies an OpenFX (`.ofx` / `OfxGetPlugin`) C++ binary plug-in.
 pub fn is_openfx_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
+    if let Ok(desc) = native_vm::inspect_plugin_binary(bytes, file_hint) {
+        if desc.plugin_format == native_vm::PluginFormat::OpenFx || desc.exported_symbols.iter().any(|s| s == "OfxGetPlugin" || s == "_OfxGetPlugin") {
+            return true;
+        }
+        return false;
+    }
     if let Some(hint) = file_hint {
         let lower = hint.trim().to_ascii_lowercase();
         if lower.ends_with(".ofx") || lower.contains(".ofx.bundle") {
             return true;
         }
     }
-    if let Ok(desc) = native_vm::inspect_plugin_binary(bytes, file_hint) {
-        if desc.plugin_format == native_vm::PluginFormat::OpenFx {
-            return true;
-        }
-        if desc.exported_symbols.iter().any(|s| s == "OfxGetPlugin" || s == "_OfxGetPlugin") {
-            return true;
-        }
-    }
     false
 }
 
-/// Load and register a compiled 64-bit PE32+ (`.aex`, `.prm`, `.ofx`), Mach-O / Universal
-/// (`.plugin`, `.bundle`, `.ofx`), or ELF64 (`.so`, `.ofx`) C++ binary plug-in into the effect
-/// registry. Works on all targets including `wasm32`.
+/// Inspects a VapourSynth R4 (`VapourSynthPluginInit2`), AviSynth+ (`AvisynthPluginInit3`), or
+/// Movavi C++ binary module (`MovaviModule`) inside the zero-JIT VM.
+pub fn inspect_video_ext_dll(bytes: &[u8], file_hint: Option<&str>) -> Result<VideoExtDllSummary, PluginLoadError> {
+    let host = VideoExtDllHost::from_bytes(bytes.to_vec(), file_hint, native_vm::Limits::default()).map_err(|e| e.to_string())?;
+    Ok(host.summary().clone())
+}
+
+/// Inspects a C/C++ `.clap`, `.vst3`, `LADSPA` (`ladspa_descriptor`), or Audition `.amio` audio DLL.
+pub fn inspect_audio_dll(bytes: &[u8], file_hint: Option<&str>) -> Result<AudioDllSummary, PluginLoadError> {
+    let host = AudioDllHost::from_bytes(bytes.to_vec(), file_hint, native_vm::Limits::default()).map_err(|e| e.to_string())?;
+    Ok(host.summary().clone())
+}
+
+/// Processes planar `f32` audio channels (`[channel][frame]`) through a `.clap`, `.vst3`,
+/// `LADSPA` (`ladspa_descriptor`), or `.amio` C/C++ audio DLL inside the zero-JIT VM.
+pub fn process_audio_dll(bytes: &[u8], file_hint: Option<&str>, inputs: &[Vec<f32>], sample_rate: f64) -> Result<Vec<Vec<f32>>, PluginLoadError> {
+    let sr = if sample_rate.is_finite() && sample_rate > 0.0 { sample_rate } else { 48_000.0 };
+    let host = AudioDllHost::from_bytes(bytes.to_vec(), file_hint, native_vm::Limits::default()).map_err(|e| e.to_string())?;
+    let mut outputs = host.process_f32(inputs, sr).map_err(|e| e.to_string())?;
+    for chan in &mut outputs {
+        for sample in chan.iter_mut() {
+            if !sample.is_finite() {
+                *sample = 0.0;
+            }
+        }
+    }
+    Ok(outputs)
+}
+
+/// Load and register a compiled 64-bit PE32+ (`.aex`, `.prm`, `.ofx`, `.frei0r`), Mach-O / Universal
+/// (`.plugin`, `.bundle`, `.ofx`), or ELF64 (`.so`, `.ofx`, `.frei0r`) C/C++ binary plug-in into the
+/// effect registry. Works on all targets including `wasm32`.
 pub fn load_native_binary(bytes: &[u8], file_hint: Option<&str>) -> Result<&'static EffectSpec, PluginLoadError> {
-    if is_openfx_binary(bytes, file_hint) {
+    if is_frei0r_binary(bytes, file_hint) {
+        let plugin = NativeFrei0rPlugin::new(bytes, file_hint)?;
+        register_plugin(Arc::new(plugin))
+    } else if is_openfx_binary(bytes, file_hint) {
         let plugin = NativeOfxPlugin::new(bytes, file_hint)?;
         register_plugin(Arc::new(plugin))
     } else {
@@ -221,6 +275,10 @@ fn preview_effect_plugin(
 /// Returns the manifest as JSON and one frame per time.
 pub fn preview(bytes: &[u8], width: u32, height: u32, pixels: &[[f32; 4]], times: &[f64]) -> Result<(serde_json::Value, Vec<Vec<[f32; 4]>>), String> {
     if is_native_plugin_binary(bytes, None) {
+        if is_frei0r_binary(bytes, None) {
+            let p = NativeFrei0rPlugin::new(bytes, Some("preview.frei0r"))?;
+            return preview_effect_plugin(&p, width, height, pixels, times);
+        }
         if is_openfx_binary(bytes, None) {
             let p = NativeOfxPlugin::new(bytes, Some("preview.ofx"))?;
             return preview_effect_plugin(&p, width, height, pixels, times);

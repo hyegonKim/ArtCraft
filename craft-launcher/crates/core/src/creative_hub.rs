@@ -17,7 +17,7 @@ pub const MAX_LIBRARY_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum swatches or archive entries decoded from a single library file.
 pub const MAX_SWATCHES: usize = 2048;
 
-/// Active rail tab in the Creative Workspace Hub dialog (`Files · Fonts · Libraries · Plugins`).
+/// Active rail tab in the Creative Workspace Hub dialog (`Files · Fonts · Libraries · Plugins · Quick Actions`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum HubTab {
     #[default]
@@ -25,11 +25,12 @@ pub enum HubTab {
     Fonts,
     Libraries,
     Plugins,
+    QuickActions,
 }
 
 impl HubTab {
-    /// All four workspace hub tabs in Creative Cloud Desktop rail order.
-    pub const ALL: [Self; 4] = [Self::Files, Self::Fonts, Self::Libraries, Self::Plugins];
+    /// All workspace hub tabs in rail order.
+    pub const ALL: [Self; 5] = [Self::Files, Self::Fonts, Self::Libraries, Self::Plugins, Self::QuickActions];
 
     /// Canonical English UI label for this tab.
     pub const fn label(self) -> &'static str {
@@ -38,6 +39,7 @@ impl HubTab {
             Self::Fonts => "Fonts",
             Self::Libraries => "Libraries",
             Self::Plugins => "Plugins",
+            Self::QuickActions => "Quick Actions",
         }
     }
 }
@@ -758,17 +760,17 @@ pub const SUITE_PLUGINS: [SuitePluginSpec; 15] = [
     },
     SuitePluginSpec {
         app_id: "filmcraft",
-        formats: &[".prm", ".aex", ".ofx", ".drfx", ".ograf", ".cube", ".3dl", "WASM / MCP"],
-        runtime: "Cross-Platform Zero-JIT C++ .prm/.aex/.ofx Plug-in VM (x86_64/AArch64 PE32+, Mach-O & ELF64) + LUT/Template + MCP",
+        formats: &[".prm", ".aex", ".ofx", ".frei0r", ".vpydll", ".mpack", ".drfx", ".ograf", ".cube", ".3dl", "WASM / MCP"],
+        runtime: "Cross-Platform Zero-JIT C/C++ .prm/.aex/.ofx/.frei0r/.vpydll Plug-in VM (x86_64/AArch64 PE32+, Mach-O & ELF64) + .mpack + MCP",
         mcp_enabled: true,
-        summary: "Runs compiled C++ Premiere .prm, After Effects .aex & OpenFX .ofx effects (iOS, Android, macOS, Linux, Windows, Web), .drfx/.ograf, 3D LUTs, and MCP.",
+        summary: "Runs compiled C/C++ Premiere .prm, After Effects .aex, OpenFX .ofx, Frei0r .frei0r & VapourSynth .vpydll effects (iOS, Android, macOS, Linux, Windows, Web), Movavi .mpack, .drfx/.ograf, 3D LUTs, and MCP.",
     },
     SuitePluginSpec {
         app_id: "effectcraft",
-        formats: &[".aex", ".prm", ".ofx", ".drfx", ".ograf", "JS Expr", "WASM", "MCP"],
-        runtime: "Cross-Platform Zero-JIT C++ .aex/.prm/.ofx Plug-in VM (x86_64/AArch64 PE32+, Mach-O & ELF64) + Compositor + MCP",
+        formats: &[".aex", ".prm", ".ofx", ".frei0r", ".vpydll", ".mpack", ".drfx", ".ograf", "JS Expr", "WASM", "MCP"],
+        runtime: "Cross-Platform Zero-JIT C/C++ .aex/.prm/.ofx/.frei0r/.vpydll Plug-in VM (x86_64/AArch64 PE32+, Mach-O & ELF64) + .mpack + MCP",
         mcp_enabled: true,
-        summary: "Runs compiled C++ After Effects .aex, Premiere .prm & OpenFX .ofx effects (iOS, Android, macOS, Linux, Windows, Web), .drfx/.ograf, expressions, WASM, and MCP.",
+        summary: "Runs compiled C/C++ After Effects .aex, Premiere .prm, OpenFX .ofx, Frei0r .frei0r & VapourSynth .vpydll effects (iOS, Android, macOS, Linux, Windows, Web), Movavi .mpack, .drfx/.ograf, WASM, and MCP.",
     },
     SuitePluginSpec {
         app_id: "designcraft",
@@ -793,10 +795,10 @@ pub const SUITE_PLUGINS: [SuitePluginSpec; 15] = [
     },
     SuitePluginSpec {
         app_id: "soundcraft",
-        formats: &[".clap", ".vst3", ".amio", "DSP Rack", "MCP"],
-        runtime: "Cross-Platform Zero-JIT C++ .clap/.vst3/.amio Audio Plug-in VM + Native CLAP + MCP",
+        formats: &[".clap", ".vst3", ".ladspa", ".amio", ".mpack", "DSP Rack", "MCP"],
+        runtime: "Cross-Platform Zero-JIT C/C++ .clap/.vst3/.ladspa/.amio Audio Plug-in VM + Movavi 1-Click DSP + MCP",
         mcp_enabled: true,
-        summary: "Runs compiled C++ .clap, .vst3, and Audition .amio audio plug-ins alongside built-in EQ, dynamics, synths, and MCP mix automation.",
+        summary: "Runs compiled C/C++ .clap, .vst3, LADSPA, and Audition .amio audio plug-ins alongside 1-click Movavi Denoise, Voice Changer, Beat Detection, and MCP mix automation.",
     },
     SuitePluginSpec {
         app_id: "anicraft",
@@ -842,10 +844,10 @@ pub const SUITE_PLUGINS: [SuitePluginSpec; 15] = [
     },
     SuitePluginSpec {
         app_id: "craft-anything",
-        formats: &[".zxp", ".ccx", "UXP / CEP / MCP", "AgentEnv", "CLI"],
-        runtime: "UXP & CEP (.ccx/.zxp) Inspector + Binary Inspection + MCP Toolset Host",
+        formats: &[".mpack", ".zxp", ".ccx", "UXP / CEP / MCP", "AgentEnv", "CLI"],
+        runtime: "Movavi .mpack & Adobe UXP/CEP (.ccx/.zxp) Inspector + Binary Inspection + MCP Toolset Host",
         mcp_enabled: true,
-        summary: "Adobe UXP (.ccx) & CEP (.zxp) extension inspection, clean-room AgentEnv reconstruction workflows, and MCP toolsets.",
+        summary: "Movavi .mpack (config_V4/config.json) & Adobe UXP (.ccx) / CEP (.zxp) extension inspection, clean-room AgentEnv reconstruction workflows, and MCP toolsets.",
     },
 ];
 

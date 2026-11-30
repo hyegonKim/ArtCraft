@@ -41,7 +41,13 @@ fn always(_: &Session) -> std::result::Result<(), String> {
 /// JSON description of an installed plug-in.
 pub fn describe(p: &Plugin) -> Value {
     let m = p.manifest();
-    let format = if p.is_native_8bf() { "8bf" } else { "wasm" };
+    let format = if p.is_native_frei0r() {
+        "frei0r"
+    } else if p.is_native_8bf() {
+        "8bf"
+    } else {
+        "wasm"
+    };
     let mut out = json!({
         "id": m.id, "name": m.name, "version": m.version, "kind": m.kind, "format": format,
         "author": m.author, "description": m.description,

@@ -24,6 +24,7 @@ mod instrument;
 mod midi;
 mod mix;
 mod more_util;
+mod movavi_audio;
 mod options;
 mod plugin_dll;
 mod plugin_state;
@@ -166,6 +167,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(zoom_toggle::specs());
         v.extend(strip_silence::specs());
         v.extend(diagnostics::specs());
+        v.extend(movavi_audio::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());
         v

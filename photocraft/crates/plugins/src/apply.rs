@@ -1,12 +1,14 @@
 //! Running a filter plug-in over a surface, band by band (WebAssembly) or full-canvas (native `.8bf`).
 
+use std::collections::BTreeMap;
+
 use photocraft_color::{ColorMode, PixelFormat, SampleType};
 use photocraft_geom::{Rect, TILE_SIZE, TileCoord};
 use photocraft_raster::Surface;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use crate::manifest::Area;
-use crate::native_vm::{Filter8bfHost, ImageBuffer8bf, PixelDepth8bf};
+use crate::native_vm::{Filter8bfHost, Frei0rHost, ImageBuffer8bf, PixelDepth8bf, RgbaFrame};
 use crate::runtime::{Deadline, Plugin, native_err};
 use crate::{Error, Result};
 
@@ -163,6 +165,9 @@ impl Plugin {
         if let Some(host) = self.native_8bf_host() {
             return self.apply_native_8bf(host, surface, area, extent, selection);
         }
+        if let Some((host, param_map)) = self.native_frei0r() {
+            return self.apply_native_frei0r(host, param_map, surface, area, extent, selection, &resolved);
+        }
         let fmt = surface.format();
         let n = fmt.channels();
         let ov = self.manifest().overlap as i32;
@@ -261,39 +266,52 @@ impl Plugin {
         deadline.check()?;
 
         let filtered = unpack_rgba_from_8bf(&filtered_rgba.samples, &orig, n, pixels);
-        let (bw, bh) = (w as usize, h as usize);
-        let mut blended = vec![0.0f32; bw * bh * n];
-        let sel_row = selection.map(|s| s.format().channels());
-        let mut sel = Vec::new();
-        let int_depth = fmt.sample != SampleType::F32;
-        for row in 0..bh {
-            if let (Some(s), Some(sn)) = (selection, sel_row) {
-                let r = Rect::new(area.x0, area.y0 + row as i32, area.x1, area.y0 + row as i32 + 1);
-                sel = s.read_region(r).chunks_exact(sn.max(1)).map(|p| p.first().copied().unwrap_or(0.0).clamp(0.0, 1.0)).collect();
-            }
-            for col in 0..bw {
-                let idx = (row * bw + col) * n;
-                let k = if selection.is_some() { sel.get(col).copied().unwrap_or(0.0) } else { 1.0 };
-                for ch in 0..n {
-                    let o = orig.get(idx + ch).copied().unwrap_or(0.0);
-                    let mut v = filtered.get(idx + ch).copied().unwrap_or(o);
-                    if !v.is_finite() {
-                        v = o;
-                    }
-                    if int_depth || (fmt.alpha && ch == n - 1) {
-                        v = v.clamp(0.0, 1.0);
-                    }
-                    if let Some(d) = blended.get_mut(idx + ch) {
-                        *d = o * (1.0 - k) + v * k;
-                    }
-                }
-            }
+        Ok(blend_native_region(surface, area, &orig, &filtered, selection))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_native_frei0r(
+        &self,
+        host: &Frei0rHost,
+        param_map: &BTreeMap<String, String>,
+        surface: &Surface,
+        area: Rect,
+        extent: Rect,
+        selection: Option<&Surface>,
+        resolved: &Map<String, Value>,
+    ) -> Result<Surface> {
+        let deadline = Deadline::new(self.limits());
+        deadline.check()?;
+        let n = surface.format().channels();
+        let (w, h) = (area.width(), area.height());
+        let pixels = (w as usize).checked_mul(h as usize).ok_or_else(|| Error::Limit("memory budget (image dimensions overflow)".into()))?;
+        let staging_bytes = pixels.checked_mul(8).ok_or_else(|| Error::Limit("memory budget (staging buffer overflow)".into()))?;
+        if staging_bytes > self.limits().max_memory_bytes / 2 {
+            return Err(Error::Limit("memory budget (image does not fit in the plug-in's memory)".into()));
         }
 
-        let mut out = surface.clone();
-        out.write_region(area, &blended);
-        out.prune();
-        Ok(out)
+        let orig = read_clamped(surface, area, extent);
+        let rgba_in = pack_rgba_for_8bf(&orig, n, pixels);
+        let frame_pixels: Vec<[f32; 4]> = rgba_in.as_chunks::<4>().0.to_vec();
+        let in_frame = RgbaFrame::new(w, h, frame_pixels).map_err(native_err)?;
+        let exec_limits = crate::native_vm::Limits {
+            max_binary_bytes: self.limits().max_module_bytes,
+            max_memory_bytes: self.limits().max_memory_bytes,
+            instruction_budget: self.limits().fuel_base.saturating_add((pixels as u64).saturating_mul(4).saturating_mul(self.limits().fuel_per_sample)),
+            max_call_depth: self.limits().max_recursion_depth.clamp(16, 512),
+        };
+        let f0r_params = crate::format_frei0r::resolved_to_frei0r_params(resolved, param_map);
+        let bounded_host = host.with_limits(exec_limits);
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| bounded_host.render_filter(&in_frame, 0.0, &f0r_params)));
+        let out_frame = run.map_err(|_| Error::Trap("the runtime panicked".into()))?.map_err(native_err)?;
+        deadline.check()?;
+
+        let mut flat_rgba = Vec::with_capacity(pixels * 4);
+        for px in out_frame.pixels {
+            flat_rgba.extend_from_slice(&px);
+        }
+        let filtered = unpack_rgba_from_8bf(&flat_rgba, &orig, n, pixels);
+        Ok(blend_native_region(surface, area, &orig, &filtered, selection))
     }
 
     fn run_band(&self, c: &BandCtx, band: Rect, deadline: &Deadline) -> Result<Vec<f32>> {
@@ -351,6 +369,43 @@ impl Plugin {
         }
         Ok(out)
     }
+}
+
+fn blend_native_region(surface: &Surface, area: Rect, orig: &[f32], filtered: &[f32], selection: Option<&Surface>) -> Surface {
+    let fmt = surface.format();
+    let n = fmt.channels();
+    let (bw, bh) = (area.width() as usize, area.height() as usize);
+    let mut blended = vec![0.0f32; bw * bh * n];
+    let sel_row = selection.map(|s| s.format().channels());
+    let mut sel = Vec::new();
+    let int_depth = fmt.sample != SampleType::F32;
+    for row in 0..bh {
+        if let (Some(s), Some(sn)) = (selection, sel_row) {
+            let r = Rect::new(area.x0, area.y0 + row as i32, area.x1, area.y0 + row as i32 + 1);
+            sel = s.read_region(r).chunks_exact(sn.max(1)).map(|p| p.first().copied().unwrap_or(0.0).clamp(0.0, 1.0)).collect();
+        }
+        for col in 0..bw {
+            let idx = (row * bw + col) * n;
+            let k = if selection.is_some() { sel.get(col).copied().unwrap_or(0.0) } else { 1.0 };
+            for ch in 0..n {
+                let o = orig.get(idx + ch).copied().unwrap_or(0.0);
+                let mut v = filtered.get(idx + ch).copied().unwrap_or(o);
+                if !v.is_finite() {
+                    v = o;
+                }
+                if int_depth || (fmt.alpha && ch == n - 1) {
+                    v = v.clamp(0.0, 1.0);
+                }
+                if let Some(d) = blended.get_mut(idx + ch) {
+                    *d = o * (1.0 - k) + v * k;
+                }
+            }
+        }
+    }
+    let mut out = surface.clone();
+    out.write_region(area, &blended);
+    out.prune();
+    out
 }
 
 /// The tiles under `band` with the band's new pixels written in (the rest of each tile is the

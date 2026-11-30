@@ -513,6 +513,72 @@ pub fn builtin() -> Vec<Preset> {
         p("Adaptive", "adaptive-dramatic-sky", "Adaptive: Dramatic Sky", adaptive_preset_settings("dramatic_sky")),
         p("Adaptive", "adaptive-warm-portrait", "Adaptive: Warm Portrait", adaptive_preset_settings("warm_portrait")),
         p("Adaptive", "adaptive-crisp-architecture", "Adaptive: Crisp Architecture", adaptive_preset_settings("crisp_architecture")),
+        // ---- Movavi 1-Click Enhance, Old Photo & Cinema Pack
+        p(
+            "Movavi",
+            "movavi-magic-enhance",
+            "Movavi Magic Enhance",
+            json!({
+                "treatment": "color",
+                "light": {"exposure": 0.18, "contrast": 14.0, "highlights": -28.0, "shadows": 28.0, "whites": 10.0, "blacks": -8.0},
+                "effects": {"clarity": 16.0, "dehaze": 8.0, "texture": 8.0},
+                "color": {"vibrance": 24.0, "saturation": 4.0},
+                "mixer": {"orange": {"sat": -6.0, "lum": 6.0}},
+                "detail": {"sharpen_amount": 28.0, "sharpen_masking": 35.0}
+            }),
+        ),
+        p(
+            "Movavi",
+            "movavi-old-photo-restore",
+            "Old Photo Restore",
+            json!({
+                "treatment": "color",
+                "wb": {"mode": "auto"},
+                "light": {"contrast": 24.0, "highlights": -22.0, "shadows": 26.0, "whites": 16.0, "blacks": -20.0},
+                "effects": {"dehaze": 22.0, "clarity": 18.0, "texture": 6.0},
+                "color": {"vibrance": 14.0, "saturation": -6.0},
+                "detail": {"nr_luminance": 28.0, "nr_detail": 60.0, "nr_color": 32.0, "sharpen_amount": 32.0, "sharpen_masking": 45.0}
+            }),
+        ),
+        p(
+            "Movavi",
+            "movavi-portrait-soft-glow",
+            "Portrait Soft Glow",
+            json!({
+                "treatment": "color",
+                "light": {"exposure": 0.22, "contrast": -8.0, "highlights": -24.0, "shadows": 24.0, "whites": 8.0},
+                "effects": {"texture": -24.0, "clarity": -14.0},
+                "mixer": {"orange": {"hue": 2.0, "sat": -5.0, "lum": 12.0}, "red": {"lum": 6.0}},
+                "grading": {"highlights": {"hue": 38.0, "sat": 14.0, "lum": 0.0}},
+                "vignette": {"amount": -12.0, "midpoint": 55.0, "feather": 70.0}
+            }),
+        ),
+        p(
+            "Movavi",
+            "movavi-warm-vintage",
+            "Warm Vintage",
+            json!({
+                "treatment": "color",
+                "curve": {"shadows": 26.0, "highlights": -14.0},
+                "light": {"contrast": 8.0, "shadows": 14.0},
+                "color": {"saturation": -14.0, "vibrance": 10.0},
+                "grading": {"shadows": {"hue": 195.0, "sat": 14.0, "lum": 0.0}, "highlights": {"hue": 42.0, "sat": 20.0, "lum": 0.0}},
+                "grain": {"amount": 16.0, "size": 28.0, "roughness": 52.0},
+                "vignette": {"amount": -16.0}
+            }),
+        ),
+        p(
+            "Movavi",
+            "movavi-crisp-travel",
+            "Crisp Travel",
+            json!({
+                "treatment": "color",
+                "light": {"contrast": 16.0, "highlights": -36.0, "shadows": 26.0, "whites": 12.0, "blacks": -10.0},
+                "effects": {"clarity": 22.0, "dehaze": 14.0, "texture": 14.0},
+                "color": {"vibrance": 26.0},
+                "mixer": {"blue": {"sat": 14.0, "lum": -14.0}, "aqua": {"sat": 12.0, "lum": -8.0}, "green": {"hue": 8.0, "sat": 10.0}}
+            }),
+        ),
     ]
 }
 
@@ -1020,5 +1086,24 @@ mod tests {
         assert_eq!(imported["imported"][0]["name"], "Golden Portrait");
         assert_eq!(imported["imported"][0]["group"], "My XMP");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn movavi_one_click_presets_apply_and_render_on_demo_session() {
+        let mut s = Session::with_demo();
+        let active = s.active().unwrap();
+        let base_img = s.render_now(active, 64, 64).unwrap().image;
+        for preset_id in [
+            "lc.movavi-magic-enhance",
+            "lc.movavi-old-photo-restore",
+            "lc.movavi-portrait-soft-glow",
+            "lc.movavi-warm-vintage",
+            "lc.movavi-crisp-travel",
+        ] {
+            s.execute("develop.reset", &json!({})).unwrap();
+            s.execute("preset.apply", &json!({"id": preset_id})).unwrap();
+            let rendered = s.render_now(active, 64, 64).unwrap().image;
+            assert_ne!(rendered.as_bytes(), base_img.as_bytes(), "{preset_id} must alter rendered output");
+        }
     }
 }

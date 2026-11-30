@@ -124,6 +124,7 @@ pub use cmd::magnetic_cmds;
 pub use cmd::mask_view_cmds;
 use cmd::migrate_cmds;
 pub use cmd::mode_cmds;
+pub use cmd::movavi_cmds;
 pub use cmd::multichannel_cmds;
 pub use cmd::notes_cmds;
 pub use cmd::paint_cmds;

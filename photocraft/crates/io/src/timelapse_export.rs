@@ -778,7 +778,7 @@ mod tests {
             .map(|i| {
                 let (w, h) = (64u32, 36u32);
                 let mut rgba8 = vec![0u8; (w * h * 4) as usize];
-                for (px_idx, px) in rgba8.chunks_exact_mut(4).enumerate() {
+                for (px_idx, px) in rgba8.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     px[0] = ((px_idx + i * 40) % 256) as u8;
                     px[1] = ((px_idx * 3 + i * 25) % 256) as u8;
                     px[2] = (200usize.saturating_sub(i * 30)) as u8;

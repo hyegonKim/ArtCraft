@@ -1,16 +1,100 @@
-//! Cross-platform zero-JIT C++ Photoshop `.8bf` / `.8bi` / `.plugin` / `.so` binary plug-in execution for LightCraft.
+//! Cross-platform zero-JIT C++ Photoshop `.8bf` / `.8bi` / `.plugin` / `.so` and `Frei0r` (`.frei0r`)
+//! binary plug-in execution for LightCraft.
 //!
 //! Executes third-party compiled `PE32+` (`x86_64`), `Mach-O` / Universal (`AArch64` + `x86_64`),
-//! and `ELF64` (`x86_64` + `AArch64`) `.8bf` raster filters and `.8bi` image format modules directly over
-//! [`lightcraft_raster::Rgba8`] and [`lightcraft_raster::Rgb32f`] buffers across **iOS, Android, macOS,
-//! Linux, Windows, and WebAssembly** without `unsafe` or JIT.
+//! and `ELF64` (`x86_64` + `AArch64`) `.8bf` raster filters, `.8bi` image format modules, and
+//! `.frei0r` C/C++ video/photo filters directly over [`lightcraft_raster::Rgba8`] and
+//! [`lightcraft_raster::Rgb32f`] buffers across **iOS, Android, macOS, Linux, Windows, and WebAssembly**
+//! without `unsafe` or JIT.
+
+use std::collections::BTreeMap;
 
 use lightcraft_raster::{Rgb32f, Rgba8};
 use serde_json::{Value, json};
 
 use crate::cmd::{CommandSpec, always, bad, cmd, index_req, str_param};
-use crate::native_vm::{Filter8bfHost, Format8biHost, ImageBuffer8bf, Limits, PixelDepth8bf, PluginDescriptor, PluginFormat, inspect_plugin_binary};
+use crate::native_vm::{
+    Filter8bfHost, Format8biHost, Frei0rHost, Frei0rPluginSummary, ImageBuffer8bf, Limits, PixelDepth8bf, PluginDescriptor, PluginFormat, RgbaFrame,
+    inspect_plugin_binary,
+};
 use crate::{Result, Session};
+
+fn is_frei0r_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
+    if file_hint.and_then(PluginFormat::from_extension) == Some(PluginFormat::Frei0r) {
+        return true;
+    }
+    inspect_plugin_binary(bytes, file_hint).is_ok_and(|d| d.plugin_format == PluginFormat::Frei0r)
+}
+
+/// Inspects a compiled 64-bit Frei0r (`.frei0r` / `.dll` / `.so` / `.dylib`) binary plug-in.
+pub fn inspect_frei0r_bytes(bytes: &[u8], file_hint: Option<&str>) -> std::result::Result<Frei0rPluginSummary, String> {
+    let host = Frei0rHost::from_bytes(bytes.to_vec(), file_hint.or(Some("effect.frei0r")), Limits::default()).map_err(|e| e.to_string())?;
+    Ok(host.summary().clone())
+}
+
+/// Executes a compiled 64-bit Frei0r filter over an 8-bit [`Rgba8`] image.
+pub fn apply_frei0r_rgba8(
+    plugin_bytes: &[u8],
+    file_hint: Option<&str>,
+    image: &Rgba8,
+    time_secs: f64,
+    params: &BTreeMap<String, f64>,
+) -> std::result::Result<Rgba8, String> {
+    if image.width == 0 || image.height == 0 {
+        return Ok(image.clone());
+    }
+    let expected = image.width.checked_mul(image.height).ok_or_else(|| "image dimensions overflow".to_string())?;
+    if image.data.len() != expected {
+        return Err(format!("expected {expected} pixels, got {}", image.data.len()));
+    }
+    let w_u32 = u32::try_from(image.width).map_err(|_| "image width exceeds u32".to_string())?;
+    let h_u32 = u32::try_from(image.height).map_err(|_| "image height exceeds u32".to_string())?;
+    let mut pixels = Vec::with_capacity(expected);
+    for &[r, g, b, a] in &image.data {
+        pixels.push([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, f32::from(a) / 255.0]);
+    }
+    let frame = RgbaFrame::new(w_u32, h_u32, pixels).map_err(|e| e.to_string())?;
+    let host = Frei0rHost::from_bytes(plugin_bytes.to_vec(), file_hint.or(Some("effect.frei0r")), Limits::default()).map_err(|e| e.to_string())?;
+    let out = host.render_filter(&frame, if time_secs.is_finite() { time_secs } else { 0.0 }, params).map_err(|e| e.to_string())?;
+    let mut out_px = Vec::with_capacity(expected);
+    for px in out.pixels {
+        out_px.push([
+            (px[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            (px[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            (px[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            (px[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        ]);
+    }
+    Ok(Rgba8 { width: image.width, height: image.height, data: out_px })
+}
+
+/// Executes a compiled 64-bit Frei0r filter over a floating-point [`Rgb32f`] image.
+pub fn apply_frei0r_rgb32f(
+    plugin_bytes: &[u8],
+    file_hint: Option<&str>,
+    image: &Rgb32f,
+    time_secs: f64,
+    params: &BTreeMap<String, f64>,
+) -> std::result::Result<Rgb32f, String> {
+    if image.width == 0 || image.height == 0 {
+        return Ok(image.clone());
+    }
+    let expected = image.width.checked_mul(image.height).ok_or_else(|| "image dimensions overflow".to_string())?;
+    if image.data.len() != expected {
+        return Err(format!("expected {expected} pixels, got {}", image.data.len()));
+    }
+    let w_u32 = u32::try_from(image.width).map_err(|_| "image width exceeds u32".to_string())?;
+    let h_u32 = u32::try_from(image.height).map_err(|_| "image height exceeds u32".to_string())?;
+    let mut pixels = Vec::with_capacity(expected);
+    for &[r, g, b] in &image.data {
+        pixels.push([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), 1.0]);
+    }
+    let frame = RgbaFrame::new(w_u32, h_u32, pixels).map_err(|e| e.to_string())?;
+    let host = Frei0rHost::from_bytes(plugin_bytes.to_vec(), file_hint.or(Some("effect.frei0r")), Limits::default()).map_err(|e| e.to_string())?;
+    let out = host.render_filter(&frame, if time_secs.is_finite() { time_secs } else { 0.0 }, params).map_err(|e| e.to_string())?;
+    let data = out.pixels.into_iter().map(|px| [px[0], px[1], px[2]]).collect();
+    Ok(Rgb32f { width: image.width, height: image.height, data })
+}
 
 /// Inspects a compiled `.8bf` / `.plugin` binary without executing guest instructions.
 pub fn inspect_8bf_bytes(bytes: &[u8], file_hint: Option<&str>) -> std::result::Result<PluginDescriptor, String> {
@@ -46,8 +130,11 @@ pub fn decode_8bi_rgba8(plugin_bytes: &[u8], file_hint: Option<&str>, image_byte
     Ok(Rgba8 { width, height, data })
 }
 
-/// Executes a compiled C++ `.8bf` / `.plugin` filter over an 8-bit [`Rgba8`] image.
+/// Executes a compiled C++ `.8bf` / `.plugin` / `.frei0r` filter over an 8-bit [`Rgba8`] image.
 pub fn apply_8bf_rgba8(plugin_bytes: &[u8], file_hint: Option<&str>, image: &Rgba8) -> std::result::Result<Rgba8, String> {
+    if is_frei0r_binary(plugin_bytes, file_hint) {
+        return apply_frei0r_rgba8(plugin_bytes, file_hint, image, 0.0, &BTreeMap::new());
+    }
     if image.width == 0 || image.height == 0 {
         return Ok(image.clone());
     }
@@ -83,6 +170,9 @@ pub fn apply_8bf_rgba8(plugin_bytes: &[u8], file_hint: Option<&str>, image: &Rgb
 /// Uses 32-bit float (`depth = 32`) only when the plug-in's PiPL advertises HDR/32-bit support,
 /// otherwise marshals 8-bit RGB (`depth = 8`, universal across classic `.8bf` filters) cleanly.
 pub fn apply_8bf_rgb32f(plugin_bytes: &[u8], file_hint: Option<&str>, image: &Rgb32f) -> std::result::Result<Rgb32f, String> {
+    if is_frei0r_binary(plugin_bytes, file_hint) {
+        return apply_frei0r_rgb32f(plugin_bytes, file_hint, image, 0.0, &BTreeMap::new());
+    }
     if image.width == 0 || image.height == 0 {
         return Ok(image.clone());
     }
@@ -160,6 +250,59 @@ fn run_inspect_8bi(_s: &mut Session, p: &Value) -> Result<Value> {
     serde_json::to_value(desc).map_err(|e| bad("plugin.inspect8bi", e.to_string()))
 }
 
+fn parse_frei0r_params_map(p: &Value, cmd_id: &str) -> Result<BTreeMap<String, f64>> {
+    let mut out = BTreeMap::new();
+    let Some(v) = p.get("params") else {
+        return Ok(out);
+    };
+    if v.is_null() {
+        return Ok(out);
+    }
+    let obj = v.as_object().ok_or_else(|| bad(cmd_id, "`params` must be a JSON object of parameter numbers/booleans"))?;
+    for (k, val) in obj {
+        if let Some(b) = val.as_bool() {
+            out.insert(k.clone(), if b { 1.0 } else { 0.0 });
+        } else if let Some(n) = val.as_f64().filter(|x| x.is_finite()) {
+            out.insert(k.clone(), n.clamp(0.0, 1.0));
+        } else {
+            return Err(bad(cmd_id, format!("`params.{k}` must be a finite number or boolean")));
+        }
+    }
+    Ok(out)
+}
+
+fn run_inspect_frei0r(_s: &mut Session, p: &Value) -> Result<Value> {
+    let (bytes, hint) = load_plugin_payload(p, "plugin.inspectFrei0r")?;
+    let summary = inspect_frei0r_bytes(&bytes, hint.as_deref()).map_err(|e| bad("plugin.inspectFrei0r", e))?;
+    serde_json::to_value(summary).map_err(|e| bad("plugin.inspectFrei0r", e.to_string()))
+}
+
+fn run_apply_frei0r(_s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "plugin.applyFrei0r";
+    let (bytes, hint) = load_plugin_payload(p, C)?;
+    let width = index_req(p, "width", C)?;
+    let height = index_req(p, "height", C)?;
+    let time_secs = p.get("time").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
+    let params = parse_frei0r_params_map(p, C)?;
+    let raw_arr = p.get("rgba8").and_then(Value::as_array).ok_or_else(|| bad(C, "missing `rgba8` byte array"))?;
+    let expected_len = width.checked_mul(height).and_then(|px| px.checked_mul(4)).ok_or_else(|| bad(C, "dimensions overflow"))?;
+    if raw_arr.len() != expected_len {
+        return Err(bad(C, format!("expected {expected_len} RGBA bytes, got {}", raw_arr.len())));
+    }
+    let mut px = Vec::with_capacity(width * height);
+    for c in raw_arr.as_chunks::<4>().0 {
+        let b0 = c[0].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        let b1 = c[1].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        let b2 = c[2].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        let b3 = c[3].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        px.push([b0, b1, b2, b3]);
+    }
+    let src = Rgba8 { width, height, data: px };
+    let out = apply_frei0r_rgba8(&bytes, hint.as_deref(), &src, time_secs, &params).map_err(|e| bad(C, e))?;
+    let flat_out: Vec<u8> = out.data.into_iter().flatten().collect();
+    Ok(json!({ "width": out.width, "height": out.height, "rgba8": flat_out }))
+}
+
 fn run_apply(_s: &mut Session, p: &Value) -> Result<Value> {
     let (bytes, hint) = load_plugin_payload(p, "plugin.apply8bf")?;
     let width = index_req(p, "width", "plugin.apply8bf")?;
@@ -226,15 +369,19 @@ fn run_photo_apply(s: &mut Session, p: &Value) -> Result<Value> {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let (bytes, hint) = load_plugin_payload(p, C)?;
-        let desc = inspect_8bf_bytes(&bytes, hint.as_deref()).map_err(|e| bad(C, e))?;
-        let plugin_label = if !desc.pipl.name.trim().is_empty() {
-            desc.pipl.name.trim().to_string()
+        let plugin_label = if is_frei0r_binary(&bytes, hint.as_deref()) {
+            inspect_frei0r_bytes(&bytes, hint.as_deref()).map(|s| s.name).map_err(|e| bad(C, e))?
         } else {
-            hint.as_deref()
-                .and_then(|h| std::path::Path::new(h).file_stem())
-                .map(|st| st.to_string_lossy().into_owned())
-                .filter(|st| !st.is_empty())
-                .unwrap_or_else(|| "8bf".to_string())
+            let desc = inspect_8bf_bytes(&bytes, hint.as_deref()).map_err(|e| bad(C, e))?;
+            if !desc.pipl.name.trim().is_empty() {
+                desc.pipl.name.trim().to_string()
+            } else {
+                hint.as_deref()
+                    .and_then(|h| std::path::Path::new(h).file_stem())
+                    .map(|st| st.to_string_lossy().into_owned())
+                    .filter(|st| !st.is_empty())
+                    .unwrap_or_else(|| "8bf".to_string())
+            }
         };
         let slug = clean_slug(&plugin_label);
 
@@ -412,6 +559,24 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             "{pluginPath, imagePath, outputDir?} — decode an image file through a compiled C++ Photoshop .8bi format DLL, write `<stem>-8bi.png`, import it into the catalog, and select it",
             always,
             run_photo_import_8bi
+        ),
+        cmd!(
+            query "plugin.inspectFrei0r",
+            "Inspect Frei0r C/C++ Plug-in",
+            [],
+            None,
+            "{path | hex, name?} — inspect a compiled 64-bit Frei0r (.frei0r / .dll / .so / .dylib) filter module and its parameter descriptors",
+            always,
+            run_inspect_frei0r
+        ),
+        cmd!(
+            query "plugin.applyFrei0r",
+            "Run Frei0r C/C++ Filter on RGBA Buffer",
+            [],
+            None,
+            "{path | hex, name?, width, height, rgba8: [u8, …], time?, params?} — execute a compiled 64-bit Frei0r filter in LightCraft's zero-JIT VM",
+            always,
+            run_apply_frei0r
         ),
     ]
 }
@@ -827,5 +992,161 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    fn build_minimal_pe64_frei0r() -> Vec<u8> {
+        use std::collections::BTreeMap;
+
+        let mut code = Vec::new();
+        let mut fn_rvas: BTreeMap<&'static str, u32> = BTreeMap::new();
+
+        // f0r_construct(width: ecx, height: edx) -> rax = 0x1_8000_3100
+        fn_rvas.insert("f0r_construct", 0x1000 + code.len() as u32);
+        code.extend_from_slice(&[
+            0x0F, 0xAF, 0xCA, // imul ecx, edx
+            0x48, 0xB8, 0x00, 0x31, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00, // mov rax, 0x1_8000_3100
+            0x89, 0x08, // mov [rax], ecx
+            0xC3,
+        ]);
+        fn_rvas.insert("f0r_deinit", 0x1000 + code.len() as u32);
+        code.extend_from_slice(&[0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3]);
+        fn_rvas.insert("f0r_destruct", 0x1000 + code.len() as u32);
+        code.push(0xC3);
+        fn_rvas.insert("f0r_get_plugin_info", 0x1000 + code.len() as u32);
+        code.extend_from_slice(&[
+            0x48, 0xB8, 0x00, 0x30, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00, // &"LightCraft Invert Frei0r"
+            0x48, 0x89, 0x01, // name
+            0x48, 0xB8, 0x30, 0x30, 0x00, 0x80, 0x01, 0x00, 0x00, 0x00, // &"ArtCraft"
+            0x48, 0x89, 0x41, 0x08, // author
+            0xC7, 0x41, 0x10, 0x00, 0x00, 0x00, 0x00, // FILTER
+            0xC7, 0x41, 0x14, 0x01, 0x00, 0x00, 0x00, // RGBA8888
+            0xC7, 0x41, 0x18, 0x01, 0x00, 0x00, 0x00, // frei0r v1
+            0xC7, 0x41, 0x1C, 0x01, 0x00, 0x00, 0x00, // major = 1
+            0xC7, 0x41, 0x20, 0x00, 0x00, 0x00, 0x00, // minor = 0
+            0xC7, 0x41, 0x24, 0x00, 0x00, 0x00, 0x00, // num_params = 0
+            0xC3,
+        ]);
+        fn_rvas.insert("f0r_init", 0x1000 + code.len() as u32);
+        code.extend_from_slice(&[0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3]);
+
+        // f0r_update(inst: rcx, time_bits: rdx, inframe: r8, outframe: r9): invert RGB, preserve A
+        fn_rvas.insert("f0r_update", 0x1000 + code.len() as u32);
+        code.extend_from_slice(&[
+            0x44, 0x8B, 0x11, // mov r10d, [rcx]
+            0x41, 0xC1, 0xE2, 0x02, // shl r10d, 2
+            0x31, 0xD2, // xor edx, edx
+        ]);
+        let loop_top = code.len();
+        code.extend_from_slice(&[0x44, 0x39, 0xD2]); // cmp edx, r10d
+        let jae_done = code.len();
+        code.extend_from_slice(&[0x0F, 0x83, 0, 0, 0, 0]);
+        code.extend_from_slice(&[
+            0x45, 0x8B, 0x1C, 0x10, // mov r11d, [r8 + rdx]
+            0x41, 0x81, 0xF3, 0xFF, 0xFF, 0xFF, 0x00, // xor r11d, 0x00FF_FFFF
+            0x45, 0x89, 0x1C, 0x11, // mov [r9 + rdx], r11d
+            0x83, 0xC2, 0x04, // add edx, 4
+        ]);
+        let back = (loop_top as isize) - ((code.len() + 2) as isize);
+        code.extend_from_slice(&[0xEB, back as i8 as u8]);
+        let done_pos = code.len();
+        code.push(0xC3);
+        let rel = (done_pos as i32) - ((jae_done + 6) as i32);
+        code[jae_done + 2..jae_done + 6].copy_from_slice(&rel.to_le_bytes());
+
+        let mut img = vec![0u8; 0x1800];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        let pe = 0x80usize;
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+        img[pe + 6..pe + 8].copy_from_slice(&3u16.to_le_bytes());
+        img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+        img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+        let opt = pe + 24;
+        img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+        img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+        img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[opt + 36..opt + 40].copy_from_slice(&0x0200u32.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&0x4000u32.to_le_bytes());
+        img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        let dd = opt + 112;
+        img[dd..dd + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+        img[dd + 4..dd + 8].copy_from_slice(&0x0400u32.to_le_bytes());
+
+        let sh = opt + 0xF0;
+        let write_sec = |buf: &mut [u8], idx: usize, name: &[u8], vsize: u32, rva: u32, raw_sz: u32, raw_off: u32| {
+            let o = sh + idx * 40;
+            buf[o..o + name.len()].copy_from_slice(name);
+            buf[o + 8..o + 12].copy_from_slice(&vsize.to_le_bytes());
+            buf[o + 12..o + 16].copy_from_slice(&rva.to_le_bytes());
+            buf[o + 16..o + 20].copy_from_slice(&raw_sz.to_le_bytes());
+            buf[o + 20..o + 24].copy_from_slice(&raw_off.to_le_bytes());
+        };
+        write_sec(&mut img, 0, b".text", 0x1000, 0x1000, 0x0800, 0x0400);
+        write_sec(&mut img, 1, b".edata", 0x1000, 0x2000, 0x0400, 0x0C00);
+        write_sec(&mut img, 2, b".data", 0x1000, 0x3000, 0x0800, 0x1000);
+        img[0x0400..0x0400 + code.len()].copy_from_slice(&code);
+
+        let eo = 0x0C00usize;
+        let n_syms = fn_rvas.len() as u32;
+        let addr_rva = 0x2040u32;
+        let name_rva = addr_rva + n_syms * 4;
+        let ord_rva = name_rva + n_syms * 4;
+        let mut str_cur = (ord_rva + n_syms * 2 + 15) & !15;
+        img[eo + 16..eo + 20].copy_from_slice(&1u32.to_le_bytes());
+        img[eo + 20..eo + 24].copy_from_slice(&n_syms.to_le_bytes());
+        img[eo + 24..eo + 28].copy_from_slice(&n_syms.to_le_bytes());
+        img[eo + 28..eo + 32].copy_from_slice(&addr_rva.to_le_bytes());
+        img[eo + 32..eo + 36].copy_from_slice(&name_rva.to_le_bytes());
+        img[eo + 36..eo + 40].copy_from_slice(&ord_rva.to_le_bytes());
+        for (idx, (sym, &rva)) in fn_rvas.iter().enumerate() {
+            let a_off = eo + (addr_rva - 0x2000) as usize + idx * 4;
+            let n_off = eo + (name_rva - 0x2000) as usize + idx * 4;
+            let o_off = eo + (ord_rva - 0x2000) as usize + idx * 2;
+            let s_off = eo + (str_cur - 0x2000) as usize;
+            img[a_off..a_off + 4].copy_from_slice(&rva.to_le_bytes());
+            img[n_off..n_off + 4].copy_from_slice(&str_cur.to_le_bytes());
+            img[o_off..o_off + 2].copy_from_slice(&(idx as u16).to_le_bytes());
+            img[s_off..s_off + sym.len()].copy_from_slice(sym.as_bytes());
+            str_cur += sym.len() as u32 + 1;
+        }
+        img[0x1000..0x1019].copy_from_slice(b"LightCraft Invert Frei0r\0");
+        img[0x1030..0x1039].copy_from_slice(b"ArtCraft\0");
+        img
+    }
+
+    #[test]
+    fn lightcraft_executes_pe64_frei0r_on_rgba8_rgb32f_and_session_commands() {
+        use super::{apply_frei0r_rgb32f, apply_frei0r_rgba8, inspect_frei0r_bytes};
+        use std::collections::BTreeMap;
+
+        let dll = build_minimal_pe64_frei0r();
+        let summary = inspect_frei0r_bytes(&dll, Some("Invert.frei0r")).expect("inspect_frei0r_bytes");
+        assert_eq!(summary.name, "LightCraft Invert Frei0r");
+        assert_eq!(summary.author, "ArtCraft");
+
+        let src8 = Rgba8 { width: 1, height: 1, data: vec![[30, 100, 210, 200]] };
+        let out8 = apply_frei0r_rgba8(&dll, Some("Invert.frei0r"), &src8, 0.0, &BTreeMap::new()).expect("apply_frei0r_rgba8");
+        assert_eq!(out8.data[0], [225, 155, 45, 200]);
+
+        let src32 = Rgb32f { width: 1, height: 1, data: vec![[0.2, 0.5, 0.8]] };
+        let out32 = apply_frei0r_rgb32f(&dll, Some("Invert.frei0r"), &src32, 0.0, &BTreeMap::new()).expect("apply_frei0r_rgb32f");
+        assert!((out32.data[0][0] - 0.8).abs() < 0.02);
+        assert!((out32.data[0][2] - 0.2).abs() < 0.02);
+
+        // Unified `apply_8bf_rgba8` + `plugin.inspectFrei0r` + `plugin.applyFrei0r` + `photo.apply8bf` with `.frei0r`
+        let auto8 = apply_8bf_rgba8(&dll, Some("Invert.frei0r"), &src8).expect("unified apply_8bf_rgba8 on .frei0r");
+        assert_eq!(auto8.data[0], [225, 155, 45, 200]);
+
+        let hex: String = dll.iter().map(|b| format!("{b:02x}")).collect();
+        let mut s = Session::new();
+        let ins = s.execute("plugin.inspectFrei0r", &json!({"hex": hex, "name": "Invert.frei0r"})).expect("plugin.inspectFrei0r");
+        assert_eq!(ins["name"], "LightCraft Invert Frei0r");
+
+        let app = s
+            .execute("plugin.applyFrei0r", &json!({"hex": hex, "name": "Invert.frei0r", "width": 1, "height": 1, "rgba8": [20, 40, 60, 255]}))
+            .expect("plugin.applyFrei0r");
+        assert_eq!(app["rgba8"], json!([235, 215, 195, 255]));
     }
 }

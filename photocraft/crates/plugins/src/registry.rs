@@ -54,9 +54,9 @@ pub fn revision() -> u64 {
     REVISION.load(Ordering::Relaxed)
 }
 
-/// Whether `ext` is a supported PhotoCraft plug-in extension (`.wasm`, `.8bf`, `.plugin`).
+/// Whether `ext` is a supported PhotoCraft plug-in extension (`.wasm`, `.8bf`, `.plugin`, `.frei0r`).
 pub fn is_plugin_extension(ext: &std::ffi::OsStr) -> bool {
-    ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("8bf") || ext.eq_ignore_ascii_case("plugin")
+    ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("8bf") || ext.eq_ignore_ascii_case("plugin") || ext.eq_ignore_ascii_case("frei0r")
 }
 
 /// Standard host directories where third-party Photoshop `.8bf` / `.plugin` filters may live.

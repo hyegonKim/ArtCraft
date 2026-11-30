@@ -15,6 +15,7 @@ pub mod cep;
 pub mod id;
 pub mod index;
 pub mod manifest;
+pub mod movavi;
 pub mod palette;
 pub mod path;
 pub mod text;

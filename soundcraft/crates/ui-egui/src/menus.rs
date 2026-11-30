@@ -292,6 +292,8 @@ pub fn tree() -> Vec<MenuNode> {
     }
     // Not in the incumbent catalog, but the only UI path to an empty MIDI clip (#282).
     // It creates a clip rather than acting on the selected ones, so it leads the Clip menu.
+    insert_path(&mut roots, "Clip > 1-Click Denoise");
+    insert_path(&mut roots, "Clip > Voice Changer");
     insert_path(&mut roots, "Clip > New MIDI Clip");
     if let Some(clip) = roots.iter_mut().find(|n| n.path == "Clip") {
         clip.children.rotate_right(1);

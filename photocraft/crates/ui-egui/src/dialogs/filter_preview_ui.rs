@@ -114,12 +114,18 @@ pub(crate) fn window(app: &PhotocraftApp, dialog: u64, ui: &mut egui::Ui, f: &mu
     let (x0, y0, sw, sh) = source_rect(cx, cy, zoom, rect.size(), doc);
     let (dest, uv) = placement(rect, (x0, y0, sw, sh), zoom, doc);
 
-    // Press-and-hold shows the unfiltered image, as Photoshop's preview does.
+    // Press-and-hold shows the unfiltered image, as Photoshop's preview does; when Split-Wipe
+    // comparison is enabled, show Before on the left and After on the right with a divider.
     let holding = response.is_pointer_button_down_on();
-    let shown = if holding { orig.as_ref() } else { filt.as_ref().or(orig.as_ref()) };
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, t.radius_sm, t.canvas);
-    if let Some((tex, _)) = shown {
+    if !holding
+        && app.ui.movavi.split_wipe.enabled
+        && let (Some((orig_tex, _)), Some((filt_tex, _))) = (orig.as_ref(), filt.as_ref())
+    {
+        crate::widgets::checker(&painter, dest, 8.0);
+        app.ui.movavi.split_wipe.paint_split_textures(&painter, dest, uv, orig_tex.id(), filt_tex.id());
+    } else if let Some((tex, _)) = if holding { orig.as_ref() } else { filt.as_ref().or(orig.as_ref()) } {
         crate::widgets::checker(&painter, dest, 8.0);
         painter.image(tex.id(), dest, uv, Color32::WHITE);
     }

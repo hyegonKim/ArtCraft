@@ -1,5 +1,3 @@
 # Working on ArtCraft
 
-Read and follow `AGENTS.md` in this folder. In short: the only working copy is
-`C:\ct\artcraft` (`E:\Projects\AI_BibeCoding\ArtCraft` and `C:\Projects\AI_BibeCoding\ArtCraft` are retired);
-do not edit or copy from any other checkout; work on a branch, push the same day, and keep `main` clean.
+Read and follow `AGENTS.md` in this folder. The single shared working copy for both Codex and Antigravity is **`C:\ct\artcraft`** (`https://github.com/hyegonKim/ArtCraft`, including `C:\ct\artcraft\filmcraft`). Never edit `E:\Projects\AI_BibeCoding\ArtCraft` or `C:\Projects\AI_BibeCoding\ArtCraft`.

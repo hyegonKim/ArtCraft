@@ -729,17 +729,17 @@ fn unescape_xml(raw: &str) -> String {
     raw.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
+pub(crate) fn read_u16_le(b: &[u8], off: usize) -> Option<u16> {
     let s = b.get(off..off.checked_add(2)?)?;
     Some(u16::from_le_bytes([s[0], s[1]]))
 }
 
-fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
+pub(crate) fn read_u32_le(b: &[u8], off: usize) -> Option<u32> {
     let s = b.get(off..off.checked_add(4)?)?;
     Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
-fn inflate_raw_deflate(data: &[u8], max_out: usize) -> Option<Vec<u8>> {
+pub(crate) fn inflate_raw_deflate(data: &[u8], max_out: usize) -> Option<Vec<u8>> {
     struct Bits<'a> {
         b: &'a [u8],
         p: usize,

@@ -106,6 +106,11 @@ pub(crate) enum UiAction {
         app: String,
         file: String,
     },
+    /// Launch a Task-First Quick Action card into its target Craft app + workflow arguments.
+    LaunchQuickAction {
+        action_id: &'static str,
+        extra_file: Option<String>,
+    },
     /// Re-run the manual update check, clearing the auto-update back-off.
     CheckNow,
     /// A message a UI interaction asked to show.
@@ -442,6 +447,27 @@ impl LauncherUi {
                     let opened = self.settings.launches.entry(id.clone()).or_insert(0);
                     *opened = opened.saturating_add(1);
                     self.backend.send(Command::Launch { app: id.clone(), args });
+                }
+                UiAction::LaunchQuickAction { action_id, extra_file } => {
+                    if let Some(spec) = artcraft_launcher_core::movavi::QuickActionSpec::by_id(action_id) {
+                        let id = spec.target_app_id;
+                        let flags = self.settings.launch_flags.get(id).map_or("", String::as_str);
+                        let Ok(mut args) = artcraft_launcher_core::args::split(flags) else {
+                            let name = self.entry(id).map_or(id, |e| e.app.name).to_string();
+                            let text = crate::i18n::fmt(tl!("{name} wasn't opened: a quote in its launch options isn't closed."), &[("name", &name)]);
+                            self.queue_toast(text, true);
+                            self.flushed.push(action.clone());
+                            continue;
+                        };
+                        args.extend(spec.workflow_args.iter().map(|s| (*s).to_string()));
+                        if let Some(f) = extra_file {
+                            args.push(f.clone());
+                        }
+                        self.settings.favorites_hub.record_action_launch(spec.id);
+                        let opened = self.settings.launches.entry(id.to_string()).or_insert(0);
+                        *opened = opened.saturating_add(1);
+                        self.backend.send(Command::Launch { app: id.to_string(), args });
+                    }
                 }
                 UiAction::CheckNow => {
                     self.auto_update_attempted.clear();
@@ -890,6 +916,15 @@ impl LauncherUi {
             self.applied_motion = Some(self.reduce_motion);
         }
         self.discord_url = host.discord_url();
+        let dropped_path = ctx.input(|i| {
+            i.raw.dropped_files.iter().find_map(|f| {
+                let s = f.path().to_string_lossy().into_owned();
+                (!s.is_empty()).then_some(s)
+            })
+        });
+        if let Some(dropped) = dropped_path {
+            self.dialog = Some(Dialog::FileRouter { path: dropped });
+        }
         let tokens = Tokens::get(&ctx);
         if self.entries.iter().any(|e| e.job.is_some()) || self.checking {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -1053,6 +1088,11 @@ impl LauncherUi {
         self.act(UiAction::LaunchWithFile { app: id.to_string(), file: file.to_string() });
     }
 
+    /// Launches a Movavi Suite 27 Task-First Quick Action card, recording action & app usage.
+    pub(crate) fn launch_quick_action(&mut self, spec: &'static artcraft_launcher_core::movavi::QuickActionSpec, extra_file: Option<&str>) {
+        self.act(UiAction::LaunchQuickAction { action_id: spec.id, extra_file: extra_file.map(ToString::to_string) });
+    }
+
     /// Opens the Quick File Router modal dialog (`"Open File in Craft App…"`).
     pub fn open_file_router(&mut self) {
         self.dialog = Some(Dialog::FileRouter { path: String::new() });
@@ -1079,7 +1119,7 @@ impl LauncherUi {
         if trimmed.is_empty() {
             return None;
         }
-        let app = artcraft_launcher_core::counterpart::route_file_path(std::path::Path::new(trimmed))?;
+        let app = artcraft_launcher_core::movavi::route_universal_file(trimmed).map(|r| r.primary_app)?;
         if self.caps.manage_apps && self.is_installed(app.id) {
             self.launch_app_with_file(app.id, trimmed);
         } else if self.caps.manage_apps {
@@ -1783,5 +1823,89 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn movavi_quick_actions_auto_favorites_and_universal_router_work_interactively() {
+        use artcraft_launcher_core::HubTab;
+        use egui_kittest::kittest::Queryable;
+        let _serial = UI_HARNESS_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+
+        struct NoopHost;
+        impl Host for NoopHost {}
+
+        let sent = Rc::new(RefCell::new(Vec::new()));
+        let mut backend = Some(Recorder { sent: sent.clone() });
+        let settings = Settings { language: "en".into(), notify: false, ..Settings::default() };
+        let mut host = NoopHost;
+
+        let mut h = Harness::builder().with_size(egui::vec2(1180.0, 900.0)).with_theme(egui::Theme::Dark).build_ui_state(
+            move |ui, state: &mut Option<LauncherUi>| {
+                if state.is_none()
+                    && let Some(b) = backend.take()
+                {
+                    let mut l = LauncherUi::new(ui.ctx(), Box::new(b), settings.clone());
+                    l.caps.manage_apps = true;
+                    for (id, app_name) in [("filmcraft", "FilmCraft"), ("photocraft", "PhotoCraft"), ("soundcraft", "SoundCraft")] {
+                        l.handle(Event::Detected {
+                            app: id.into(),
+                            installed: Some(artcraft_launcher_core::Installed {
+                                version: artcraft_launcher_core::version::parse("0.5.0"),
+                                source: artcraft_launcher_core::InstallSource::Launcher,
+                                location: format!("/Applications/{app_name}.app"),
+                                package: None,
+                                externally_managed: false,
+                                origin: None,
+                                installation: None,
+                            }),
+                        });
+                    }
+                    *state = Some(l);
+                }
+                if let Some(l) = state.as_mut() {
+                    l.logic(&ui.ctx().clone(), &mut host);
+                    l.ui(ui, &mut host);
+                }
+            },
+            None,
+        );
+        h.run_steps(6);
+
+        // Open Creative Workspace Hub -> Quick Actions tab -> Audio category -> star & launch "Remove Audio Noise"
+        h.get_by_label("Creative Workspace Hub").click();
+        h.run_steps(2);
+        h.get_by_label("Quick Actions").click();
+        h.run_steps(2);
+        assert_eq!(h.state().as_ref().unwrap().creative_hub_tab(), Some(HubTab::QuickActions));
+
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Audio").click();
+        h.run_steps(2);
+        h.get_by_label("Remove Audio Noise: Pin to top").click();
+        h.run_steps(2);
+        assert!(h.state().as_ref().unwrap().settings.favorites_hub.is_favorite_action("remove-audio-noise"));
+
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "Favorites").click();
+        h.run_steps(2);
+        h.get_by_label("Open in SoundCraft").click();
+        h.run_steps(2);
+        assert!(
+            sent.borrow().contains(&Command::Launch { app: "soundcraft".into(), args: vec!["--workflow".into(), "movavi-denoise".into()] }),
+            "expected SoundCraft workflow launch, got {:?}",
+            sent.borrow()
+        );
+
+        // Simulate 3 launches of FilmCraft -> MigrateFavoritesCards banner appears and pins on 1 click
+        h.state_mut().as_mut().unwrap().settings.launches.insert("filmcraft".into(), 3);
+        h.run_steps(3);
+        h.get_by_label("Pin to top").click();
+        h.run_steps(2);
+        assert!(h.state().as_ref().unwrap().settings.is_pinned("filmcraft"));
+
+        // Verify Universal File Router routes .mepx, .mpack, .ladspa, and FiltersSpeex.dll
+        assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("project.mepx").map(|a| a.id), Some("filmcraft"));
+        assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("neon_titles.mpack").map(|a| a.id), Some("filmcraft"));
+        assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("stereo_amp.ladspa").map(|a| a.id), Some("soundcraft"));
+        assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("FiltersSpeex.dll").map(|a| a.id), Some("soundcraft"));
     }
 }

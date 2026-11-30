@@ -785,3 +785,310 @@ fn openfx_multi_dll_companion_linking_in_memory_and_from_disk() {
     let out = (spec.render)(&ctx, Buf { img: Image::filled(1, 1, [0.2, 0.1, 0.4, 1.0]), offset: [0.0; 2], scale: 1.0 }).img.get(0, 0);
     assert!((out[0] - 0.6).abs() < 1e-4, "disk companion DLL linked & initialized: {out:?}");
 }
+
+fn build_multi_export_pe64(exports: &[(&str, u32)], text: &[u8], data: &[u8]) -> Vec<u8> {
+    const BASE: u64 = 0x0000_0001_8000_0000;
+    let mut img = vec![0u8; 0x4000];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    let pe = 0x80usize;
+    img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    img[pe + 6..pe + 8].copy_from_slice(&3u16.to_le_bytes());
+    img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+    img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+
+    let opt = pe + 24;
+    img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+    img[opt + 24..opt + 32].copy_from_slice(&BASE.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 56..opt + 60].copy_from_slice(&0x5000u32.to_le_bytes());
+    img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    img[opt + 112..opt + 116].copy_from_slice(&0x2000u32.to_le_bytes());
+    img[opt + 116..opt + 120].copy_from_slice(&0x0400u32.to_le_bytes());
+
+    let sh = opt + 0xF0;
+    let write_sec = |buf: &mut [u8], idx: usize, name: &[u8], vsize: u32, rva: u32, raw_sz: u32, raw_off: u32| {
+        let o = sh + idx * 40;
+        buf[o..o + name.len()].copy_from_slice(name);
+        buf[o + 8..o + 12].copy_from_slice(&vsize.to_le_bytes());
+        buf[o + 12..o + 16].copy_from_slice(&rva.to_le_bytes());
+        buf[o + 16..o + 20].copy_from_slice(&raw_sz.to_le_bytes());
+        buf[o + 20..o + 24].copy_from_slice(&raw_off.to_le_bytes());
+    };
+    write_sec(&mut img, 0, b".text", 0x1000, 0x1000, 0x0800, 0x0400);
+    write_sec(&mut img, 1, b".edata", 0x1000, 0x2000, 0x0400, 0x0C00);
+    write_sec(&mut img, 2, b".data", 0x1000, 0x3000, 0x0800, 0x1000);
+
+    img[0x0400..0x0400 + text.len()].copy_from_slice(text);
+    img[0x1000..0x1000 + data.len()].copy_from_slice(data);
+
+    let mut sorted: Vec<(&str, u32)> = exports.to_vec();
+    sorted.sort_by_key(|(n, _)| *n);
+    let n = sorted.len() as u32;
+    let eo = 0x0C00usize;
+    img[eo + 16..eo + 20].copy_from_slice(&1u32.to_le_bytes());
+    img[eo + 20..eo + 24].copy_from_slice(&n.to_le_bytes());
+    img[eo + 24..eo + 28].copy_from_slice(&n.to_le_bytes());
+    let funcs_rva = 0x2040u32;
+    let names_rva = funcs_rva + n * 4;
+    let ords_rva = names_rva + n * 4;
+    let mut str_rva = (ords_rva + n * 2 + 3) & !3;
+    img[eo + 28..eo + 32].copy_from_slice(&funcs_rva.to_le_bytes());
+    img[eo + 32..eo + 36].copy_from_slice(&names_rva.to_le_bytes());
+    img[eo + 36..eo + 40].copy_from_slice(&ords_rva.to_le_bytes());
+    for (i, &(name, rva)) in sorted.iter().enumerate() {
+        let fo = eo + (funcs_rva - 0x2000) as usize + i * 4;
+        let no = eo + (names_rva - 0x2000) as usize + i * 4;
+        let oo = eo + (ords_rva - 0x2000) as usize + i * 2;
+        let so = eo + (str_rva - 0x2000) as usize;
+        img[fo..fo + 4].copy_from_slice(&rva.to_le_bytes());
+        img[no..no + 4].copy_from_slice(&str_rva.to_le_bytes());
+        img[oo..oo + 2].copy_from_slice(&(i as u16).to_le_bytes());
+        img[so..so + name.len()].copy_from_slice(name.as_bytes());
+        img[so + name.len()] = 0;
+        str_rva += name.len() as u32 + 1;
+    }
+    img
+}
+
+fn build_frei0r_pe64(is_mixer2: bool) -> Vec<u8> {
+    let mut data = vec![0u8; 0x0800];
+    let put_str = |buf: &mut [u8], rva: u32, s: &str| {
+        let off = (rva - 0x3000) as usize;
+        buf[off..off + s.len()].copy_from_slice(s.as_bytes());
+        buf[off + s.len()] = 0;
+    };
+    data[0x00..0x08].copy_from_slice(&255.0_f64.to_bits().to_le_bytes());
+    data[0x08..0x10].copy_from_slice(&256.0_f64.to_bits().to_le_bytes());
+    put_str(&mut data, 0x3100, if is_mixer2 { "EcBlendMixer" } else { "EcGreenBoost" });
+    put_str(&mut data, 0x3120, "ArtCraft");
+    put_str(&mut data, 0x3140, "Clean-room Frei0r effect for EffectCraft");
+    put_str(&mut data, 0x3170, "amount");
+    put_str(&mut data, 0x3190, "Amount [0..1]");
+
+    let mut text = vec![0u8; 0x0600];
+    text[0x00..0x06].copy_from_slice(&[0xB8, 1, 0, 0, 0, 0xC3]);
+    text[0x08] = 0xC3;
+
+    let mut gi = CodeAsm::new(0x1010);
+    gi.emit_rip(&[0x48, 0x8D, 0x05], 0x3100);
+    gi.emit(&[0x48, 0x89, 0x01]);
+    gi.emit_rip(&[0x48, 0x8D, 0x05], 0x3120);
+    gi.emit(&[0x48, 0x89, 0x41, 0x08]);
+    let ptype = if is_mixer2 { 2u32 } else { 0u32 };
+    gi.emit(&[0xC7, 0x41, 0x10]);
+    gi.emit(&ptype.to_le_bytes());
+    gi.emit(&[0xC7, 0x41, 0x14, 1, 0, 0, 0]);
+    gi.emit(&[0xC7, 0x41, 0x18, 1, 0, 0, 0]);
+    gi.emit(&[0xC7, 0x41, 0x1C, 1, 0, 0, 0]);
+    gi.emit(&[0xC7, 0x41, 0x20, 4, 0, 0, 0]);
+    gi.emit(&[0xC7, 0x41, 0x24, 1, 0, 0, 0]);
+    gi.emit_rip(&[0x48, 0x8D, 0x05], 0x3140);
+    gi.emit(&[0x48, 0x89, 0x41, 0x28, 0xC3]);
+    text[0x10..0x10 + gi.buf.len()].copy_from_slice(&gi.buf);
+
+    let mut gp = CodeAsm::new(0x1080);
+    gp.emit_rip(&[0x48, 0x8D, 0x05], 0x3170);
+    gp.emit(&[0x48, 0x89, 0x01]);
+    gp.emit(&[0xC7, 0x41, 0x08, 1, 0, 0, 0]);
+    gp.emit_rip(&[0x48, 0x8D, 0x05], 0x3190);
+    gp.emit(&[0x48, 0x89, 0x41, 0x10, 0xC3]);
+    text[0x80..0x80 + gp.buf.len()].copy_from_slice(&gp.buf);
+
+    let mut co = CodeAsm::new(0x10C0);
+    co.emit(&[0x0F, 0xAF, 0xCA]);
+    co.emit_rip(&[0x48, 0x8D, 0x05], 0x3300);
+    co.emit(&[0x89, 0x08]);
+    co.emit(&[0x48, 0xBA]);
+    co.emit(&0.5_f64.to_bits().to_le_bytes());
+    co.emit(&[0x48, 0x89, 0x50, 0x08, 0xC3]);
+    text[0xC0..0xC0 + co.buf.len()].copy_from_slice(&co.buf);
+
+    text[0x100..0x108].copy_from_slice(&[0x48, 0x8B, 0x02, 0x48, 0x89, 0x41, 0x08, 0xC3]);
+
+    let mut up = CodeAsm::new(0x1120);
+    up.emit(&[0x8B, 0x01]);
+    up.emit(&[0xF2, 0x0F, 0x10, 0x41, 0x08]);
+    up.emit_rip(&[0xF2, 0x0F, 0x59, 0x05], 0x3000);
+    up.emit(&[0xF2, 0x0F, 0x2C, 0xD0]);
+    let lp = up.buf.len();
+    up.emit(&[0x45, 0x8B, 0x10]);
+    up.emit(&[0x45, 0x0F, 0xB6, 0x58, 0x01]);
+    up.emit(&[0x41, 0x01, 0xD3]);
+    up.emit(&[0x41, 0x81, 0xFB, 0xFF, 0, 0, 0, 0x7E, 0x06, 0x41, 0xBB, 0xFF, 0, 0, 0]);
+    up.emit(&[0x45, 0x89, 0x11]);
+    up.emit(&[0x45, 0x88, 0x59, 0x01]);
+    up.emit(&[0x49, 0x83, 0xC0, 0x04, 0x49, 0x83, 0xC1, 0x04, 0x83, 0xE8, 0x01, 0x0F, 0x85]);
+    let rel = (lp as isize - (up.buf.len() as isize + 4)) as i32;
+    up.emit(&rel.to_le_bytes());
+    up.emit(&[0xC3]);
+    text[0x120..0x120 + up.buf.len()].copy_from_slice(&up.buf);
+
+    let mut u2 = CodeAsm::new(0x11A0);
+    u2.emit(&[0x8B, 0x01, 0xC1, 0xE0, 0x02]);
+    u2.emit(&[0xF2, 0x0F, 0x10, 0x41, 0x08]);
+    u2.emit_rip(&[0xF2, 0x0F, 0x59, 0x05], 0x3008);
+    u2.emit(&[0xF2, 0x0F, 0x2C, 0xC8]);
+    u2.emit(&[0x4C, 0x8B, 0x54, 0x24, 0x30]);
+    let lp2 = u2.buf.len();
+    u2.emit(&[0x41, 0x0F, 0xB6, 0x10]);
+    u2.emit(&[0x45, 0x0F, 0xB6, 0x19]);
+    u2.emit(&[0x41, 0x29, 0xD3]);
+    u2.emit(&[0x44, 0x0F, 0xAF, 0xD9]);
+    u2.emit(&[0x41, 0xC1, 0xFB, 0x08]);
+    u2.emit(&[0x44, 0x01, 0xDA]);
+    u2.emit(&[0x41, 0x88, 0x12]);
+    u2.emit(&[0x49, 0x83, 0xC0, 0x01, 0x49, 0x83, 0xC1, 0x01, 0x49, 0x83, 0xC2, 0x01, 0x83, 0xE8, 0x01, 0x0F, 0x85]);
+    let rel2 = (lp2 as isize - (u2.buf.len() as isize + 4)) as i32;
+    u2.emit(&rel2.to_le_bytes());
+    u2.emit(&[0xC3]);
+    text[0x1A0..0x1A0 + u2.buf.len()].copy_from_slice(&u2.buf);
+
+    let mut exports = vec![
+        ("f0r_construct", 0x10C0),
+        ("f0r_deinit", 0x1008),
+        ("f0r_destruct", 0x1008),
+        ("f0r_get_param_info", 0x1080),
+        ("f0r_get_plugin_info", 0x1010),
+        ("f0r_init", 0x1000),
+        ("f0r_set_param_value", 0x1100),
+        ("f0r_update", 0x1120),
+    ];
+    if is_mixer2 {
+        exports.push(("f0r_update2", 0x11A0));
+    }
+    build_multi_export_pe64(&exports, &text, &data)
+}
+
+#[test]
+fn frei0r_filter_and_mixer2_register_preview_and_render_in_effectcraft() {
+    let filter_bin = build_frei0r_pe64(false);
+    assert!(crate::is_frei0r_binary(&filter_bin, Some("EcGreenBoost.frei0r")));
+
+    let (_, preview_frames) = preview(&filter_bin, 1, 1, &[[0.1, 0.1, 0.2, 1.0]], &[0.0]).expect("preview Frei0r");
+    assert!(preview_frames[0][0][1] > 0.5, "Frei0r preview boosted green: {preview_frames:?}");
+
+    let spec = load_plugin_bytes(&filter_bin, "EcGreenBoost.frei0r").expect("register Frei0r in EffectCraft");
+    assert_eq!(spec.id, "frei0r.ecgreenboost");
+    assert_eq!(spec.params.len(), 1);
+    let mut next = 1;
+    let g = effectcraft_effects::instantiate(spec, &mut Ids(&mut next), spec.name, [1.0, 1.0]);
+    let mut params = effectcraft_effects::flatten_params(&g, &mut |p| p.value.clone());
+    params.values.insert("amount".into(), effectcraft_keyframe::Value::Scalar(0.5));
+    let ctx = EffectCtx { params: &params, time: 0.0, layer_size: [1.0, 1.0], seed: 1, adjustment: false, env: EffectEnv::default() };
+    let out = (spec.render)(&ctx, Buf { img: Image::filled(1, 1, [0.1, 0.1, 0.2, 1.0]), offset: [0.0; 2], scale: 1.0 }).img.get(0, 0);
+    assert!(out[1] > 0.55, "registered Frei0r rendered green boost: {out:?}");
+
+    // Two-input MIXER2 transition
+    let mixer_bin = build_frei0r_pe64(true);
+    let mixer = crate::NativeFrei0rPlugin::new(&mixer_bin, Some("EcBlendMixer.frei0r")).expect("load Frei0r mixer2");
+    assert_eq!(mixer.manifest().category, "Frei0r Transitions");
+    let mut pmap = std::collections::BTreeMap::new();
+    pmap.insert("amount".to_string(), 0.5);
+    let trans_out = mixer.render_transition(1, 1, &[[1.0, 0.0, 0.0, 1.0]], &[[0.0, 0.0, 1.0, 1.0]], 0.5, &pmap).expect("render Frei0r transition");
+    assert!((trans_out[0][0] - 0.5).abs() < 0.03 && (trans_out[0][2] - 0.5).abs() < 0.03, "50% blend: {trans_out:?}");
+}
+
+#[test]
+fn vapoursynth_movavi_and_ladspa_inspect_and_process_in_effectcraft() {
+    // 1. VapourSynth R4 `VapourSynthPluginInit2`
+    let mut vs_data = vec![0u8; 0x0400];
+    let put_str = |buf: &mut [u8], rva: u32, s: &str| {
+        let off = (rva - 0x3000) as usize;
+        buf[off..off + s.len()].copy_from_slice(s.as_bytes());
+        buf[off + s.len()] = 0;
+    };
+    put_str(&mut vs_data, 0x3000, "com.artcraft.ec.vs");
+    put_str(&mut vs_data, 0x3030, "ecvs");
+    put_str(&mut vs_data, 0x3050, "EffectCraft VapourSynth Bridge");
+    put_str(&mut vs_data, 0x3090, "Degrain");
+    put_str(&mut vs_data, 0x30B0, "clip:vnode;radius:int:opt;");
+    put_str(&mut vs_data, 0x30F0, "clip:vnode;");
+
+    let mut vs = CodeAsm::new(0x1000);
+    vs.emit(&[0x48, 0x83, 0xEC, 0x48, 0x48, 0x89, 0x54, 0x24, 0x38]);
+    vs.emit_rip(&[0x48, 0x8D, 0x0D], 0x3000);
+    vs.emit_rip(&[0x48, 0x8D, 0x15], 0x3030);
+    vs.emit_rip(&[0x4C, 0x8D, 0x05], 0x3050);
+    vs.emit(&[0x41, 0xB9, 1, 0, 0, 0]);
+    vs.emit(&[0x48, 0x8B, 0x44, 0x24, 0x38, 0xFF, 0x50, 0x08]);
+    vs.emit_rip(&[0x48, 0x8D, 0x0D], 0x3090);
+    vs.emit_rip(&[0x48, 0x8D, 0x15], 0x30B0);
+    vs.emit_rip(&[0x4C, 0x8D, 0x05], 0x30F0);
+    vs.emit(&[0x45, 0x31, 0xC9]);
+    vs.emit(&[0x48, 0x8B, 0x44, 0x24, 0x38, 0xFF, 0x50, 0x10, 0x48, 0x83, 0xC4, 0x48, 0xC3]);
+
+    let vs_bin = build_multi_export_pe64(&[("VapourSynthPluginInit2", 0x1000)], &vs.buf, &vs_data);
+    let vs_sum = crate::inspect_video_ext_dll(&vs_bin, Some("ecvs.dll")).expect("inspect VapourSynth");
+    assert_eq!(vs_sum.plugin_format, PluginFormat::VapourSynth);
+    assert_eq!(vs_sum.identifier, "com.artcraft.ec.vs");
+    assert_eq!(vs_sum.registered_filters.len(), 1);
+    assert_eq!(vs_sum.registered_filters[0].name, "Degrain");
+
+    // 2. Movavi C++ RTTI Module
+    let movavi_bin = build_multi_export_pe64(&[("CreatePlugin", 0x1000)], &[0x31, 0xC0, 0xC3], b"Movavi@@\0.?AVEffectCensored@@\0.?AVEffectCameraShake@@\0");
+    let mv_sum = crate::inspect_video_ext_dll(&movavi_bin, Some("EffectsOgl.dll")).expect("inspect Movavi module");
+    assert_eq!(mv_sum.plugin_format, PluginFormat::MovaviModule);
+    assert!(mv_sum.rtti_classes.iter().any(|c| c == "EffectCensored"));
+
+    // 3. LADSPA `ladspa_descriptor` audio processing (0.5x gain)
+    const BASE: u64 = 0x0000_0001_8000_0000;
+    let mut l_data = vec![0u8; 0x0500];
+    put_str(&mut l_data, 0x3120, "ec_ladspa_half");
+    put_str(&mut l_data, 0x3140, "EffectCraft LADSPA Half");
+    put_str(&mut l_data, 0x3170, "ArtCraft");
+    l_data[0x200..0x204].copy_from_slice(&0x09i32.to_le_bytes());
+    l_data[0x204..0x208].copy_from_slice(&0x0Ai32.to_le_bytes());
+    l_data[0x208..0x20C].copy_from_slice(&0x05i32.to_le_bytes());
+    let p2 = 0x220 + 24;
+    l_data[p2..p2 + 4].copy_from_slice(&0x143i32.to_le_bytes());
+    l_data[p2 + 4..p2 + 8].copy_from_slice(&0.0_f32.to_bits().to_le_bytes());
+    l_data[p2 + 8..p2 + 12].copy_from_slice(&0.5_f32.to_bits().to_le_bytes());
+    l_data[0x00..0x04].copy_from_slice(&4202u32.to_le_bytes());
+    l_data[0x08..0x10].copy_from_slice(&(BASE + 0x3120).to_le_bytes());
+    l_data[0x18..0x20].copy_from_slice(&(BASE + 0x3140).to_le_bytes());
+    l_data[0x20..0x28].copy_from_slice(&(BASE + 0x3170).to_le_bytes());
+    l_data[0x30..0x34].copy_from_slice(&3u32.to_le_bytes());
+    l_data[0x38..0x40].copy_from_slice(&(BASE + 0x3200).to_le_bytes());
+    l_data[0x48..0x50].copy_from_slice(&(BASE + 0x3220).to_le_bytes());
+    l_data[0x58..0x60].copy_from_slice(&(BASE + 0x1020).to_le_bytes());
+    l_data[0x60..0x68].copy_from_slice(&(BASE + 0x1030).to_le_bytes());
+    l_data[0x70..0x78].copy_from_slice(&(BASE + 0x1050).to_le_bytes());
+    l_data[0x90..0x98].copy_from_slice(&(BASE + 0x1018).to_le_bytes());
+
+    let mut l_text = vec![0u8; 0x0200];
+    let mut ld = CodeAsm::new(0x1000);
+    ld.emit(&[0x48, 0x85, 0xC9]);
+    let nz = ld.emit_jne_rel32();
+    ld.emit_rip(&[0x48, 0x8D, 0x05], 0x3000);
+    ld.emit(&[0xC3]);
+    ld.patch_rel32(nz);
+    ld.emit(&[0x31, 0xC0, 0xC3]);
+    l_text[0x00..ld.buf.len()].copy_from_slice(&ld.buf);
+    l_text[0x18] = 0xC3;
+    let mut ins = CodeAsm::new(0x1020);
+    ins.emit_rip(&[0x48, 0x8D, 0x05], 0x3300);
+    ins.emit(&[0xC3]);
+    l_text[0x20..0x20 + ins.buf.len()].copy_from_slice(&ins.buf);
+    l_text[0x30..0x35].copy_from_slice(&[0x4C, 0x89, 0x04, 0xD1, 0xC3]);
+    let mut rn = CodeAsm::new(0x1050);
+    rn.emit(&[0x4C, 0x8B, 0x01, 0x4C, 0x8B, 0x49, 0x08, 0x48, 0x8B, 0x41, 0x10, 0xF3, 0x0F, 0x10, 0x08]);
+    let lp = rn.buf.len();
+    rn.emit(&[0xF3, 0x41, 0x0F, 0x10, 0x00, 0xF3, 0x0F, 0x59, 0xC1, 0xF3, 0x41, 0x0F, 0x11, 0x01]);
+    rn.emit(&[0x49, 0x83, 0xC0, 0x04, 0x49, 0x83, 0xC1, 0x04, 0x83, 0xEA, 0x01, 0x0F, 0x85]);
+    let rel = (lp as isize - (rn.buf.len() as isize + 4)) as i32;
+    rn.emit(&rel.to_le_bytes());
+    rn.emit(&[0xC3]);
+    l_text[0x50..0x50 + rn.buf.len()].copy_from_slice(&rn.buf);
+
+    let ladspa_bin = build_multi_export_pe64(&[("ladspa_descriptor", 0x1000)], &l_text, &l_data);
+    let a_sum = crate::inspect_audio_dll(&ladspa_bin, Some("half.ladspa")).expect("inspect LADSPA in EffectCraft");
+    assert_eq!(a_sum.plugin_format, PluginFormat::LadspaAudio);
+    assert_eq!(a_sum.plugin_id, "ladspa:4202:ec_ladspa_half");
+    let out = crate::process_audio_dll(&ladspa_bin, Some("half.ladspa"), &[vec![0.8_f32, -0.4], vec![-0.6_f32, 0.2]], 48_000.0)
+        .expect("process LADSPA in EffectCraft");
+    assert!((out[0][0] - 0.4).abs() < 1e-5 && (out[1][0] - (-0.3)).abs() < 1e-5);
+}

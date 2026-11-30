@@ -687,6 +687,10 @@ pub enum Glyph {
     OpenFile,
     /// Four-cell workspace bento grid for the Creative Workspace Hub.
     CreativeHub,
+    /// Filled 5-point star for pinned / favorited apps and quick actions.
+    StarFilled,
+    /// Outlined 5-point star for unpinned apps and quick actions.
+    StarOutline,
 }
 
 /// Paints one of the launcher's symbols with the painter, centred in `rect`.
@@ -809,7 +813,30 @@ fn glyph_shapes(rect: Rect, glyph: Glyph, color: Color32) -> Vec<egui::Shape> {
                 ),
             ]
         }
+        Glyph::StarFilled => {
+            let pts = star_points(m, 5.8, 2.4);
+            (0..10).map(|k| egui::Shape::convex_polygon(vec![m, pts[k], pts[(k + 1) % 10]], color, Stroke::NONE)).collect()
+        }
+        Glyph::StarOutline => {
+            let mut pts = star_points(m, 5.1, 2.1).to_vec();
+            if let Some(&first) = pts.first() {
+                pts.push(first);
+            }
+            vec![egui::Shape::line(pts, Stroke::new(1.3, color))]
+        }
     }
+}
+
+fn star_points(center: egui::Pos2, outer_r: f32, inner_r: f32) -> [egui::Pos2; 10] {
+    let mut out = [center; 10];
+    let start = -std::f32::consts::FRAC_PI_2;
+    for (k, slot) in out.iter_mut().enumerate() {
+        let angle = start + std::f32::consts::TAU * (k as f32) / 10.0;
+        let r = if k % 2 == 0 { outer_r } else { inner_r };
+        let (sin, cos) = angle.sin_cos();
+        *slot = center + vec2(cos * r, sin * r);
+    }
+    out
 }
 
 /// A drag handle for reordering pinned apps: same outline as [`glyph_button`], grab cursor.
@@ -850,11 +877,17 @@ pub fn glyph_button(ui: &mut Ui, glyph: Glyph, tip: &str) -> Response {
 /// A small glyph beside inline text, with the same accessible name and hover help as a tool button.
 pub fn inline_glyph_button(ui: &mut Ui, glyph: Glyph, tip: &str) -> Response {
     let t = Tokens::get(ui.ctx());
+    inline_colored_glyph_button(ui, glyph, t.muted, tip)
+}
+
+/// A compact 20x20 inline glyph button painted in `color` (used for 1-click favorite stars).
+pub fn inline_colored_glyph_button(ui: &mut Ui, glyph: Glyph, color: Color32, tip: &str) -> Response {
+    let t = Tokens::get(ui.ctx());
     let (rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(rect, CornerRadius::ZERO, t.sunken);
     }
-    paint_glyph(ui.painter(), rect, glyph, t.muted);
+    paint_glyph(ui.painter(), rect, glyph, color);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
     resp.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand)
 }
@@ -965,7 +998,18 @@ mod tests {
     /// the tool-button and header-cell sizes, or a click target would draw outside its hit rect.
     #[test]
     fn every_painter_glyph_stays_inside_its_control() {
-        for glyph in [Glyph::Pause, Glyph::Close, Glyph::Settings, Glyph::Refresh, Glyph::Grip, Glyph::Lock, Glyph::OpenFile, Glyph::CreativeHub] {
+        for glyph in [
+            Glyph::Pause,
+            Glyph::Close,
+            Glyph::Settings,
+            Glyph::Refresh,
+            Glyph::Grip,
+            Glyph::Lock,
+            Glyph::OpenFile,
+            Glyph::CreativeHub,
+            Glyph::StarFilled,
+            Glyph::StarOutline,
+        ] {
             for side in [20.0, crate::theme::CONTROL_H, 48.0] {
                 let rect = Rect::from_min_size(egui::pos2(100.0, 200.0), egui::vec2(side, side));
                 let shapes = glyph_shapes(rect, glyph, Color32::WHITE);
@@ -1072,18 +1116,28 @@ mod tests {
     #[test]
     fn each_glyph_has_its_own_shapes() {
         let rect = Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(crate::theme::CONTROL_H, crate::theme::CONTROL_H));
-        let bounds: Vec<[u32; 4]> =
-            [Glyph::Pause, Glyph::Close, Glyph::Settings, Glyph::Refresh, Glyph::Grip, Glyph::Lock, Glyph::OpenFile, Glyph::CreativeHub]
+        let bounds: Vec<[u32; 4]> = [
+            Glyph::Pause,
+            Glyph::Close,
+            Glyph::Settings,
+            Glyph::Refresh,
+            Glyph::Grip,
+            Glyph::Lock,
+            Glyph::OpenFile,
+            Glyph::CreativeHub,
+            Glyph::StarFilled,
+            Glyph::StarOutline,
+        ]
+        .into_iter()
+        .map(|glyph| {
+            let union = glyph_shapes(rect, glyph, Color32::WHITE)
                 .into_iter()
-                .map(|glyph| {
-                    let union = glyph_shapes(rect, glyph, Color32::WHITE)
-                        .into_iter()
-                        .map(|shape| shape.visual_bounding_rect())
-                        .reduce(|a, b| a.union(b))
-                        .expect("every glyph draws at least one shape");
-                    [union.min.x.to_bits(), union.min.y.to_bits(), union.max.x.to_bits(), union.max.y.to_bits()]
-                })
-                .collect();
+                .map(|shape| shape.visual_bounding_rect())
+                .reduce(|a, b| a.union(b))
+                .expect("every glyph draws at least one shape");
+            [union.min.x.to_bits(), union.min.y.to_bits(), union.max.x.to_bits(), union.max.y.to_bits()]
+        })
+        .collect();
         for (i, a) in bounds.iter().enumerate() {
             for b in &bounds[i + 1..] {
                 assert_ne!(a, b, "two glyphs share one bounding box");

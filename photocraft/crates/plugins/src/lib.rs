@@ -22,6 +22,7 @@
 
 mod apply;
 pub mod format_8bi;
+pub mod format_frei0r;
 pub mod manifest;
 pub mod native_vm;
 pub mod registry;
@@ -31,6 +32,7 @@ pub use apply::format_code;
 pub use format_8bi::{
     Decoded8biImage, inspect_8bi, read_8bi_rgba_f32, read_8bi_rgba_f32_with_companions, write_8bi_rgba_f32, write_8bi_rgba_f32_with_companions,
 };
+pub use format_frei0r::{apply_frei0r_filter, apply_frei0r_filter_with_companions, inspect_frei0r, inspect_frei0r_with_companions};
 pub use manifest::{Area, Kind, Manifest, ParamSpec, Unit};
 pub use runtime::{ABI_VERSION, Limits, Plugin};
 

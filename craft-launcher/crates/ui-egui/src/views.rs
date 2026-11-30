@@ -216,6 +216,7 @@ impl LauncherUi {
             ui.add_space(14.0);
         }
         self.announcements(ui);
+        self.migrate_favorites_banner(ui, &t);
         let updates = self.count(Filter::Updates);
         let compact = self.toolbar_row(ui, &t, updates);
         if compact {
@@ -237,6 +238,38 @@ impl LauncherUi {
                 }
             }
         });
+    }
+
+    /// Movavi Suite 27 `MigrateFavoritesCards` banner suggesting 1-click pinning once an unpinned
+    /// app has been launched `>= 3` times.
+    fn migrate_favorites_banner(&mut self, ui: &mut Ui, t: &Tokens) {
+        let Some(suggest_id) = self.settings.pending_app_favorite_suggestion().map(ToString::to_string) else {
+            return;
+        };
+        let app_name = self.entry(&suggest_id).map_or(suggest_id.as_str(), |e| e.app.name).to_string();
+        egui::Frame::new()
+            .fill(tint(t.accent, if t.dark { 0.09 } else { 0.06 }))
+            .stroke(Stroke::new(1.0, tint(t.accent, 0.55)))
+            .inner_margin(egui::Margin::symmetric(14, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    let (icon_rect, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    widgets::paint_glyph(ui.painter(), icon_rect, widgets::Glyph::StarFilled, t.accent_ink);
+                    ui.label(
+                        RichText::new(format!("{app_name}: {}", artcraft_launcher_core::movavi::AUTO_FAVORITE_PROMPT)).size(13.0).color(t.ink_strong),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if widgets::button(ui, tl!("Dismiss"), Kind::Secondary, 0.0).clicked() {
+                            self.settings.favorites_hub.dismiss_app_suggestion(&suggest_id);
+                        }
+                        if widgets::button(ui, tl!("Pin to top"), Kind::Primary, 0.0).clicked() {
+                            self.settings.pin_app(&suggest_id);
+                        }
+                    });
+                });
+            });
+        ui.add_space(10.0);
     }
 
     /// A banner over the toolbar when a newer ArtCraft Launcher release is known: either the
@@ -620,7 +653,8 @@ impl LauncherUi {
             if !version.is_empty() {
                 let github_w = widgets::hud_galley(&strip_ui, &format!("{} ↗", tl!("GitHub")), t.muted).size().x;
                 let lock_w = if self.pinned_version(id).is_some() { 20.0 + strip_ui.spacing().item_spacing.x } else { 0.0 };
-                let room = (strip_ui.available_width() - github_w - 16.0 - lock_w).max(0.0);
+                let star_w = 28.0;
+                let room = (strip_ui.available_width() - github_w - 16.0 - lock_w - star_w).max(0.0);
                 let highlight = if in_colour { t.app_ink(app) } else { t.muted };
                 let spans: Vec<(&str, egui::Color32)> =
                     version.iter().map(|(text, lit)| (text.as_str(), if *lit { highlight } else { t.muted })).collect();
@@ -631,7 +665,14 @@ impl LauncherUi {
             }
             self.version_lock(&mut strip_ui, id);
             strip_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 16.0;
+                ui.spacing_mut().item_spacing.x = 10.0;
+                let is_pinned = self.settings.is_pinned(id);
+                let star_tip = format!("{}: {}", app.name, if is_pinned { tl!("Unpin") } else { tl!("Pin to top") });
+                let star_glyph = if is_pinned { widgets::Glyph::StarFilled } else { widgets::Glyph::StarOutline };
+                let star_color = if is_pinned { t.accent_ink } else { t.faint };
+                if widgets::inline_colored_glyph_button(ui, star_glyph, star_color, &star_tip).clicked() {
+                    self.settings.toggle_pin_app(id);
+                }
                 widgets::hud_link(ui, tl!("GitHub"), &app.repo_url());
             });
         }

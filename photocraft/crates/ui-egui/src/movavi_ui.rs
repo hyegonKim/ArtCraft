@@ -1,0 +1,250 @@
+//! Movavi Photo Editor 1-Click Workflows, Before/After `SplitWipePreview`, and Favorites (`★`) UX.
+//!
+//! All document mutations strictly dispatch through `app.run(...)` (`panel-commands` compliant);
+//! comparison split-wipe and favorite-star preferences live on `UiState`.
+
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, pos2, vec2};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::props_layout::section;
+use crate::theme::{ROW_GAP, Tokens};
+use crate::{PhotocraftApp, widgets};
+
+/// Movavi-style Before/After vertical split-wipe comparison helper and UI state.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SplitWipePreview {
+    /// Whether split-wipe Before/After mode is active in previews.
+    pub enabled: bool,
+    /// Horizontal normalized divider position (`0.0..=1.0`, default `0.5`).
+    pub split_x: f32,
+    /// Whether to draw compact `Before` / `After` corner badges when wide enough.
+    pub show_labels: bool,
+}
+
+impl Default for SplitWipePreview {
+    fn default() -> Self {
+        Self { enabled: false, split_x: 0.5, show_labels: true }
+    }
+}
+
+impl SplitWipePreview {
+    pub fn new(split_x: f32) -> Self {
+        Self { enabled: true, split_x: if split_x.is_finite() { split_x.clamp(0.0, 1.0) } else { 0.5 }, show_labels: true }
+    }
+
+    pub fn clamped_split(&self) -> f32 {
+        if self.split_x.is_finite() { self.split_x.clamp(0.0, 1.0) } else { 0.5 }
+    }
+
+    pub fn set_split(&mut self, split_x: f32) {
+        if split_x.is_finite() {
+            self.split_x = split_x.clamp(0.0, 1.0);
+        }
+    }
+
+    /// Screen-space X coordinate of the vertical split divider inside `rect`.
+    pub fn divider_x(&self, rect: Rect) -> f32 {
+        rect.left() + rect.width().max(0.0) * self.clamped_split()
+    }
+
+    /// Splits `dest` screen rectangle into `(before_left_rect, after_right_rect)`.
+    pub fn split_rects(&self, dest: Rect) -> (Rect, Rect) {
+        let sx = self.divider_x(dest).clamp(dest.left(), dest.right());
+        let left = Rect::from_min_max(dest.min, pos2(sx, dest.bottom()));
+        let right = Rect::from_min_max(pos2(sx, dest.top()), dest.max);
+        (left, right)
+    }
+
+    /// Splits `uv` texture coordinates proportionally at `split_x` into `(before_uv, after_uv)`.
+    pub fn split_uvs(&self, uv: Rect) -> (Rect, Rect) {
+        let t = self.clamped_split();
+        let mid_u = uv.left() + (uv.right() - uv.left()) * t;
+        let left_uv = Rect::from_min_max(uv.min, pos2(mid_u, uv.bottom()));
+        let right_uv = Rect::from_min_max(pos2(mid_u, uv.top()), uv.max);
+        (left_uv, right_uv)
+    }
+
+    /// Composites two equal-sized `egui::ColorImage` buffers into a Before/After split-wipe preview
+    /// with a crisp vertical white divider line.
+    pub fn composite_color_images(&self, before: &egui::ColorImage, after: &egui::ColorImage) -> Option<egui::ColorImage> {
+        if before.size != after.size {
+            return None;
+        }
+        let [w, h] = before.size;
+        if w == 0 || h == 0 || before.pixels.len() != w * h || after.pixels.len() != w * h {
+            return None;
+        }
+        let split_col = ((self.clamped_split() * w as f32).round() as usize).min(w);
+        let mut pixels = Vec::with_capacity(w * h);
+        for y in 0..h {
+            let row = y * w;
+            for x in 0..w {
+                let mut px = if x < split_col { before.pixels[row + x] } else { after.pixels[row + x] };
+                if split_col > 0 && split_col < w && x == split_col {
+                    px = Color32::WHITE;
+                }
+                pixels.push(px);
+            }
+        }
+        Some(egui::ColorImage { size: [w, h], source_size: egui::Vec2::new(w as f32, h as f32), pixels })
+    }
+
+    /// Paints `before_tex` on the left of `split_x`, `after_tex` on the right of `split_x`, and a
+    /// crisp vertical divider line + circular handle inside `clip_rect`.
+    pub fn paint_split_textures(&self, painter: &egui::Painter, dest: Rect, uv: Rect, before_tex: egui::TextureId, after_tex: egui::TextureId) {
+        let (left_dest, right_dest) = self.split_rects(dest);
+        let (left_uv, right_uv) = self.split_uvs(uv);
+        if left_dest.width() > 0.0 {
+            painter.image(before_tex, left_dest, left_uv, Color32::WHITE);
+        }
+        if right_dest.width() > 0.0 {
+            painter.image(after_tex, right_dest, right_uv, Color32::WHITE);
+        }
+        let sx = self.divider_x(dest).clamp(dest.left(), dest.right());
+        painter.line_segment([pos2(sx, dest.top()), pos2(sx, dest.bottom())], Stroke::new(2.0, Color32::from_black_alpha(120)));
+        painter.line_segment([pos2(sx, dest.top()), pos2(sx, dest.bottom())], Stroke::new(1.2, Color32::WHITE));
+        let mid: Pos2 = pos2(sx, dest.center().y);
+        painter.circle_filled(mid, 7.5, Color32::from_black_alpha(165));
+        painter.circle_stroke(mid, 7.5, Stroke::new(1.5, Color32::WHITE));
+    }
+}
+
+/// Persisted UI state for Movavi 1-Click Quick Workflows, Favorites (`★`), and Split-Wipe comparison.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MovaviUiState {
+    pub split_wipe: SplitWipePreview,
+    /// Command IDs starred (`★`) by the user in the Quick Enhance & Effects list.
+    pub favorites: Vec<String>,
+    /// Show only starred (`★`) favorites when `true`.
+    pub favorites_only: bool,
+    /// Toggle for optional B&W colorization in 1-Click `Restore Old Photo`.
+    pub restore_colorize: bool,
+}
+
+impl MovaviUiState {
+    pub fn is_favorite(&self, cmd_id: &str) -> bool {
+        self.favorites.iter().any(|f| f == cmd_id)
+    }
+
+    pub fn toggle_favorite(&mut self, cmd_id: &str) -> bool {
+        if let Some(pos) = self.favorites.iter().position(|f| f == cmd_id) {
+            self.favorites.remove(pos);
+            false
+        } else {
+            self.favorites.push(cmd_id.to_string());
+            true
+        }
+    }
+}
+
+pub const MOVAVI_WORKFLOWS: &[(&str, &str)] = &[
+    ("photo.magicEnhance", "Magic Enhance"),
+    ("photo.restoreOldPhoto", "Restore Old Photo"),
+    ("photo.portraitRetouch", "Portrait Retouch & Bokeh"),
+    ("capture.stitchScrolling", "Stitch Scrolling Capture"),
+];
+
+/// Properties panel section for Movavi 1-Click Enhance, Favorites (`★`), and Before/After Split-Wipe.
+pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
+    if !section(ui, "movavi-quick-enhance", tl!("Movavi Quick Enhance")) {
+        return;
+    }
+    let t = Tokens::get(ui.ctx());
+
+    // Before / After Split-Wipe toggle + split slider
+    ui.horizontal(|ui| {
+        let _ = widgets::checkbox(ui, &mut app.ui.movavi.split_wipe.enabled, tl!("Before / After Split"));
+        let fav_filter_label = if app.ui.movavi.favorites_only { "★ Favorites" } else { "☆ Favorites" };
+        if ui.selectable_label(app.ui.movavi.favorites_only, fav_filter_label).clicked() {
+            app.ui.movavi.favorites_only = !app.ui.movavi.favorites_only;
+        }
+    });
+
+    if app.ui.movavi.split_wipe.enabled {
+        let mut pct = app.ui.movavi.split_wipe.clamped_split() * 100.0;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tl!("Split Wipe")).color(t.text_dim));
+            if widgets::value_field(ui, &mut pct, 0.0..=100.0, "%", 72.0).changed() {
+                app.ui.movavi.split_wipe.set_split(pct / 100.0);
+            }
+        });
+    }
+
+    let _ = widgets::checkbox(ui, &mut app.ui.movavi.restore_colorize, tl!("Colorize B&W in Old Photo Restore"));
+    ui.add_space(4.0);
+
+    let mut pending_cmd: Option<(&'static str, serde_json::Value)> = None;
+    for &(cmd, label) in MOVAVI_WORKFLOWS {
+        let starred = app.ui.movavi.is_favorite(cmd);
+        if app.ui.movavi.favorites_only && !starred {
+            continue;
+        }
+        let enabled = app.session.is_enabled(cmd);
+        ui.horizontal(|ui| {
+            let star_glyph = if starred { "★" } else { "☆" };
+            let star_resp = ui.add(egui::Button::new(RichText::new(star_glyph).color(if starred { t.accent } else { t.text_dim })).min_size(vec2(22.0, 22.0)));
+            if star_resp.clicked() {
+                app.ui.movavi.toggle_favorite(cmd);
+            }
+            let avail = ui.available_width().max(80.0);
+            if ui.add_enabled_ui(enabled, |ui| widgets::secondary_button(ui, tl!(label), avail).clicked()).inner {
+                let params = match cmd {
+                    "photo.restoreOldPhoto" => json!({ "colorize": app.ui.movavi.restore_colorize }),
+                    "capture.stitchScrolling" => json!({ "useOpenDocuments": true }),
+                    _ => json!({}),
+                };
+                pending_cmd = Some((cmd, params));
+            }
+        });
+    }
+    let _ = Sense::hover();
+    ui.add_space(ROW_GAP);
+
+    if let Some((cmd, params)) = pending_cmd
+        && let Err(e) = app.run(cmd, params)
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_wipe_geometry_uvs_color_images_and_favorites_work() {
+        let mut ui_state = MovaviUiState::default();
+        assert!(!ui_state.split_wipe.enabled);
+        assert!((ui_state.split_wipe.clamped_split() - 0.5).abs() < 1e-6);
+
+        ui_state.split_wipe.enabled = true;
+        ui_state.split_wipe.set_split(0.25);
+        let rect = Rect::from_min_max(pos2(100.0, 50.0), pos2(300.0, 150.0));
+        assert!((ui_state.split_wipe.divider_x(rect) - 150.0).abs() < 1e-4);
+        let (l_rect, r_rect) = ui_state.split_wipe.split_rects(rect);
+        assert!((l_rect.width() - 50.0).abs() < 1e-4);
+        assert!((r_rect.width() - 150.0).abs() < 1e-4);
+
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let (l_uv, r_uv) = ui_state.split_wipe.split_uvs(uv);
+        assert!((l_uv.right() - 0.25).abs() < 1e-5);
+        assert!((r_uv.left() - 0.25).abs() < 1e-5);
+
+        let before = egui::ColorImage::filled([20, 10], Color32::from_rgb(20, 30, 40));
+        let after = egui::ColorImage::filled([20, 10], Color32::from_rgb(220, 210, 200));
+        let comp = ui_state.split_wipe.composite_color_images(&before, &after).expect("composite split image");
+        assert_eq!(comp.pixels[2], Color32::from_rgb(20, 30, 40));
+        assert_eq!(comp.pixels[5], Color32::WHITE, "divider column");
+        assert_eq!(comp.pixels[15], Color32::from_rgb(220, 210, 200));
+
+        // Favorites toggle round-trip
+        assert!(ui_state.toggle_favorite("photo.magicEnhance"));
+        assert!(ui_state.is_favorite("photo.magicEnhance"));
+        assert!(!ui_state.toggle_favorite("photo.magicEnhance"));
+        assert!(!ui_state.is_favorite("photo.magicEnhance"));
+    }
+}

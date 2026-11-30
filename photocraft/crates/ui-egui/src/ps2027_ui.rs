@@ -356,6 +356,7 @@ pub fn document_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     }
     crate::substance3d_ui::properties_section(app, ui);
     crate::fresco_ui::properties_section(app, ui, None);
+    crate::movavi_ui::properties_section(app, ui);
     agent_skills_section(app, ui);
 }
 
@@ -368,6 +369,7 @@ pub fn layer_properties(app: &mut PhotocraftApp, ui: &mut egui::Ui, layer_id: La
     if is_raster {
         crate::substance3d_ui::properties_section(app, ui);
         crate::fresco_ui::properties_section(app, ui, Some(layer_id));
+        crate::movavi_ui::properties_section(app, ui);
     }
 }
 

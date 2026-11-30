@@ -16,6 +16,7 @@
 pub mod biquad;
 pub mod diagnostics;
 pub mod meter;
+pub mod movavi;
 pub mod offline;
 mod osc;
 pub mod pan;
@@ -29,6 +30,10 @@ mod util;
 pub use diagnostics::{
     ClickRegion, ClippedRegion, SilenceRegion, SilenceScanOptions, delete_silence_regions, detect_clicks, detect_clipped_regions, repair_clicks,
     repair_clipping, scan_silence_regions,
+};
+pub use movavi::{
+    BeatMarker, BeatSilenceAnalysis, MovaviDenoiseProfile, SilenceMarker, VoiceChangerPreset, apply_movavi_denoise, apply_voice_changer,
+    detect_beats_and_silence,
 };
 pub use offline::{FadeShape, LoudnessPreset};
 pub use osc::Waveform;

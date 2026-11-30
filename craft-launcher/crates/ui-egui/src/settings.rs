@@ -140,6 +140,9 @@ pub struct Settings {
     /// Extra command-line flags each app is opened with (catalog id → the text as typed, split
     /// by [`args::split`](artcraft_launcher_core::args::split) at launch).
     pub launch_flags: BTreeMap<String, String>,
+    /// Movavi Suite 27 `MigrateFavoritesCards` usage tracker & starred Quick Actions.
+    #[serde(default)]
+    pub favorites_hub: artcraft_launcher_core::movavi::FavoriteUsageState,
 }
 
 impl Settings {
@@ -169,6 +172,27 @@ impl Settings {
     /// Remove `id` from the pinned list.
     pub fn unpin_app(&mut self, id: &str) {
         self.pinned.retain(|p| p != id);
+    }
+
+    /// Toggle whether `id` is pinned in Favorites, returning `true` when now pinned.
+    pub fn toggle_pin_app(&mut self, id: &str) -> bool {
+        if self.is_pinned(id) {
+            self.unpin_app(id);
+            false
+        } else {
+            self.favorites_hub.dismissed_suggestions.remove(&format!("app:{id}"));
+            self.pin_app(id);
+            true
+        }
+    }
+
+    /// First unpinned, non-hidden app whose launch count reached `AUTO_FAVORITE_THRESHOLD` (`>= 3`).
+    pub fn pending_app_favorite_suggestion(&self) -> Option<&str> {
+        self.launches
+            .iter()
+            .filter(|(id, count)| !self.hidden.contains(id.as_str()) && self.favorites_hub.should_suggest_app(id, **count, self.is_pinned(id)))
+            .max_by_key(|(_, count)| *count)
+            .map(|(id, _)| id.as_str())
     }
 
     /// The index of the next pinned id above (`delta = -1`) or below (`delta = 1`) `id` that passes
@@ -277,6 +301,7 @@ impl Default for Settings {
             launches: BTreeMap::new(),
             pinned: Vec::new(),
             launch_flags: BTreeMap::new(),
+            favorites_hub: Default::default(),
         }
     }
 }
