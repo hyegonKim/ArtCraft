@@ -35,6 +35,13 @@ pub struct OpsState {
     pub rtp_targets: Vec<soundcraft_model::TrackId>,
     pub rtp_loaded: Option<RtpValues>,
     pub identify_bars: u32,
+    pub movavi_denoise_profile: String,
+    pub movavi_denoise_intensity: f32,
+    pub movavi_voice_preset: String,
+    pub movavi_voice_mix: f32,
+    pub movavi_silence_db: f64,
+    pub movavi_min_silence_ms: u32,
+    pub movavi_status: String,
 }
 
 impl Default for OpsState {
@@ -64,6 +71,13 @@ impl Default for OpsState {
             rtp_targets: Vec::new(),
             rtp_loaded: None,
             identify_bars: 1,
+            movavi_denoise_profile: "speech_clarity".into(),
+            movavi_denoise_intensity: 0.75,
+            movavi_voice_preset: "radio".into(),
+            movavi_voice_mix: 1.0,
+            movavi_silence_db: -48.0,
+            movavi_min_silence_ms: 100,
+            movavi_status: String::new(),
         }
     }
 }
@@ -82,10 +96,128 @@ fn result_line(ui: &mut egui::Ui, r: &Result<Value, String>) {
 
 pub fn show(app: &mut SoundApp, ctx: &egui::Context) {
     beat_detective(app, ctx);
+    movavi_studio(app, ctx);
     tempo_ops(app, ctx);
     time_ops(app, ctx);
     midi_ops(app, ctx);
     rtp(app, ctx);
+}
+
+const DENOISE_PROFILES: &[(&str, &str)] = &[
+    ("speech_clarity", "Speech Clarity"),
+    ("wind", "Wind Removal"),
+    ("hiss", "Tape / Mic Hiss"),
+    ("hum_50hz", "50 Hz Mains Hum"),
+    ("hum_60hz", "60 Hz Mains Hum"),
+    ("room_echo", "Room Echo / Dereverb"),
+];
+
+const VOICE_PRESETS: &[(&str, &str)] = &[
+    ("robot", "Robot"),
+    ("chipmunk", "Chipmunk"),
+    ("deep_voice", "Deep Voice"),
+    ("radio", "Vintage Radio"),
+    ("telephone", "Telephone"),
+    ("echo_cave", "Echo Cave"),
+    ("alien", "Alien"),
+];
+
+fn movavi_studio(app: &mut SoundApp, ctx: &egui::Context) {
+    let mut open = app.ui.show_movavi_studio;
+    if !open {
+        return;
+    }
+    egui::Window::new("Movavi Audio Studio").open(&mut open).default_size(vec2(410.0, 280.0)).show(ctx, |ui| {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut app.ui.movavi_studio_tab, 0, "1-Click Denoise");
+            ui.selectable_value(&mut app.ui.movavi_studio_tab, 1, "Voice Changer");
+            ui.selectable_value(&mut app.ui.movavi_studio_tab, 2, "Beat & Silence Sync");
+        });
+        ui.separator();
+
+        match app.ui.movavi_studio_tab {
+            0 => show_movavi_denoise_tab(app, ui),
+            1 => show_movavi_voice_tab(app, ui),
+            _ => show_movavi_beats_tab(app, ui),
+        }
+
+        if !app.ops.movavi_status.is_empty() {
+            ui.separator();
+            ui.label(egui::RichText::new(&app.ops.movavi_status).small().color(Tokens::current().counter_text));
+        }
+    });
+    app.ui.show_movavi_studio = open;
+}
+
+fn show_movavi_denoise_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let current_label = DENOISE_PROFILES
+        .iter()
+        .find(|&&(id, _)| id == app.ops.movavi_denoise_profile)
+        .map_or(app.ops.movavi_denoise_profile.as_str(), |&(_, label)| label);
+    craft_ui::ComboBox::from_label("Noise Profile").selected_text(current_label).show_ui(ui, |ui| {
+        for &(id, label) in DENOISE_PROFILES {
+            ui.selectable_value(&mut app.ops.movavi_denoise_profile, id.to_string(), label);
+        }
+    });
+    ui.add(egui::Slider::new(&mut app.ops.movavi_denoise_intensity, 0.0..=1.0).text("Intensity"));
+    ui.horizontal(|ui| {
+        if ui.button(egui::RichText::new("Apply 1-Click Denoise").strong()).clicked() {
+            let res =
+                app.run("audio.movaviDenoise", json!({"profile": app.ops.movavi_denoise_profile, "intensity": app.ops.movavi_denoise_intensity}));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Denoise ({}) applied to {} clip(s)", app.ops.movavi_denoise_profile, v["processedClips"].as_u64().unwrap_or(0)),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Undo").clicked() {
+            let _ = app.run("edit.undo", json!({}));
+        }
+    });
+}
+
+fn show_movavi_voice_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
+    let current_label =
+        VOICE_PRESETS.iter().find(|&&(id, _)| id == app.ops.movavi_voice_preset).map_or(app.ops.movavi_voice_preset.as_str(), |&(_, label)| label);
+    craft_ui::ComboBox::from_label("Voice Preset").selected_text(current_label).show_ui(ui, |ui| {
+        for &(id, label) in VOICE_PRESETS {
+            ui.selectable_value(&mut app.ops.movavi_voice_preset, id.to_string(), label);
+        }
+    });
+    ui.add(egui::Slider::new(&mut app.ops.movavi_voice_mix, 0.0..=1.0).text("Wet / Dry Mix"));
+    ui.horizontal(|ui| {
+        if ui.button(egui::RichText::new("Apply Voice Changer").strong()).clicked() {
+            let res = app.run("audio.voiceChanger", json!({"preset": app.ops.movavi_voice_preset, "mix": app.ops.movavi_voice_mix}));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Voice Changer ({}) applied to {} clip(s)", app.ops.movavi_voice_preset, v["processedClips"].as_u64().unwrap_or(0)),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Undo").clicked() {
+            let _ = app.run("edit.undo", json!({}));
+        }
+    });
+}
+
+fn show_movavi_beats_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
+    ui.add(egui::Slider::new(&mut app.ops.movavi_silence_db, -80.0..=-12.0).text("Silence Threshold (dB)"));
+    ui.horizontal(|ui| {
+        ui.label("Minimum Silence:");
+        ui.add(egui::DragValue::new(&mut app.ops.movavi_min_silence_ms).range(20..=5_000).suffix(" ms"))
+            .accessible_name("Minimum silence duration (ms)");
+    });
+    if ui.button(egui::RichText::new("Detect Beats & Silence").strong()).clicked() {
+        let res =
+            app.run("audio.detectBeats", json!({"silence_threshold_db": app.ops.movavi_silence_db, "min_silence_ms": app.ops.movavi_min_silence_ms}));
+        app.ops.movavi_status = match res {
+            Ok(v) => format!(
+                "BPM: {:.1} · Beats: {} · Silence regions: {}",
+                v["bpm"].as_f64().unwrap_or(0.0),
+                v["beatCount"].as_u64().unwrap_or(0),
+                v["silenceRegions"].as_array().map_or(0, Vec::len),
+            ),
+            Err(e) => e,
+        };
+    }
 }
 
 /// Beat Analysis window: sensitivity, separate and set-tempo options, Analyze and Apply results, and Identify Beat.
@@ -419,5 +551,25 @@ mod tests {
         e.execute("edit.undo", &json!({})).unwrap();
         sync_rtp_form(&mut ops, e.session(), vec![t], false);
         assert_eq!(ops.rtp_velocity, 0, "the form kept the undone value");
+    }
+
+    #[test]
+    fn movavi_audio_studio_window_renders_all_three_tabs_and_toggles_via_ui_command() {
+        let mut app = SoundApp::new(soundcraft_engine::Engine::default(), None, crate::Services::default());
+        let res = app.run("window.movavi_studio", json!({"value": true, "tab": 1})).unwrap();
+        assert_eq!(res["value"], true);
+        assert!(app.ui.show_movavi_studio);
+        assert_eq!(app.ui.movavi_studio_tab, 1);
+
+        let ctx = egui::Context::default();
+        for tab in 0..=2u8 {
+            app.ui.movavi_studio_tab = tab;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let c = ui.ctx().clone();
+                show(&mut app, &c);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(app.ui.show_movavi_studio);
     }
 }

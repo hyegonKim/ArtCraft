@@ -43,7 +43,8 @@ Implemented in `craft-launcher/crates/core/src/movavi.rs` and surfaced interacti
      - *Restore Old Photo* (`photocraft --workflow restore-old-photo`)
      - *Remove Audio Noise* (`soundcraft --workflow movavi-denoise`)
      - *Voice Changer & Beat Sync* (`soundcraft --workflow voice-changer-beats`)
-     - *Inspect .mpack & C++ Plug-ins* (`craft-anything --workflow inspect-extensions`)
+     - *Inspect .mpack & C++ Plug-ins* (`filmcraft --workflow inspect-extensions`)
+   - Every desktop binary (`filmcraft`, `photocraft`, `soundcraft`) parses `--workflow <slug>` natively on startup and opens directly into the matching Studio tab or 1-Click Enhance / Split-Wipe preset.
 4. **`MigrateFavoritesCards` Usage-Based Auto-Favorites (`FavoriteUsageState`)**:
    - Tracks per-app (`Settings::launches`) and per-action (`FavoriteUsageState::action_launches`) launch counts.
    - Once an unpinned app or action card reaches `AUTO_FAVORITE_THRESHOLD` (`>= 3` launches), surfaces a non-intrusive banner (`"You use this often - pin to Favorites?"`) with 1-click **Pin to top** / **Dismiss**, alongside painter-drawn 5-point star toggles (`Glyph::StarFilled` / `Glyph::StarOutline`) on every app card and quick action card.
@@ -93,7 +94,7 @@ Every binary plug-in executes inside ArtCraft's `#![forbid(unsafe_code)]` sandbo
 | 5 | `.aip` | Illustrator SweetPea / PICA | `PluginMain` (`SPBasicSuite`) | `VectorCraft` | — |
 | 6 | `.ofx` | OpenFX Video Effect | `OfxGetPlugin` | `FilmCraft` | `EffectCraft` |
 | 7 | `.frei0r` | Frei0r Video Effect | `f0r_init` / `f0r_update2` | `FilmCraft` | `EffectCraft` |
-| 8 | `.vpydll` | VapourSynth Video Filter | `VapourSynthPluginInit2` (`VSAPI` v4 `createVideoFilter2` planar frame execution) | `FilmCraft` | `EffectCraft` |
+| 8 | `.vpydll` / `Avs*.dll` | VapourSynth R4 & AviSynth+ Video Filter | `VapourSynthPluginInit2` (`VSAPI` v4) / `AvisynthPluginInit3` (`IScriptEnvironment` + `IClip::GetFrame` BGRA32) | `FilmCraft` | `EffectCraft` |
 | 9 | `.clap` | CLAP Audio Plug-in | `clap_entry` | `SoundCraft` | — |
 | 10 | `.vst3` | Steinberg VST3 Audio Plug-in | `GetPluginFactory` | `SoundCraft` | — |
 | 11 | `.ladspa` | LADSPA Audio Plug-in | `ladspa_descriptor` | `SoundCraft` | — |
@@ -119,5 +120,6 @@ Every binary plug-in executes inside ArtCraft's `#![forbid(unsafe_code)]` sandbo
 - **Lossless ISO-BMFF `tkhd` Rotation & H.264 `.mp4` Screen Capture Muxer**:
   - `converter.losslessRotateMp4` (`patch_mp4_tkhd_rotation_bytes`) walks `moov -> trak -> tkhd` (v0 & v1) and patches the 3×3 fixed-point rotation matrix in-place with zero re-encoding.
   - `recorder.encodeCaptureMp4` (`encode_capture_frames_h264_mp4`) burns `SCUtilCaptureOverlays`, converts RGBA8 -> BT.709 `YUV420p`, encodes H.264/AVC (`filmcraft-h264enc`), and muxes a fast-start `.mp4` (`filmcraft-isobmff`).
-- **Interactive 3-Tab Movavi Suite Studio Modal (`filmcraft-ui-egui/src/movavi_ui.rs`)**:
-  - Accessible from `Sequence ▸ Movavi Quick Actions ▸ Movavi Suite Studio…` (`movavi.quick.openStudio`) with **Montage Wizard**, **SuperSpeed & Smart Fit**, and **Capture & Overlays** tabs.
+- **Interactive 3-Tab Movavi Suite Studio Modal (`filmcraft-ui-egui/src/movavi_ui.rs`) & SoundCraft Movavi Audio Studio (`soundcraft-ui-egui/src/dialogs/ops_windows.rs`)**:
+  - `FilmCraft`: Accessible from `Sequence ▸ Movavi Quick Actions ▸ Movavi Suite Studio…` (`movavi.quick.openStudio`) or `--workflow` CLI flags with **Montage Wizard**, **SuperSpeed & Smart Fit**, and **Capture & Overlays** tabs, plus `movavi.importPack` (`.mpack` ZIP unpacking into Project Bins, Source Graphics, and `.cube` LUTs) and direct `file.open` / CLI support for `.mepx`, `.mepb`, and `.mepj`.
+  - `SoundCraft`: Accessible from `Window ▸ Movavi Audio Studio` (`window.movavi_studio`) or `--workflow movavi-denoise` / `--workflow voice-changer-beats` with **1-Click Denoise** (6 profiles), **Voice Changer** (7 presets), and **Beat & Silence Sync** tabs.

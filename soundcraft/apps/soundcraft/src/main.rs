@@ -200,7 +200,7 @@ fn main() -> eframe::Result {
     // After the arguments and the logger: reading resolves the settings folder, which creates it,
     // and a malformed switch is logged.
     let env = Env::read();
-    let (demo, no_audio, control_port) = (launch.demo, launch.no_audio, launch.control_port);
+    let (demo, no_audio, control_port, workflow) = (launch.demo, launch.no_audio, launch.control_port, launch.workflow);
     let files = launch.files;
     log::info!("SoundCraft {}", soundcraft_automation::args::long_version());
     // The log file lives in the settings directory; opened after the arguments, so `--version`
@@ -269,6 +269,19 @@ fn main() -> eframe::Result {
             }
             for f in &files {
                 dialogs::open_path(&mut app, f);
+            }
+            if let Some(slug) = workflow.as_deref() {
+                match slug {
+                    "movavi-denoise" => {
+                        app.ui.show_movavi_studio = true;
+                        app.ui.movavi_studio_tab = 0;
+                    }
+                    "voice-changer-beats" => {
+                        app.ui.show_movavi_studio = true;
+                        app.ui.movavi_studio_tab = 1;
+                    }
+                    _ => log::warn!("unknown SoundCraft workflow `{slug}`"),
+                }
             }
             // If the system menu bar cannot be built, keep the egui menu bar rather than fail to start.
             #[cfg(target_os = "macos")]

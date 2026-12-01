@@ -51,6 +51,9 @@ pub(crate) struct LaunchArgs {
     /// records every frame. Without it, PHOTOCRAFT_STROKE_TRACE
     #[arg(long, value_name = "stderr|FILE.csv")]
     pub(crate) stroke_trace: Option<String>,
+    /// Open directly into a Creator Hub workflow (magic-enhance, restore-old-photo, scrolling-screenshot)
+    #[arg(long, value_name = "SLUG")]
+    pub(crate) workflow: Option<String>,
     /// Start the localhost JSON-lines control server on this port
     #[arg(long, value_name = "PORT", env = "PHOTOCRAFT_CONTROL_PORT", value_parser = control_port, allow_negative_numbers = true)]
     pub(crate) control: Option<u16>,
@@ -239,10 +242,12 @@ mod tests {
             "--present-mode",
             "--frame-latency",
             "--stroke-trace",
+            "--workflow",
         ] {
             let err = usage_error(&[flag]);
             assert!(err.contains(&format!("a value is required for '{flag} <")), "{flag}: {err}");
         }
+        assert_eq!(parse_args(&["--workflow", "magic-enhance"]).unwrap().workflow.as_deref(), Some("magic-enhance"));
     }
 
     #[test]

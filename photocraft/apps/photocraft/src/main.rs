@@ -440,6 +440,7 @@ fn main() -> eframe::Result {
         present_mode,
         frame_latency,
         stroke_trace,
+        workflow,
         control: control_port,
         auth,
         automation,
@@ -457,10 +458,11 @@ fn main() -> eframe::Result {
     // become tabs in its window. Lives until the event loop returns, then `shutdown` lets the next
     // launch become the primary.
     #[cfg(not(target_os = "macos"))]
-    let single_instance = match claim_single_instance(&files, new_instance, control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
-        std::ops::ControlFlow::Break(()) => return Ok(()),
-        std::ops::ControlFlow::Continue(primary) => primary,
-    };
+    let single_instance =
+        match claim_single_instance(&files, new_instance || workflow.is_some(), control_port.is_some(), !unreadable_paths.is_empty(), launch_options) {
+            std::ops::ControlFlow::Break(()) => return Ok(()),
+            std::ops::ControlFlow::Continue(primary) => primary,
+        };
     #[cfg(not(target_os = "macos"))]
     let single_instance = &single_instance;
     #[cfg(target_os = "macos")]
@@ -769,6 +771,9 @@ fn main() -> eframe::Result {
             app.services.pen_screen_px = tablet::pen_screen_service();
             // Paths on the command line (Linux/Windows file associations, `photocraft a.psd`).
             app.open_paths(&files);
+            if let Some(slug) = &workflow {
+                photocraft_ui_egui::movavi_ui::apply_launch_workflow(&mut app, slug);
+            }
             if !unreadable_paths.is_empty() {
                 use photocraft_ui_egui::i18n;
                 let line = i18n::t("{path}: the path is not valid Unicode; rename the file and open it again.");

@@ -28,6 +28,9 @@ pub(crate) struct LaunchArgs {
     /// Don't open an audio device
     #[arg(long)]
     pub(crate) no_audio: bool,
+    /// Open directly into a Creator Hub workflow (movavi-denoise, voice-changer-beats)
+    #[arg(long, value_name = "SLUG")]
+    pub(crate) workflow: Option<String>,
     #[command(flatten)]
     control: ControlServerArgs,
     /// The port the control server starts on, from `control` ([`control_port`]).
@@ -126,7 +129,8 @@ mod tests {
         assert_eq!(a.files, [PathBuf::from("a.scraft"), PathBuf::from("b.wav")]);
         assert!(parse_args(&["--sample"]).unwrap().demo);
         let none = parse_args(&[]).unwrap();
-        assert!(!none.demo && !none.no_audio && none.control_port.is_none() && none.files.is_empty());
+        assert!(!none.demo && !none.no_audio && none.control_port.is_none() && none.workflow.is_none() && none.files.is_empty());
+        assert_eq!(parse_args(&["--workflow", "movavi-denoise"]).unwrap().workflow.as_deref(), Some("movavi-denoise"));
     }
 
     #[test]

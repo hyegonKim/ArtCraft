@@ -147,6 +147,49 @@ pub const MOVAVI_WORKFLOWS: &[(&str, &str)] = &[
     ("capture.stitchScrolling", "Stitch Scrolling Capture"),
 ];
 
+/// Activates a Creator Hub `--workflow <slug>` startup preset (`magic-enhance`,
+/// `restore-old-photo`, or `scrolling-screenshot`) on `PhotocraftApp`.
+pub fn apply_launch_workflow(app: &mut PhotocraftApp, slug: &str) {
+    match slug.trim() {
+        "magic-enhance" => {
+            app.ui.movavi.split_wipe.enabled = true;
+            if !app.ui.movavi.is_favorite("photo.magicEnhance") {
+                app.ui.movavi.favorites.push("photo.magicEnhance".into());
+            }
+            app.ui.status = "Movavi Quick Workflow: Magic Photo Enhance ready".into();
+            app.ui.status_error = false;
+            if app.session.is_enabled("photo.magicEnhance") {
+                let _ = app.run("photo.magicEnhance", json!({}));
+            }
+        }
+        "restore-old-photo" => {
+            app.ui.movavi.split_wipe.enabled = true;
+            app.ui.movavi.restore_colorize = true;
+            if !app.ui.movavi.is_favorite("photo.restoreOldPhoto") {
+                app.ui.movavi.favorites.push("photo.restoreOldPhoto".into());
+            }
+            app.ui.status = "Movavi Quick Workflow: Restore Old Photo ready".into();
+            app.ui.status_error = false;
+            if app.session.is_enabled("photo.restoreOldPhoto") {
+                let _ = app.run("photo.restoreOldPhoto", json!({ "colorize": true }));
+            }
+        }
+        "scrolling-screenshot" => {
+            if !app.ui.movavi.is_favorite("capture.stitchScrolling") {
+                app.ui.movavi.favorites.push("capture.stitchScrolling".into());
+            }
+            app.ui.status = "Movavi Quick Workflow: Scrolling Screenshot Stitcher ready".into();
+            app.ui.status_error = false;
+            if app.session.is_enabled("capture.stitchScrolling") {
+                let _ = app.run("capture.stitchScrolling", json!({ "useOpenDocuments": true }));
+            }
+        }
+        other => {
+            log::warn!("unknown PhotoCraft workflow `{other}`");
+        }
+    }
+}
+
 /// Properties panel section for Movavi 1-Click Enhance, Favorites (`★`), and Before/After Split-Wipe.
 pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if !section(ui, "movavi-quick-enhance", tl!("Movavi Quick Enhance")) {
@@ -246,5 +289,20 @@ mod tests {
         assert!(ui_state.is_favorite("photo.magicEnhance"));
         assert!(!ui_state.toggle_favorite("photo.magicEnhance"));
         assert!(!ui_state.is_favorite("photo.magicEnhance"));
+    }
+
+    #[test]
+    fn launch_workflow_presets_enable_split_wipe_and_star_actions() {
+        let mut app = PhotocraftApp::new(photocraft_engine::Session::new(), crate::services::Services::default());
+        apply_launch_workflow(&mut app, "magic-enhance");
+        assert!(app.ui.movavi.split_wipe.enabled);
+        assert!(app.ui.movavi.is_favorite("photo.magicEnhance"));
+
+        apply_launch_workflow(&mut app, "restore-old-photo");
+        assert!(app.ui.movavi.restore_colorize);
+        assert!(app.ui.movavi.is_favorite("photo.restoreOldPhoto"));
+
+        apply_launch_workflow(&mut app, "scrolling-screenshot");
+        assert!(app.ui.movavi.is_favorite("capture.stitchScrolling"));
     }
 }

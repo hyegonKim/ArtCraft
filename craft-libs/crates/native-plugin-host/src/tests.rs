@@ -1429,3 +1429,111 @@ fn inspects_real_shipped_movavi_suite_27_dlls_if_installed() {
         }
     }
 }
+
+#[test]
+fn executes_pe64_avisynth_plus_bgra32_filter_end_to_end() {
+    let base = 0x0000_0001_8000_1000u64;
+    let mut code = vec![0u8; 0x400];
+
+    // String literals in `.text` (+0x200..+0x260)
+    code[0x200..0x20A].copy_from_slice(b"AvsInvert\0");
+    code[0x210..0x212].copy_from_slice(b"c\0");
+    code[0x220..0x241].copy_from_slice(b"ArtCraft AviSynth+ Invert 64-bit\0");
+
+    // FilterClip vtable at +0x280 (slot 1 `+0x08` = FilterClip::GetFrame at `base + 0x0A0`)
+    code[0x288..0x290].copy_from_slice(&(base + 0x0A0).to_le_bytes());
+    // FilterClip object at +0x300: [vptr = base + 0x280, refcnt = 1, child = 0]
+    code[0x300..0x308].copy_from_slice(&(base + 0x280).to_le_bytes());
+    code[0x308..0x30C].copy_from_slice(&1i32.to_le_bytes());
+
+    // 0x000: AvisynthPluginInit3(rcx = env, rdx = vectors) -> const char*
+    let mut init = Vec::new();
+    init.extend_from_slice(&[0x48, 0x83, 0xEC, 0x38]); // sub rsp, 0x38
+    init.extend_from_slice(&[0x48, 0xB8]); // movabs rax, base + 0x300 (user_data = &FilterClip)
+    init.extend_from_slice(&(base + 0x300).to_le_bytes());
+    init.extend_from_slice(&[0x48, 0x89, 0x44, 0x24, 0x20]); // mov [rsp + 0x20], rax
+    init.extend_from_slice(&[0x4C, 0x8B, 0x11]); // mov r10, [rcx] (env_vtbl)
+    init.extend_from_slice(&[0x48, 0xBA]); // movabs rdx, base + 0x200 ("AvsInvert")
+    init.extend_from_slice(&(base + 0x200).to_le_bytes());
+    init.extend_from_slice(&[0x49, 0xB8]); // movabs r8, base + 0x210 ("c")
+    init.extend_from_slice(&(base + 0x210).to_le_bytes());
+    init.extend_from_slice(&[0x49, 0xB9]); // movabs r9, base + 0x060 (apply_fn)
+    init.extend_from_slice(&(base + 0x060).to_le_bytes());
+    init.extend_from_slice(&[0x41, 0xFF, 0x52, 0x30]); // call [r10 + 0x30] (AddFunction)
+    init.extend_from_slice(&[0x48, 0xB8]); // movabs rax, base + 0x220 (description)
+    init.extend_from_slice(&(base + 0x220).to_le_bytes());
+    init.extend_from_slice(&[0x48, 0x83, 0xC4, 0x38, 0xC3]); // add rsp, 0x38; ret
+    code[0x000..init.len()].copy_from_slice(&init);
+
+    // 0x060: apply_fn(rcx = sret_ptr, rdx = args_val_ptr, r8 = user_data, r9 = env) -> AVSValue*
+    let apply_seq: &[u8] = &[
+        0x48, 0x8B, 0x42, 0x08, // mov rax, [rdx + 0x08] (AVSValue* elem_array)
+        0x48, 0x8B, 0x40, 0x08, // mov rax, [rax + 0x08] (args[0].AsClip())
+        0x49, 0x89, 0x40, 0x10, // mov [r8 + 0x10], rax (FilterClip::child = child_clip)
+        0x66, 0xC7, 0x01, 0x63, 0x00, // mov word ptr [rcx], 'c'
+        0x4C, 0x89, 0x41, 0x08, // mov [rcx + 0x08], r8
+        0x48, 0x89, 0xC8, // mov rax, rcx
+        0xC3, // ret
+    ];
+    code[0x060..0x060 + apply_seq.len()].copy_from_slice(apply_seq);
+
+    // 0x0A0: FilterClip::GetFrame(rcx = this, rdx = sret_ptr, r8d = n, r9 = env) -> PVideoFrame*
+    let gf_seq: &[u8] = &[
+        0x53, // push rbx
+        0x56, // push rsi
+        0x57, // push rdi
+        0x48, 0x83, 0xEC, 0x30, // sub rsp, 0x30
+        0x48, 0x89, 0xD3, // mov rbx, rdx (caller sret_ptr)
+        0x4C, 0x89, 0xCE, // mov rsi, r9 (env)
+        0x48, 0x8B, 0x79, 0x10, // mov rdi, [rcx + 0x10] (child_clip)
+        0x48, 0x89, 0xF9, // mov rcx, rdi (this = child_clip)
+        0x48, 0x8D, 0x54, 0x24, 0x20, // lea rdx, [rsp + 0x20] (&local_pvf)
+        0x48, 0x8B, 0x07, // mov rax, [rdi] (child_vtbl)
+        0xFF, 0x50, 0x08, // call [rax + 0x08] (child->GetFrame)
+        0x48, 0x89, 0xF1, // mov rcx, rsi (this = env)
+        0x48, 0x8D, 0x54, 0x24, 0x20, // lea rdx, [rsp + 0x20] (&local_pvf)
+        0x48, 0x8B, 0x06, // mov rax, [rsi] (env_vtbl)
+        0xFF, 0x50, 0x78, // call [rax + 0x78] (env->MakeWritable)
+        0x48, 0x8B, 0x44, 0x24, 0x20, // mov rax, [rsp + 0x20] (VideoFrame* vf)
+        0x48, 0x8B, 0x48, 0x08, // mov rcx, [rax + 0x08] (VideoFrameBuffer* vfb)
+        0x48, 0x8B, 0x09, // mov rcx, [rcx] (BYTE* data_ptr)
+        0x48, 0x03, 0x48, 0x10, // add rcx, [rax + 0x10] (+ offset)
+        // Invert BGR (bytes 0,1,2 and 4,5,6), preserving Alpha (bytes 3 and 7)
+        0x80, 0x31, 0xFF, // xor byte ptr [rcx], 0xFF
+        0x80, 0x71, 0x01, 0xFF, // xor byte ptr [rcx + 1], 0xFF
+        0x80, 0x71, 0x02, 0xFF, // xor byte ptr [rcx + 2], 0xFF
+        0x80, 0x71, 0x04, 0xFF, // xor byte ptr [rcx + 4], 0xFF
+        0x80, 0x71, 0x05, 0xFF, // xor byte ptr [rcx + 5], 0xFF
+        0x80, 0x71, 0x06, 0xFF, // xor byte ptr [rcx + 6], 0xFF
+        0x48, 0x89, 0x03, // mov [rbx], rax (*sret_ptr = vf)
+        0x48, 0x89, 0xD8, // mov rax, rbx
+        0x48, 0x83, 0xC4, 0x30, // add rsp, 0x30
+        0x5F, // pop rdi
+        0x5E, // pop rsi
+        0x5B, // pop rbx
+        0xC3, // ret
+    ];
+    code[0x0A0..0x0A0 + gf_seq.len()].copy_from_slice(gf_seq);
+
+    let avs_pe = build_test_pe64("AvisynthPluginInit3", &code, None);
+    let desc = inspect_plugin_binary(&avs_pe, Some("AvsInvert.dll")).expect("inspect AviSynth+ PE64");
+    assert_eq!(desc.plugin_format, PluginFormat::VapourSynth);
+
+    let host = VideoExtDllHost::from_bytes(avs_pe, Some("AvsInvert.dll"), Limits::default()).expect("load AviSynth+ PE64");
+    assert_eq!(host.summary().module_category, "AviSynthPlus");
+    assert_eq!(host.summary().description, "ArtCraft AviSynth+ Invert 64-bit");
+    assert_eq!(host.summary().registered_filters.len(), 1);
+    assert_eq!(host.summary().registered_filters[0].name, "AvsInvert");
+    assert_eq!(host.summary().registered_filters[0].args, "c");
+
+    let src = RgbaFrame::new(2, 1, vec![[0.2, 0.4, 0.8, 0.6], [0.1, 0.5, 0.9, 1.0]]).expect("src");
+    let out = host.render_filter(Some("AvsInvert"), &src, 0, &std::collections::BTreeMap::new()).expect("execute AviSynth+ PE64 BGRA32 filter");
+    assert!((out.pixels[0][0] - 0.8).abs() < 0.02, "px0={:?}", out.pixels[0]);
+    assert!((out.pixels[0][1] - 0.6).abs() < 0.02, "px0={:?}", out.pixels[0]);
+    assert!((out.pixels[0][2] - 0.2).abs() < 0.02, "px0={:?}", out.pixels[0]);
+    assert!((out.pixels[0][3] - 0.6).abs() < 0.02, "alpha0={:?}", out.pixels[0]);
+    assert!((out.pixels[1][0] - 0.9).abs() < 0.02, "px1={:?}", out.pixels[1]);
+    assert!((out.pixels[1][1] - 0.5).abs() < 0.02, "px1={:?}", out.pixels[1]);
+    assert!((out.pixels[1][2] - 0.1).abs() < 0.02, "px1={:?}", out.pixels[1]);
+    assert!((out.pixels[1][3] - 1.0).abs() < 0.02, "alpha1={:?}", out.pixels[1]);
+}

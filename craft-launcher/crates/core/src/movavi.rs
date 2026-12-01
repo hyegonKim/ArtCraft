@@ -331,7 +331,7 @@ pub const QUICK_ACTIONS: [QuickActionSpec; 10] = [
         title: "Inspect .mpack & C++ Plug-ins",
         subtitle: "Browse Movavi .mpack effect packs & 17-format Zero-JIT C/C++ plug-ins",
         category: CreatorHubCategory::EffectsPlugins,
-        target_app_id: "craft-anything",
+        target_app_id: "filmcraft",
         workflow_args: &["--workflow", "inspect-extensions"],
         movavi_origin: "Movavi Effects Store (.mpack)",
     },

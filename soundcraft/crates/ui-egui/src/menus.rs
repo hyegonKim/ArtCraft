@@ -64,6 +64,7 @@ pub const UI_COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("window.search", "Search", "Window > Pro Tools Search", Some("Cmd+Ctrl+S")),
     ("window.score", "Score Editor", "Window > Score Editor", Some("Cmd+Ctrl+=")),
     ("window.beat_detective", "Beat Analysis", "", None),
+    ("window.movavi_studio", "Movavi Audio Studio", "Window > Movavi Audio Studio", None),
     ("window.tempo_ops", "Tempo Operations", "", None),
     ("window.time_ops", "Time Operations", "", None),
     ("window.midi_ops", "MIDI Operations", "", None),
@@ -264,6 +265,7 @@ pub fn tree() -> Vec<MenuNode> {
         insert_path(&mut roots, line);
     }
     insert_path(&mut roots, "Window > Reset Panel Layout");
+    insert_path(&mut roots, "Window > Movavi Audio Studio");
     // SoundCraft additions that are not in the observed catalog (so they do not count toward parity).
     insert_path(&mut roots, "File > Import > AAF...");
     insert_path(&mut roots, "File > Import > OMF...");
@@ -488,6 +490,7 @@ fn checked_state(app: &SoundApp, path: &str, id: Option<&str>) -> bool {
         Some("window.edit") => app.ui.window == MainWindow::Edit,
         Some("window.track_list") => app.ui.show_tracks_list,
         Some("window.clip_list_view") | Some("window.clip_list") => app.ui.show_clip_list,
+        Some("window.movavi_studio") => app.ui.show_movavi_studio,
         Some("window.narrow_mix") => app.ui.narrow_mix,
         Some("window.renderer") => app.extra.show_renderer,
         Some("window.ui_customization") => app.extra.show_ui_customization,
@@ -702,6 +705,12 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.search" => toggle(&mut app.ui.show_search),
         "window.score" => toggle(&mut app.ui.show_score),
         "window.beat_detective" => toggle(&mut app.ui.show_beat_detective),
+        "window.movavi_studio" => {
+            if let Some(tab) = p.get("tab").and_then(Value::as_u64) {
+                app.ui.movavi_studio_tab = (tab as u8).min(2);
+            }
+            toggle(&mut app.ui.show_movavi_studio)
+        }
         "window.tempo_ops" => toggle(&mut app.ui.show_tempo_ops),
         "window.time_ops" => toggle(&mut app.ui.show_time_ops),
         "window.midi_ops" => toggle(&mut app.ui.show_midi_ops),
@@ -772,6 +781,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
             app.ui.show_preferences = false;
             app.preferences.discard_draft();
             app.ui.show_automation = false;
+            app.ui.show_movavi_studio = false;
             app.ui.plugin_windows.clear();
             app.ui.audiosuite = None;
             json!({})
