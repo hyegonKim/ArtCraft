@@ -737,3 +737,7 @@ mailcraft	A desktop app, a browser app, a CLI and an MCP server, all running the
 	Copy Codex TOML	Codex TOML 복사
 	MCP configuration copied to clipboard.	MCP 설정이 클립보드에 복사되었습니다.
 	Suite extensions & plug-in formats	스위트 확장 기능 및 플러그인 포맷
+	Touch & Stylus Density	터치 및 스타일러스 밀도
+	Automatic (iPad / Galaxy Tab)	자동 (iPad / Galaxy Tab)
+	Desktop (Compact)	데스크톱 (컴팩트)
+	Tablet Touch (44pt / 48dp)	태블릿 터치 (44pt / 48dp)

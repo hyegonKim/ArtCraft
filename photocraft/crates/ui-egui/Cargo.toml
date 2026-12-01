@@ -10,6 +10,7 @@ workspace = true
 [dependencies]
 chrono = { workspace = true }
 craft-print = { workspace = true }
+craft-tablet-host = { workspace = true }
 craft-ui = { workspace = true }
 # Interface translations over the embedded craft-i18n catalogs (`build.rs`, `src/i18n.rs`).
 craft-i18n = { workspace = true }

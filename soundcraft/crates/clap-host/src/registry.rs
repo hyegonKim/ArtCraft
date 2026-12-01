@@ -29,24 +29,27 @@ fn registry() -> &'static Mutex<Registry> {
     R.get_or_init(|| Mutex::new(Registry::default()))
 }
 
-/// Descriptors of every plugin in one `.clap` file or bundle.
+/// Descriptors of every plugin in one `.clap` file, bundle, or `.clap.craftpkg` archive.
 pub fn load_bundle(path: &Path) -> Result<Vec<ClapDescriptor>, ClapError> {
-    let b = Bundle::load(path)?;
-    Ok(b.descriptors()
-        .into_iter()
-        .map(|d| ClapDescriptor {
-            id: format!("{}{}", crate::ID_PREFIX, d.id),
-            category: paths::category_from_features(&d.features),
-            is_instrument: paths::is_instrument(&d.features),
-            plugin_id: d.id,
-            name: d.name,
-            vendor: d.vendor,
-            version: d.version,
-            description: d.description,
-            features: d.features,
-            path: path.to_path_buf(),
-        })
-        .collect())
+    match Bundle::load(path) {
+        Ok(b) => Ok(b
+            .descriptors()
+            .into_iter()
+            .map(|d| ClapDescriptor {
+                id: format!("{}{}", crate::ID_PREFIX, d.id),
+                category: paths::category_from_features(&d.features),
+                is_instrument: paths::is_instrument(&d.features),
+                plugin_id: d.id,
+                name: d.name,
+                vendor: d.vendor,
+                version: d.version,
+                description: d.description,
+                features: d.features,
+                path: path.to_path_buf(),
+            })
+            .collect()),
+        Err(native_err) => crate::vm_host::load_bundle_vm(path).map_err(|_| native_err),
+    }
 }
 
 /// Scans `dirs` (uncached). Unloadable files are logged and skipped; the first plugin with a
@@ -191,10 +194,29 @@ fn instantiate_raw(id: &str) -> Result<(Instance, &'static PluginInfo), ClapErro
 }
 
 pub fn instantiate(id: &str) -> Result<Box<dyn Plugin>, ClapError> {
-    let (inst, info) = instantiate_raw(id)?;
-    let mut p = ClapPlugin::new(inst, info);
-    p.prepare(48_000.0, 1024, 2);
-    Ok(Box::new(p))
+    match instantiate_raw(id) {
+        Ok((inst, info)) => {
+            let mut p = ClapPlugin::new(inst, info);
+            p.prepare(48_000.0, 1024, 2);
+            Ok(Box::new(p))
+        }
+        Err(native_err) => {
+            let maybe_vm = {
+                let mut r = registry().lock().unwrap_or_else(PoisonError::into_inner);
+                let desc = ensure_scanned(&mut r).iter().find(|d| d.id == id).cloned();
+                desc.map(|d| {
+                    r.failed.remove(id);
+                    let info =
+                        *r.infos.entry(id.to_string()).or_insert_with(|| crate::vm_host::leak_vm_info(&d.id, &d.name, d.category, d.is_instrument));
+                    (d.path, info)
+                })
+            };
+            let Some((path, info)) = maybe_vm else {
+                return Err(native_err);
+            };
+            crate::vm_host::instantiate_vm_from_path(&path, info).map_err(|_| native_err)
+        }
+    }
 }
 
 pub fn plugin_info(id: &str) -> Option<&'static PluginInfo> {
@@ -208,6 +230,17 @@ pub fn plugin_info(id: &str) -> Option<&'static PluginInfo> {
             return None;
         }
     }
-    // Instantiate once to learn the parameters (CLAP exposes them only on an instance).
-    instantiate_raw(id).ok().map(|(_, info)| info)
+    // Instantiate once to learn the parameters (or fall back to Zero-JIT VM info for cross-OS bundles).
+    if let Ok((_, info)) = instantiate_raw(id) {
+        return Some(info);
+    }
+    let mut r = registry().lock().unwrap_or_else(PoisonError::into_inner);
+    let desc = ensure_scanned(&mut r).iter().find(|d| d.id == id).cloned()?;
+    if crate::vm_host::load_bundle_vm(&desc.path).is_ok() {
+        r.failed.remove(id);
+        let info = crate::vm_host::leak_vm_info(&desc.id, &desc.name, desc.category, desc.is_instrument);
+        r.infos.insert(id.to_string(), info);
+        return Some(info);
+    }
+    None
 }

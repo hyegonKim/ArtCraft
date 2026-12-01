@@ -571,5 +571,60 @@ mod tests {
             out.textures_delta.clear();
         }
         assert!(app.ui.show_movavi_studio);
+
+        // Verify iPad / Galaxy Tab 2-finger Undo & 3-finger Redo on SoundApp
+        app.ui.tablet_mode = craft_tablet_host::TabletModePref::TabletTouch;
+        app.engine.execute("track.new", &json!({"kind": "audio", "name": "Vocal"})).unwrap();
+        assert_eq!(app.engine.session().tracks.len(), 1);
+        let mk_touch = |id: u64, phase: egui::TouchPhase, x: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos: egui::pos2(x, 120.0),
+            force: Some(0.6),
+        };
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![mk_touch(1, egui::TouchPhase::Start, 100.0), mk_touch(2, egui::TouchPhase::Start, 160.0)],
+                ..Default::default()
+            },
+            |ui| app.tick_tablet_gestures(ui.ctx()),
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.1),
+                events: vec![mk_touch(1, egui::TouchPhase::End, 101.0), mk_touch(2, egui::TouchPhase::End, 159.0)],
+                ..Default::default()
+            },
+            |ui| app.tick_tablet_gestures(ui.ctx()),
+        );
+        assert_eq!(app.engine.session().tracks.len(), 0, "2-finger tap should undo track creation");
+
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.0),
+                events: vec![
+                    mk_touch(3, egui::TouchPhase::Start, 100.0),
+                    mk_touch(4, egui::TouchPhase::Start, 150.0),
+                    mk_touch(5, egui::TouchPhase::Start, 200.0),
+                ],
+                ..Default::default()
+            },
+            |ui| app.tick_tablet_gestures(ui.ctx()),
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.12),
+                events: vec![
+                    mk_touch(3, egui::TouchPhase::End, 100.0),
+                    mk_touch(4, egui::TouchPhase::End, 150.0),
+                    mk_touch(5, egui::TouchPhase::End, 200.0),
+                ],
+                ..Default::default()
+            },
+            |ui| app.tick_tablet_gestures(ui.ctx()),
+        );
+        assert_eq!(app.engine.session().tracks.len(), 1, "3-finger tap should redo track creation");
     }
 }

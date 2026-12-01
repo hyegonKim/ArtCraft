@@ -781,6 +781,9 @@ pub struct PhotocraftApp {
     last_frame_start_ms: f64,
     /// Background job bookkeeping: opening tabs, control replies waiting on a job.
     pub jobs: jobs_ui::JobsUi,
+    /// Multi-touch & Apple Pencil / Samsung S-Pen gesture recognizer (iPadOS & Galaxy Tab).
+    pub tablet_gestures: craft_tablet_host::TabletGestureRecognizer,
+    pub(crate) tablet_touch_applied: bool,
     #[cfg(all(debug_assertions, not(target_arch = "wasm32")))]
     live_tokens: theme::live::LiveTokens,
 }

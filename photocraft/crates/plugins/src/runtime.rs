@@ -340,7 +340,13 @@ impl Plugin {
         if bytes.starts_with(b"\0asm") {
             return Self::load_wasm(bytes, limits);
         }
-        if crate::native_vm::pe::is_pe_binary(bytes) || crate::native_vm::macho::is_macho_or_fat(bytes) || crate::native_vm::elf::is_elf64(bytes) {
+        if crate::native_vm::pe::is_pe_binary(bytes)
+            || crate::native_vm::macho::is_macho_or_fat(bytes)
+            || crate::native_vm::elf::is_elf64(bytes)
+            || ((crate::native_vm::is_zip_archive(bytes) || bytes.is_empty())
+                && crate::native_vm::prepare_plugin_input(bytes.to_vec(), companions.clone(), file_hint, limits.max_module_bytes)
+                    .is_ok_and(|pkg| crate::native_vm::is_supported_executable(&pkg.primary_bytes)))
+        {
             if crate::format_frei0r::is_frei0r_candidate(bytes, file_hint) {
                 return Self::load_native_frei0r(bytes, companions, file_hint, limits);
             }

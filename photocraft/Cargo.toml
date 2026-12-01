@@ -71,6 +71,7 @@ craft-crs = { git = "https://github.com/storytold/craft-libs", rev = "e2dc681a3"
 craft-i18n = { git = "https://github.com/storytold/craft-libs", rev = "e2dc681a3" }
 # craft-update: app-specific pretend versions apply to startup and manual checks.
 craft-update = { git = "https://github.com/storytold/craft-libs", version = "=0.1.0", rev = "e2dc681a3", features = ["egui"] }
+craft-tablet-host = { path = "../craft-libs/crates/tablet-host" }
 thiserror = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"

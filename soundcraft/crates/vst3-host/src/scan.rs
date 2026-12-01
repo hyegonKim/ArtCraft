@@ -116,9 +116,10 @@ fn search_paths(
     v
 }
 
-/// True when the path names a VST3 plugin (`*.vst3`, case-insensitive).
+/// True when the path names a VST3 plugin (`*.vst3`, `*.vst3.craftpkg`, or `*.vst3.zip`).
 pub fn is_vst3_path(p: &Path) -> bool {
-    p.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
+    let lower = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    lower.ends_with(".vst3") || lower.ends_with(".vst3.craftpkg") || lower.ends_with(".vst3.zip")
 }
 
 /// Recursively collects `.vst3` bundles and files under `dirs` (missing directories are skipped).

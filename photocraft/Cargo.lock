@@ -1631,6 +1631,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-tablet-host"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "serde",
+]
+
+[[package]]
 name = "craft-tiff"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=e2dc681a3#e2dc681a3ad8a47038da2f11ddd2c5e1c0454991"
@@ -5835,6 +5843,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-print",
  "craft-psd",
+ "craft-tablet-host",
  "craft-ui",
  "craft-update",
  "eframe",

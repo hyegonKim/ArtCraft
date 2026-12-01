@@ -1125,6 +1125,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-native-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-scraft-format"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6a86adb58a6e8e1929484a4514600ed54bca36dc#6a86adb58a6e8e1929484a4514600ed54bca36dc"
@@ -1136,6 +1144,14 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-tablet-host"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "serde",
 ]
 
 [[package]]
@@ -4447,6 +4463,7 @@ name = "soundcraft-clap-host"
 version = "0.20.1"
 dependencies = [
  "clap-sys",
+ "craft-native-plugin-host",
  "libloading 0.9.0",
  "log",
  "serde",
@@ -4570,6 +4587,7 @@ name = "soundcraft-ui-egui"
 version = "0.20.1"
 dependencies = [
  "craft-audio",
+ "craft-tablet-host",
  "craft-ui",
  "craft-update",
  "egui",
@@ -4611,6 +4629,7 @@ dependencies = [
 name = "soundcraft-vst3-host"
 version = "0.20.1"
 dependencies = [
+ "craft-native-plugin-host",
  "libloading 0.9.0",
  "log",
  "objc2 0.6.5",

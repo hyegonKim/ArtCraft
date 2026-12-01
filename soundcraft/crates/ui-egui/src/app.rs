@@ -119,6 +119,8 @@ impl SoundApp {
             video: video_track::VideoPool::default(),
             bounce: None,
             imports: import::Imports::default(),
+            tablet_gestures: Default::default(),
+            tablet_touch_applied: false,
             #[cfg(test)]
             _palette_lock: theme::lock_test_palette(),
             #[cfg(test)]
@@ -323,6 +325,7 @@ impl SoundApp {
         // `DragValue` and text completion), so checking afterwards would see them missing, leave
         // the batch pending, and inject the same edit/navigation/cut again next frame.
         let received_synthetic = self.pass_received_synthetic(&ctx);
+        self.tick_tablet_gestures(&ctx);
         shortcuts::handle(self, &ctx);
         self.sample_drop_targets.clear();
         if !self.native_menu_bar {
@@ -397,6 +400,31 @@ impl SoundApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(80));
         } else if !self.pending_shots.is_empty() || !self.synthetic.is_empty() {
             ctx.request_repaint();
+        }
+    }
+
+    pub(crate) fn tick_tablet_gestures(&mut self, ctx: &egui::Context) {
+        self.tablet_gestures.set_mode_pref(self.ui.tablet_mode);
+        let actions = ctx.input(|i| self.tablet_gestures.ingest_egui_events(&i.events, i.time));
+        let want_touch = self.tablet_gestures.is_touch_mode_active();
+        if want_touch != self.tablet_touch_applied {
+            if want_touch {
+                craft_tablet_host::apply_touch_style(ctx, self.tablet_gestures.form_factor(), true);
+            } else {
+                self.theme_applied = None;
+            }
+            self.tablet_touch_applied = want_touch;
+        }
+        for act in actions {
+            match act {
+                craft_tablet_host::TabletGestureAction::Undo => {
+                    let _ = self.run("edit.undo", json!({}));
+                }
+                craft_tablet_host::TabletGestureAction::Redo => {
+                    let _ = self.run("edit.redo", json!({}));
+                }
+                _ => {}
+            }
         }
     }
 }

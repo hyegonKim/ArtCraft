@@ -9,11 +9,12 @@ repository.workspace = true
 
 [dependencies]
 soundcraft-dsp.workspace = true
+craft-native-plugin-host.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 log.workspace = true
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
 vst3 = "0.3"
 libloading = "0.9"
 

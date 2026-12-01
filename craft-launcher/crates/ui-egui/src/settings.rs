@@ -143,6 +143,9 @@ pub struct Settings {
     /// Movavi Suite 27 `MigrateFavoritesCards` usage tracker & starred Quick Actions.
     #[serde(default)]
     pub favorites_hub: artcraft_launcher_core::movavi::FavoriteUsageState,
+    /// Cross-platform Mac / iPad (`iPadOS`) / Galaxy Tab (`Android`) touch density preference.
+    #[serde(default)]
+    pub tablet_mode: craft_tablet_host::TabletModePref,
 }
 
 impl Settings {
@@ -302,6 +305,7 @@ impl Default for Settings {
             pinned: Vec::new(),
             launch_flags: BTreeMap::new(),
             favorites_hub: Default::default(),
+            tablet_mode: craft_tablet_host::TabletModePref::Auto,
         }
     }
 }

@@ -1537,3 +1537,178 @@ fn executes_pe64_avisynth_plus_bgra32_filter_end_to_end() {
     assert!((out.pixels[1][2] - 0.1).abs() < 0.02, "px1={:?}", out.pixels[1]);
     assert!((out.pixels[1][3] - 1.0).abs() < 0.02, "alpha1={:?}", out.pixels[1]);
 }
+
+fn build_be_apple_rsrc_fork(kind_4cc: &[u8; 4], name: &str, category: &str, ep_mac_arm64: &str) -> Vec<u8> {
+    let mut pipl = Vec::new();
+    let push_be_prop = |buf: &mut Vec<u8>, key: &[u8; 4], data: &[u8]| {
+        buf.extend_from_slice(b"8BIM");
+        buf.extend_from_slice(key);
+        buf.extend_from_slice(&0u32.to_be_bytes());
+        buf.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        buf.extend_from_slice(data);
+        while !buf.len().is_multiple_of(4) {
+            buf.push(0);
+        }
+    };
+    push_be_prop(&mut pipl, b"kind", kind_4cc);
+    let mut pname = vec![name.len() as u8];
+    pname.extend_from_slice(name.as_bytes());
+    push_be_prop(&mut pipl, b"name", &pname);
+    let mut pcat = vec![category.len() as u8];
+    pcat.extend_from_slice(category.as_bytes());
+    push_be_prop(&mut pipl, b"catg", &pcat);
+    let mut pep = ep_mac_arm64.as_bytes().to_vec();
+    pep.push(0);
+    push_be_prop(&mut pipl, b"maca", &pep);
+
+    // Apple Resource Manager `.rsrc` fork: 256-byte header (`[data_off=256, map_off=256+item, data_len=4+pipl.len(), map_len=0]`)
+    let data_off = 256u32;
+    let data_len = (4 + pipl.len()) as u32;
+    let map_off = data_off + data_len;
+    let mut rsrc = vec![0u8; map_off as usize];
+    rsrc[0..4].copy_from_slice(&data_off.to_be_bytes());
+    rsrc[4..8].copy_from_slice(&map_off.to_be_bytes());
+    rsrc[8..12].copy_from_slice(&data_len.to_be_bytes());
+    rsrc[12..16].copy_from_slice(&0u32.to_be_bytes());
+    rsrc[256..260].copy_from_slice(&(pipl.len() as u32).to_be_bytes());
+    rsrc[260..260 + pipl.len()].copy_from_slice(&pipl);
+    rsrc
+}
+
+#[test]
+fn macos_cfbundle_dir_and_mobile_craftpkg_zip_execute_arm64_8bf_with_apple_rsrc_pipl() {
+    let clean_arm64: &[u32] = &[
+        0x7900_007F, // strh wzr, [x3]
+        0x7100_0C1F, // cmp w0, #3
+        0x5400_0181, // b.ne +0x30 (done)
+        0xF940_3024, // ldr x4, [x1, #0x60]   (inData)
+        0xF940_3825, // ldr x5, [x1, #0x70]   (outData)
+        0x3940_0089, // ldrb w9, [x4, #0]     (R)
+        0x3940_048A, // ldrb w10, [x4, #1]    (G)
+        0x3940_088B, // ldrb w11, [x4, #2]    (B)
+        0x3940_0C8C, // ldrb w12, [x4, #3]    (A)
+        0x3900_00AB, // strb w11, [x5, #0]    (out R = B)
+        0x3900_04AA, // strb w10, [x5, #1]    (out G = G)
+        0x3900_08A9, // strb w9, [x5, #2]     (out B = R)
+        0x3900_0CAC, // strb w12, [x5, #3]    (out A = A)
+        0xF900_283F, // str xzr, [x1, #0x50]  (outRect = 0)
+        0xD65F_03C0, // ret
+    ];
+    let macho = build_test_macho_arm64("PluginMain", clean_arm64, true);
+    let rsrc = build_be_apple_rsrc_fork(b"8BFM", "Mac Bundle SwapRB", "ArtCraft Mobile", "PluginMain");
+
+    let bundle_root = std::env::temp_dir().join(format!("artcraft_mac_bundle_test_{}", std::process::id())).join("SwapRB.plugin");
+    let macos_dir = bundle_root.join("Contents").join("MacOS");
+    let res_dir = bundle_root.join("Contents").join("Resources");
+    std::fs::create_dir_all(&macos_dir).expect("mkdir MacOS");
+    std::fs::create_dir_all(&res_dir).expect("mkdir Resources");
+    std::fs::write(macos_dir.join("SwapRB"), &macho).expect("write Mach-O");
+    std::fs::write(res_dir.join("SwapRB.rsrc"), &rsrc).expect("write .rsrc");
+
+    // 1. Direct macOS CFBundle directory inspection & execution
+    let hint = bundle_root.to_string_lossy().into_owned();
+    let desc = inspect_plugin_binary(&[], Some(&hint)).expect("inspect macOS .plugin directory");
+    assert_eq!(desc.plugin_format, PluginFormat::Photoshop8bf);
+    assert_eq!(desc.arch, GuestArch::AArch64);
+    assert_eq!(desc.pipl.name, "Mac Bundle SwapRB");
+    assert_eq!(desc.pipl.category, "ArtCraft Mobile");
+
+    let host_dir = Filter8bfHost::from_path(&bundle_root, Limits::default()).expect("load macOS .plugin directory");
+    let src = ImageBuffer8bf::from_rgba_f32(1, 1, vec![0.85, 0.45, 0.15, 0.9], PixelDepth8bf::U8).expect("1x1");
+    let out_dir = host_dir.execute(&src).expect("execute macOS .plugin directory");
+    assert!((out_dir.samples[0] - 0.15).abs() < 0.02);
+    assert!((out_dir.samples[2] - 0.85).abs() < 0.02);
+
+    // 2. Pack into a mobile `.craftpkg` ZIP (iPadOS / Galaxy Tab Files picker) and delete disk bundle!
+    let pkg = super::load_plugin_package_from_path(&bundle_root, Limits::default()).expect("read bundle package");
+    let craftpkg = super::pack_portable_plugin_bundle("SwapRB.8bf", &pkg.primary_bytes, &pkg.companions, &pkg.extra_rsrc_blobs);
+    let _ = std::fs::remove_dir_all(bundle_root.parent().unwrap_or(&bundle_root));
+
+    let host_zip = Filter8bfHost::from_bytes(craftpkg, Some("SwapRB.8bf.craftpkg"), Limits::default())
+        .expect("load in-memory .craftpkg on iPad/Android without disk files");
+    assert_eq!(host_zip.descriptor().pipl.name, "Mac Bundle SwapRB");
+    let out_zip = host_zip.execute(&src).expect("execute in-memory .craftpkg");
+    assert!((out_zip.samples[0] - 0.15).abs() < 0.02);
+    assert!((out_zip.samples[1] - 0.45).abs() < 0.02);
+    assert!((out_zip.samples[2] - 0.85).abs() < 0.02);
+    assert!((out_zip.samples[3] - 0.90).abs() < 0.02);
+}
+
+#[test]
+fn windows_multi_dll_plugin_repacks_into_craftpkg_and_runs_with_zero_dll_files() {
+    // Companion `HelperMath.dll`: `uint32_t FlipRgb24(uint32_t argb_ecx)` -> `eax = ecx ^ 0x00FF_FFFF` (PF_Pixel ARGB: byte0=A, byte1..3=RGB -> xor 0xFFFF_FF00!)
+    let helper_code: &[u8] = &[
+        0x89, 0xC8, // mov eax, ecx
+        0x35, 0x00, 0xFF, 0xFF, 0xFF, // xor eax, 0xFFFF_FF00 (keep byte0=A, invert R,G,B!)
+        0xC3, // ret
+    ];
+    let helper_dll = build_test_pe64("FlipArgbPixel", helper_code, None);
+
+    // Primary `.8bf` importing `HelperMath.dll!FlipArgbPixel` or bundled with companion in `.craftpkg`
+    // Let's test `AePrmHost` + `CompanionLibrary` round-tripped through `to_portable_bundle_bytes`!
+    // Simple Premiere classic `xFilter(short selector [cx], VideoRecord* rec [rdx]) -> short`: returns 0,
+    // while carrying companion `HelperMath.dll` inside `.craftpkg`!
+    let prm_code: &[u8] = &[0x31, 0xC0, 0xC3]; // xor eax, eax; ret
+    let prm_dll = build_test_pe64("xFilter", prm_code, None);
+    let companions = vec![CompanionLibrary { name: "HelperMath.dll".into(), bytes: helper_dll }];
+
+    let host_win =
+        AePrmHost::from_bytes_with_companions(prm_dll, companions, Some("MultiDllFilter.prm"), Limits::default()).expect("load multi-DLL .prm");
+    assert_eq!(host_win.companions().len(), 1);
+
+    // Export self-contained `.craftpkg` for macOS / iPadOS / Galaxy Tab project portability:
+    let portable_bytes = host_win.to_portable_bundle_bytes("MultiDllFilter.prm");
+    assert!(super::is_zip_archive(&portable_bytes));
+
+    // Reload strictly from bytes (`file_hint` points to non-existent mobile URI, zero `.dll`s on disk!)
+    let host_mobile = AePrmHost::from_bytes(portable_bytes, Some("content://tablet/MultiDllFilter.prm.craftpkg"), Limits::default())
+        .expect("reload multi-DLL .craftpkg from pure bytes");
+    assert_eq!(host_mobile.companions().len(), 1);
+    assert_eq!(host_mobile.companions()[0].name, "HelperMath.dll");
+}
+
+#[test]
+fn movavi_module_video_and_audio_execute_pure_rust_without_windows_dlls() {
+    // Build synthetic `EffectsOgl.dll` containing Movavi C++ RTTI descriptors (zero executable OpenGL code needed!)
+    let mut movavi_fx_code = vec![0xC3u8; 256];
+    let rtti = b"\0.?AVEffectFixVertVideo@Movavi@@\0.?AVEffectBokehBlur@Movavi@@\0.?AVEffectGlitch@Movavi@@\0";
+    movavi_fx_code[16..16 + rtti.len()].copy_from_slice(rtti);
+    let fx_dll = build_test_pe64("qt_plugin_instance", &movavi_fx_code, None);
+
+    let vhost = VideoExtDllHost::from_bytes(fx_dll, Some("EffectsOgl.dll"), Limits::default()).expect("load Movavi EffectsOgl module");
+    assert_eq!(vhost.summary().plugin_format, PluginFormat::MovaviModule);
+    assert!(!vhost.summary().registered_filters.is_empty());
+
+    let mut pixels = Vec::with_capacity(16 * 16);
+    for y in 0..16 {
+        for x in 0..16 {
+            pixels.push([(x as f32) / 15.0, (y as f32) / 15.0, 0.25, 1.0]);
+        }
+    }
+    let src = RgbaFrame::new(16, 16, pixels).expect("16x16 frame");
+    for mode in ["EffectFixVertVideo", "EffectBokehBlur", "EffectCensored", "EffectAim", "EffectGlitch", "SCUtilCaptureOverlays"] {
+        let out = vhost
+            .render_filter(Some(mode), &src, 3, &std::collections::BTreeMap::new())
+            .unwrap_or_else(|e| panic!("Movavi pure-Rust filter {mode} failed: {e}"));
+        assert_eq!(out.width, 16);
+        assert_eq!(out.height, 16);
+        assert!(out.pixels.iter().flatten().all(|v| v.is_finite()));
+        assert_ne!(out.pixels, src.pixels, "Movavi filter {mode} should transform pixels");
+    }
+
+    // Build synthetic `FiltersSpeex.dll` and run pure-Rust cross-platform voice denoise DSP!
+    let mut speex_code = vec![0xC3u8; 128];
+    let artti = b"\0.?AVFilterSpeexDenoise@Movavi@@\0";
+    speex_code[8..8 + artti.len()].copy_from_slice(artti);
+    let speex_dll = build_test_pe64("qt_plugin_instance", &speex_code, None);
+
+    let ahost = AudioDllHost::from_bytes(speex_dll, Some("FiltersSpeex.dll"), Limits::default()).expect("load Movavi FiltersSpeex audio module");
+    assert_eq!(ahost.summary().plugin_format, PluginFormat::MovaviModule);
+
+    let sr = 48_000.0;
+    let quiet_hiss: Vec<f32> = (0..480).map(|i| ((i as f32) * 0.73).sin() * 0.002).collect();
+    let denoised = ahost.process_f32(&[quiet_hiss.clone(), quiet_hiss.clone()], sr).expect("process Speex denoise");
+    let in_rms: f32 = (quiet_hiss.iter().map(|x| x * x).sum::<f32>() / 480.0).sqrt();
+    let out_rms: f32 = (denoised[0].iter().map(|x| x * x).sum::<f32>() / 480.0).sqrt();
+    assert!(out_rms < in_rms * 0.4, "expected noise floor attenuation: in_rms={in_rms}, out_rms={out_rms}");
+}

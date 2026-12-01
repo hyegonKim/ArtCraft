@@ -53,9 +53,10 @@ pub fn wasm_available() -> bool {
     cfg!(feature = "wasm")
 }
 
-/// Whether `bytes` (or `file_hint`) identifies a compiled PE32+, Mach-O / Universal, or ELF64 binary plug-in.
+/// Whether `bytes` (or `file_hint`) identifies a compiled PE32+, Mach-O / Universal, ELF64,
+/// macOS CFBundle directory, or `.craftpkg`/`.zip` portable binary plug-in.
 pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
-    if bytes.starts_with(b"MZ") {
+    if bytes.starts_with(b"MZ") || native_vm::is_zip_archive(bytes) {
         return true;
     }
     if bytes.len() >= 4 {
@@ -75,11 +76,14 @@ pub fn is_native_plugin_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
             && (lower.ends_with(".aex")
                 || lower.ends_with(".prm")
                 || lower.ends_with(".ofx")
+                || lower.ends_with(".ofx.bundle")
                 || lower.ends_with(".frei0r")
                 || lower.ends_with(".ladspa")
                 || lower.ends_with(".vpydll")
                 || lower.ends_with(".plugin")
                 || lower.ends_with(".bundle")
+                || lower.ends_with(".craftpkg")
+                || lower.ends_with(".zip")
                 || lower.ends_with(".dll")
                 || lower.ends_with(".dylib")
                 || lower.ends_with(".so"))
@@ -232,13 +236,18 @@ pub fn load_plugin_bytes(bytes: &[u8], source: &str) -> Result<&'static EffectSp
 pub fn load_plugin_file(path: &std::path::Path) -> Result<&'static EffectSpec, PluginLoadError> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let max_bytes = native_vm::Limits::default().max_binary_bytes as u64;
+        let limits = native_vm::Limits::default();
         let meta = std::fs::metadata(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-        if !meta.is_file() {
-            return Err(format!("`{}` is not a file", path.display()));
+        if meta.is_dir() {
+            let pkg = native_vm::load_plugin_package_from_path(path, limits).map_err(|e| e.to_string())?;
+            let packed = native_vm::pack_portable_plugin_bundle(&pkg.primary_name, &pkg.primary_bytes, &pkg.companions, &pkg.extra_rsrc_blobs);
+            return load_plugin(&packed, &path.to_string_lossy());
         }
-        if meta.len() > max_bytes {
-            return Err(format!("`{}` exceeds {max_bytes} byte limit", path.display()));
+        if !meta.is_file() {
+            return Err(format!("`{}` is not a file or bundle directory", path.display()));
+        }
+        if meta.len() > limits.max_binary_bytes as u64 {
+            return Err(format!("`{}` exceeds {} byte limit", path.display(), limits.max_binary_bytes));
         }
         let bytes = std::fs::read(path).map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
         load_plugin(&bytes, &path.to_string_lossy())

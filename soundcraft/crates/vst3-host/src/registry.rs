@@ -28,29 +28,32 @@ fn registry() -> &'static Mutex<Registry> {
     R.get_or_init(|| Mutex::new(Registry::default()))
 }
 
-/// Descriptors of every audio module class in one `.vst3`.
+/// Descriptors of every audio module class in one `.vst3` or `.vst3.craftpkg`.
 pub fn load_bundle(path: &Path) -> Result<Vec<Vst3Descriptor>, Vst3Error> {
-    let b = Bundle::load(path)?;
-    Ok(b.classes()
-        .into_iter()
-        .filter(|c| c.category == AUDIO_MODULE_CLASS)
-        .map(|c| {
-            let subs = paths::split_sub_categories(&c.sub_categories);
-            let class_id = crate::ffi::hex(&c.cid);
-            Vst3Descriptor {
-                id: format!("{}{class_id}", crate::ID_PREFIX),
-                category: paths::category_from_sub_categories(&subs),
-                is_instrument: paths::is_instrument(&subs),
-                class_id,
-                name: if c.name.is_empty() { "VST3 plugin".to_string() } else { c.name },
-                vendor: c.vendor,
-                version: c.version,
-                sdk_version: c.sdk_version,
-                sub_categories: subs,
-                path: path.to_path_buf(),
-            }
-        })
-        .collect())
+    match Bundle::load(path) {
+        Ok(b) => Ok(b
+            .classes()
+            .into_iter()
+            .filter(|c| c.category == AUDIO_MODULE_CLASS)
+            .map(|c| {
+                let subs = paths::split_sub_categories(&c.sub_categories);
+                let class_id = crate::ffi::hex(&c.cid);
+                Vst3Descriptor {
+                    id: format!("{}{class_id}", crate::ID_PREFIX),
+                    category: paths::category_from_sub_categories(&subs),
+                    is_instrument: paths::is_instrument(&subs),
+                    class_id,
+                    name: if c.name.is_empty() { "VST3 plugin".to_string() } else { c.name },
+                    vendor: c.vendor,
+                    version: c.version,
+                    sdk_version: c.sdk_version,
+                    sub_categories: subs,
+                    path: path.to_path_buf(),
+                }
+            })
+            .collect()),
+        Err(native_err) => crate::vm_host::load_bundle_vm(path).map_err(|_| native_err),
+    }
 }
 
 /// Scans `dirs` (uncached). Unloadable files are logged and skipped; the first plugin with a
@@ -229,7 +232,25 @@ fn instantiate_raw(id: &str) -> Result<(Instance, &'static PluginInfo), Vst3Erro
 }
 
 pub fn instantiate(id: &str) -> Result<Box<dyn Plugin>, Vst3Error> {
-    Ok(Box::new(instantiate_plugin(id)?))
+    match instantiate_plugin(id) {
+        Ok(p) => Ok(Box::new(p)),
+        Err(native_err) => {
+            let maybe_vm = {
+                let mut r = registry().lock().unwrap_or_else(PoisonError::into_inner);
+                let desc = ensure_scanned(&mut r).iter().find(|d| d.id == id).cloned();
+                desc.map(|d| {
+                    r.failed.remove(id);
+                    let info =
+                        *r.infos.entry(id.to_string()).or_insert_with(|| crate::vm_host::leak_vm_info(&d.id, &d.name, d.category, d.is_instrument));
+                    (d.path, info)
+                })
+            };
+            let Some((path, info)) = maybe_vm else {
+                return Err(native_err);
+            };
+            crate::vm_host::instantiate_vm_from_path(&path, info).map_err(|_| native_err)
+        }
+    }
 }
 
 pub fn instantiate_plugin(id: &str) -> Result<Vst3Plugin, Vst3Error> {
@@ -250,8 +271,19 @@ pub fn plugin_info(id: &str) -> Option<&'static PluginInfo> {
             return None;
         }
     }
-    // Instantiate once to learn the parameters (VST3 exposes them only on a live controller).
-    instantiate_raw(id).ok().map(|(_, info)| info)
+    // Instantiate once to learn the parameters (or fall back to Zero-JIT VM info for cross-OS bundles).
+    if let Ok((_, info)) = instantiate_raw(id) {
+        return Some(info);
+    }
+    let mut r = registry().lock().unwrap_or_else(PoisonError::into_inner);
+    let desc = ensure_scanned(&mut r).iter().find(|d| d.id == id).cloned()?;
+    if crate::vm_host::load_bundle_vm(&desc.path).is_ok() {
+        r.failed.remove(id);
+        let info = crate::vm_host::leak_vm_info(&desc.id, &desc.name, desc.category, desc.is_instrument);
+        r.infos.insert(id.to_string(), info);
+        return Some(info);
+    }
+    None
 }
 
 #[cfg(test)]

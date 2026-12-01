@@ -30,17 +30,19 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod scan;
+pub mod vm_host;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 #[allow(unsafe_code)]
 mod ffi;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod plugin;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod registry;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 pub use plugin::ClapPlugin;
+pub use vm_host::{VmClapPlugin, instantiate_from_bytes};
 
 use soundcraft_dsp::{Category, Plugin, PluginInfo};
 use std::path::{Path, PathBuf};
@@ -86,7 +88,7 @@ pub enum ClapError {
     Unsupported,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))]
 mod api {
     use super::{ClapDescriptor, ClapError, Path, PathBuf, Plugin, PluginInfo, registry};
 
@@ -115,6 +117,9 @@ mod api {
         registry::plugin_info(id)
     }
 }
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+use vm_host::mobile_api as api;
 
 #[cfg(target_arch = "wasm32")]
 mod api {
@@ -274,5 +279,46 @@ mod tests {
         let reason = msg.split_once("failed: ").map_or("", |(_, r)| r.trim());
         assert!(!reason.is_empty(), "no reason in: {msg}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn craftpkg_zip_clap_executes_pure_rust_vm_without_dlopen() {
+        // Build a portable `.clap.craftpkg` wrapping a Movavi / pure-Rust audio module binary:
+        let mut img = vec![0u8; 0x2000];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        let pe = 0x80usize;
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+        img[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes());
+        img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+        img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+        let opt = pe + 24;
+        img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+        img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+        img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes());
+        img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        let sh = opt + 0xF0;
+        img[sh..sh + 5].copy_from_slice(b".text");
+        img[sh + 8..sh + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[sh + 16..sh + 20].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[sh + 20..sh + 24].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[0x0400] = 0xC3;
+        img[0x0410..0x0410 + 30].copy_from_slice(b".?AVFilterSpeexDenoise@Movavi@");
+        img[0x0410 + 30..0x0410 + 32].copy_from_slice(b"@\0");
+
+        let pkg = craft_native_plugin_host::pack_portable_plugin_bundle("FiltersSpeex.dll", &img, &[], &[]);
+        let (desc, mut plug) = instantiate_from_bytes(pkg, Some("FiltersSpeex.dll.craftpkg")).expect("instantiate in-memory .craftpkg");
+        assert!(desc.id.starts_with("clap:"));
+        plug.prepare(48_000.0, 256, 2);
+        let mut io = vec![vec![0.001_f32; 128], vec![-0.001_f32; 128]];
+        plug.process(&mut io, 128);
+        assert!(io[0].iter().all(|s| s.is_finite()));
+        assert!(plug.set_param("mix", 50.0));
+        assert_eq!(plug.param("mix"), Some(50.0));
     }
 }

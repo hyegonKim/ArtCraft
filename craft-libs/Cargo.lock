@@ -2588,6 +2588,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-tablet-host"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "serde",
+]
+
+[[package]]
 name = "craft-text"
 version = "0.1.0"
 dependencies = [

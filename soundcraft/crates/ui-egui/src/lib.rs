@@ -155,6 +155,8 @@ pub struct UiState {
     pub window_size: [f32; 2],
     pub window_maximized: bool,
     pub ui_scale: f32,
+    #[serde(default)]
+    pub tablet_mode: craft_tablet_host::TabletModePref,
 }
 
 impl Default for UiState {
@@ -224,6 +226,7 @@ impl Default for UiState {
             window_size: [1600.0, 1000.0],
             window_maximized: false,
             ui_scale: 1.0,
+            tablet_mode: craft_tablet_host::TabletModePref::Auto,
         }
     }
 }
@@ -439,6 +442,9 @@ pub struct SoundApp {
     pub bounce: Option<soundcraft_engine::io::Bounce>,
     /// Audio files importing in the background (issue #597).
     pub imports: import::Imports,
+    /// Multi-touch & Apple Pencil / Samsung S-Pen gesture recognizer (iPadOS & Galaxy Tab).
+    pub tablet_gestures: craft_tablet_host::TabletGestureRecognizer,
+    pub(crate) tablet_touch_applied: bool,
     /// Test-only: owns the process-wide palette lock while this app exists, so frames painted
     /// and colour assertions in one test can never straddle another test's palette change.
     #[cfg(test)]

@@ -360,13 +360,33 @@ impl LauncherUi {
     }
 
     fn settings_appearance(&mut self, ui: &mut Ui) {
+        use craft_tablet_host::TabletModePref;
         let mut theme_choice = self.settings.theme;
+        let mut tablet_mode = self.settings.tablet_mode;
         sheet::panel(ui, tl!("Appearance"), |ui| {
             ui.horizontal(|ui| {
                 widgets::cells(ui, &mut theme_choice, &ThemeChoice::ALL.map(|c| (c, Cell { label: c.label(), tip: c.label(), count: None })));
             });
+            let mode_label = |m: TabletModePref| match m {
+                TabletModePref::Auto => crate::i18n::t("Automatic (iPad / Galaxy Tab)"),
+                TabletModePref::Desktop => crate::i18n::t("Desktop (Compact)"),
+                TabletModePref::TabletTouch => crate::i18n::t("Tablet Touch (44pt / 48dp)"),
+            };
+            row(ui, crate::i18n::t("Touch & Stylus Density"), 210.0, &mut |ui, label| {
+                craft_ui::ComboBox::from_id_salt("tablet-density")
+                    .selected_text(mode_label(tablet_mode))
+                    .width(210.0)
+                    .show_ui(ui, |ui| {
+                        for m in [TabletModePref::Auto, TabletModePref::Desktop, TabletModePref::TabletTouch] {
+                            ui.selectable_value(&mut tablet_mode, m, mode_label(m));
+                        }
+                    })
+                    .response
+                    .labelled_by(label);
+            });
             ui.checkbox(&mut self.settings.hide_community_apps, tl!("Hide community apps"));
         });
         self.settings.theme = theme_choice;
+        self.settings.tablet_mode = tablet_mode;
     }
 }

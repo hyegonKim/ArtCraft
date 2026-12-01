@@ -47,6 +47,27 @@ impl PhotocraftApp {
         }
         self.frame += 1;
         let now = ctx.input(|i| i.time);
+        let tablet_actions = ctx.input(|i| self.tablet_gestures.ingest_egui_events(&i.events, now));
+        let want_touch = self.tablet_gestures.is_touch_mode_active();
+        if want_touch != self.tablet_touch_applied {
+            if want_touch {
+                craft_tablet_host::apply_touch_style(ctx, self.tablet_gestures.form_factor(), true);
+            } else {
+                Self::setup_context(ctx, self.ui.theme);
+            }
+            self.tablet_touch_applied = want_touch;
+        }
+        for act in tablet_actions {
+            match act {
+                craft_tablet_host::TabletGestureAction::Undo => {
+                    let _ = self.run("edit.undo", serde_json::json!({}));
+                }
+                craft_tablet_host::TabletGestureAction::Redo => {
+                    let _ = self.run("edit.redo", serde_json::json!({}));
+                }
+                _ => {}
+            }
+        }
         let dt = (now - self.last_frame_time) as f32;
         if dt > 0.0 {
             self.fps = self.fps * 0.9 + (1.0 / dt).min(240.0) * 0.1;

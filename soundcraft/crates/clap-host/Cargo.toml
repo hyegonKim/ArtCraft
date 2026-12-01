@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 soundcraft-dsp.workspace = true
+craft-native-plugin-host.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 log.workspace = true
@@ -21,7 +22,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphic
 name = "editor_main_thread"
 harness = false
 
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+[target.'cfg(not(any(target_arch = "wasm32", target_os = "ios", target_os = "android")))'.dependencies]
 clap-sys = "0.5"
 libloading = "0.9"
 

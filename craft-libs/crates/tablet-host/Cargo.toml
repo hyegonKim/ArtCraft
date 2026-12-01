@@ -1,0 +1,15 @@
+[package]
+name = "craft-tablet-host"
+description = "Cross-platform macOS, iPadOS (Apple Pencil), and Android / Samsung Galaxy Tab (S-Pen) touch metrics, multi-finger gesture recognizer, palm rejection, and byte-stream document/plugin router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+egui.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

@@ -49,9 +49,10 @@ pub fn os_search_paths(home: Option<PathBuf>, common_program_files: Option<PathB
     v
 }
 
-/// True when the path names a CLAP plugin (`*.clap`, case-insensitive).
+/// True when the path names a CLAP plugin (`*.clap`, `*.clap.craftpkg`, or `*.clap.zip`).
 pub fn is_clap_path(p: &Path) -> bool {
-    p.extension().and_then(std::ffi::OsStr::to_str).is_some_and(|e| e.eq_ignore_ascii_case("clap"))
+    let lower = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    lower.ends_with(".clap") || lower.ends_with(".clap.craftpkg") || lower.ends_with(".clap.zip")
 }
 
 /// Recursively collects `.clap` files and bundles under `dirs` (missing directories are skipped).

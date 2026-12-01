@@ -229,6 +229,9 @@ pub struct LauncherUi {
     /// While the user drags a pin handle: dragged catalog id and the pinned order at drag start
     /// (so Escape can restore it after live mid-drag reorders).
     pub(crate) pin_dragging: Option<(String, Vec<String>)>,
+    /// Multi-touch & stylus gesture state (Mac, iPadOS `44pt`, Galaxy Tab `48dp`).
+    pub tablet_gestures: craft_tablet_host::TabletGestureRecognizer,
+    pub(crate) tablet_touch_applied: bool,
 }
 
 /// The language to draw in: the preference, or English where it needs a CJK font the system
@@ -323,6 +326,8 @@ impl LauncherUi {
             flushed: Vec::new(),
             pending_toasts: Vec::new(),
             pin_dragging: None,
+            tablet_gestures: Default::default(),
+            tablet_touch_applied: false,
         }
     }
 
@@ -905,8 +910,20 @@ impl LauncherUi {
         if self.applied_theme != Some(self.settings.theme) {
             theme::apply(&ctx, self.settings.theme);
             self.applied_theme = Some(self.settings.theme);
+            self.tablet_touch_applied = false;
         }
+        self.tablet_gestures.set_mode_pref(self.settings.tablet_mode);
         let now = ctx.input(|i| i.time);
+        let _ = ctx.input(|i| self.tablet_gestures.ingest_egui_events(&i.events, now));
+        let want_touch = self.tablet_gestures.is_touch_mode_active();
+        if want_touch != self.tablet_touch_applied {
+            if want_touch {
+                craft_tablet_host::apply_touch_style(&ctx, self.tablet_gestures.form_factor(), true);
+            } else {
+                theme::apply(&ctx, self.settings.theme);
+            }
+            self.tablet_touch_applied = want_touch;
+        }
         if now >= self.motion_recheck {
             self.reduce_motion = host.reduce_motion();
             self.motion_recheck = now + motion::RECHECK_EVERY;
