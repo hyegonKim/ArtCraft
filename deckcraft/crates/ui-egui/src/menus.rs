@@ -261,6 +261,7 @@ pub fn menu_tree() -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
                 ("Picture from File…", "app.insertPictureDialog"),
                 ("Photo Album…", "insert.photoAlbum"),
                 ("Edit Photo Album…", "insert.photoAlbumEdit"),
+                ("Movavi Slideshow Wizard", "movavi.buildSlideshow"),
                 ("Audio from File…", "app.insertAudioDialog"),
                 ("Video from File…", "app.insertVideoDialog"),
             ],

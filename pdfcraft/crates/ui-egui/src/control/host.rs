@@ -163,7 +163,12 @@ impl Host for crate::PdfCraftApp {
             "progress": self.progress_notice.as_ref().map(|p| json!({ "label": p.label, "fraction": p.fraction })),
             "password_prompt": self.password_prompt.is_some(),
             "close_prompt": self.close_request.is_some(),
+            "pdfchef_studio_open": self.pdfchef.open,
         })
+    }
+
+    fn pdfchef(&mut self, method: &str, params: &Value) -> Reply {
+        crate::pdfchef_ui::execute_control_rpc(self, method, params)
     }
 
     fn command(&mut self, id: &str) -> Reply {

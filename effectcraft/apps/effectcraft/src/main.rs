@@ -391,8 +391,15 @@ fn run_desktop(reporter: &crash_report::Shutdown) -> eframe::Result {
                 let _ = session.execute("file.openDemoProject", json!({}));
             }
             let media: Vec<String> = files.iter().filter(|f| !is_project_file(f)).cloned().collect();
-            if !media.is_empty()
-                && let Err(e) = session.execute("file.import", json!({"paths": media}))
+            let (mpacks, regular_media): (Vec<String>, Vec<String>) =
+                media.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
+            for pack_path in &mpacks {
+                if let Err(e) = session.execute("movavi.importPack", json!({ "path": pack_path })) {
+                    log::warn!("movavi.importPack `{pack_path}`: {e}");
+                }
+            }
+            if !regular_media.is_empty()
+                && let Err(e) = session.execute("file.import", json!({"paths": regular_media}))
             {
                 log::warn!("import: {e}");
             }

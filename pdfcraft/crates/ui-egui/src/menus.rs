@@ -229,7 +229,7 @@ const SIGN: &[&str] = &[
     "sign.content_credentials",
     "sign.panel",
 ];
-const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
+const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab", SEP, "pdfchef.studio"];
 const HELP: &[&str] =
     &["help.shortcuts", SEP, "help.app_page", "help.github", "help.website", "help.discord", SEP, "help.check_updates", SEP, "help.about"];
 
@@ -520,6 +520,7 @@ impl PdfCraftApp {
             "view.theme.system" => Some(self.theme_preference == ThemePreference::System),
             "view.theme.light" => Some(self.theme_preference == ThemePreference::Light),
             "view.theme.dark" => Some(self.theme_preference == ThemePreference::Dark),
+            "pdfchef.studio" => Some(self.pdfchef.open),
             PANEL => Some(panel(command).is_some_and(|p| self.right == Some(p))),
             _ => None,
         };

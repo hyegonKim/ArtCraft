@@ -73,26 +73,25 @@ All clean-room behavioral specifications, class hierarchies, and serialization s
 - **Linear-Light Movavi 2027 Render Effects (`filmcraft/crates/render/src/movavi_fx.rs`)**:
   - `vertical_backdrop`, `highlight_conceal`, `movavi_video_denoise`, `movavi_bg_remove`, `camera_shake`, `tilt_shift`, and upgraded `capture_overlays` (full printable ASCII `0x20..=0x7E` `glyph_5x7`, responsive Gecata telemetry HUD `paint_gecata_game_hud`, live vector annotations `paint_live_draw_shape`, and shaped Webcam PiP frames `paint_webcam_pip_frame`).
 - **4-Tab Movavi Suite Studio (`filmcraft/crates/ui-egui/src/movavi_ui.rs`)**:
-  - `0 = Montage & Blocks`, `1 = AI Tools 2027`, `2 = SuperSpeed & Smart Fit`, `3 = Capture & Gecata` with full Korean localization (`ko.tsv`) and `--workflow` CLI startup routing.
+  - `0 = Montage & Blocks` (Montage Wizard, Modular 2027 Blocks, Beat/Silence Sync, `.mpack` Import, `.mepb`/`.mepx` Export), `1 = AI Tools 2027` (Auto-Subtitles + V2 Word Karaoke, `.srt` Export, Auto-Tracked Crop, AI Motion Track, AI Denoise, AI Background Removal, Pre-Timeline Blade Trim, Effect Copy/Paste), `2 = SuperSpeed & Smart Fit` (Smart Fit solver, SuperSpeed Trim MP4, SplitMovie Multi-Cut, CropDetector Black-Bar Detection, `2x`/`4x`/`8x` AI Upscale, Watch Folder, FastTrack HD Proxy), and `3 = Capture & Gecata` (Cursor Halo, Shaped Arrow, Live Draw Shapes, Webcam PiP Mask, `SCScheduler` Validation, Gecata 6 Dual-WAV + Deferred Replay Session Encoder) with full Korean localization (`ko.tsv`) and `--workflow` CLI startup routing.
 
 ### C. `PdfCraft` (PDFChef by Movavi)
-- **`pdfcraft/crates/engine/src/pdfchef.rs`**:
-  - Implements `execute_pdfchef_command` (`pdfchef.inspectModule`, `pdfchef.addPage`, `pdfchef.deletePage`, `pdfchef.movePages`, `pdfchef.rotatePages`, `pdfchef.addText`, `pdfchef.addImage`, `pdfchef.watermark`, `pdfchef.sign`, `pdfchef.presentationMode`, `pdfchef.merge`, `pdfchef.extractPages`, `pdfchef.imagesToPdf`, `pdfchef.pdfToImages`), backed by `pdfcraft_core` object editing, `hayro` rendering, and Zero-JIT PE/Mach-O `PDFCore` RTTI/Itanium inspection.
-  - Supports `--workflow pdfchef-{studio,merge,convert,sign,present}` directly via `PdfCraftApp::set_option`.
+- **`pdfcraft/crates/engine/src/pdfchef.rs` & `pdfcraft/crates/ui-egui/src/pdfchef_ui.rs`**:
+  - Implements `execute_pdfchef_command` (`pdfchef.inspectBinary`, `pdfchef.createBlank`, `pdfchef.merge`, `pdfchef.extractPages`, `pdfchef.applyOp`, `pdfchef.imagesToPdf`, `pdfchef.pdfToImages`) and exposes a movable 4-tab **PDFChef Studio** window (`Window ▸ PDFChef Studio`, `pdfchef.studio`, and `--workflow pdfchef-{studio,edit,merge,convert,sign,present}`), live undoable canvas edits via `PdfCraftApp::apply_edit`, and direct `pdfchef.*` RPC execution over PdfCraft's UI control channel.
 
 ### D. `PhotoCraft` & `LightCraft` (Photo Editor + Photo Batch + Photo Manager)
 - **`PhotoCraft` (`photocraft/crates/{algo,engine,ui-egui}`)**:
-  - Adds `photo.aiBackgroundSwap`, `photo.aiObjectRemove`, `photo.atmosphericEffect` (`LightLeaks`, `SunRays`, `Fog`, `BokehLights`, `FilmDust`), `photo.batchProcess` (Movavi Photo Batch), and `photo.importMovaviPack`, plus `SplitWipePreview` integration across all `filter.*`, `photo.*`, and `capture.*` dialogs and `--workflow photo-batch`.
+  - Adds `photo.aiBackgroundSwap`, `photo.aiObjectRemove`, `photo.atmosphericEffect` (`LightLeaks`, `SunRays`, `Fog`, `BokehLights`, `FilmDust` selector), `photo.batchProcess` (Movavi Photo Batch with interactive Watermark & Max-Dimension UI controls), and `photo.importMovaviPack` (CLI + Properties `.mpack` UI), plus `SplitWipePreview` integration across all `filter.*`, `photo.*`, and `capture.*` dialogs and `--workflow photo-batch`.
 - **`LightCraft` (`lightcraft/crates/engine` & `apps/lightcraft`)**:
-  - Native `.mpack` support in `preset.import` (`PRESET_EXTS`) and `profile.import` (`lut_profiles.rs`) using `config.json` localized pack titles, plus `--workflow photo-manager` / `--workflow duplicates` / `--workflow develop` launch routing.
+  - Native `.mpack` support in `preset.import`, `profile.import`, CLI file arguments, and `File ▸ Import Presets…` native file-dialog filters (`add_filter_nocase`), plus `--workflow photo-manager` / `--workflow duplicates` / `--workflow develop` launch routing.
 
 ### E. `SoundCraft`, `EffectCraft`, and `DeckCraft`
-- **`SoundCraft` (`soundcraft/crates/{engine,ui-egui}`)**:
-  - Unifies `"processed"` and `"processedClips"` response keys in `audio.movaviDenoise` and `audio.voiceChanger`, and adds `audio.applyBeatMarkers`, `audio.stripSilence` (single-undo dead-air ripple removal), and `audio.importMovaviPack`, surfaced interactively in Tab 2 (`Beat & Silence Sync`) of `Movavi Audio Studio`.
-- **`EffectCraft` (`effectcraft/crates/engine/src/cmd/movavi.rs` & `apps/effectcraft`)**:
-  - Adds `movavi.inspectPack` (Stored/Deflate `.mpack` asset classifier for `.cube` LUTs, GLSL/WGSL shaders, overlays, titles, audio, and cross-platform `Movavi::EffectsOgl::*` MSVC/Itanium symbols) and `--workflow inspect-extensions` / `--workflow movavi-effects`.
-- **`DeckCraft` (`deckcraft/crates/engine/src/cmd/movavi.rs` & `apps/deckcraft`)**:
-  - Adds `movavi.buildSlideshow` (single-undo BPM beat-timed title & photo chapter deck builder) and `--workflow movavi-slideshow` CLI startup routing.
+- **`SoundCraft` (`soundcraft/crates/{engine,ui-egui}` & `apps/soundcraft`)**:
+  - Unifies `"processed"` and `"processedClips"` response keys in `audio.movaviDenoise` and `audio.voiceChanger`, and adds `audio.applyBeatMarkers`, `audio.stripSilence`, and `audio.importMovaviPack`, surfaced interactively in `Movavi Audio Studio` (`Window ▸ Movavi Audio Studio`, Tab 2 `Beat & .mpack`) and CLI `.mpack` file arguments.
+- **`EffectCraft` (`effectcraft/crates/engine/src/cmd/movavi.rs`, `ui-egui`, & `apps/effectcraft`)**:
+  - Adds `movavi.inspectPack` and undoable `movavi.importPack` (`File ▸ Import ▸ Movavi Effect Pack (.mpack)...` with native `.mpack` file dialog, CLI `.mpack` auto-routing, and `effectcraft-automation` confinement support) alongside `--workflow inspect-extensions` / `--workflow movavi-effects`.
+- **`DeckCraft` (`deckcraft/crates/engine/src/cmd/movavi.rs`, `ui-egui`, & `apps/deckcraft`)**:
+  - Adds `movavi.buildSlideshow` (single-undo BPM beat-timed title & photo chapter deck builder), surfaced in `Insert ▸ Movavi Slideshow Wizard` (with Korean `ko` localization), the `Insert` Ribbon tab (`Slideshow Wizard`), and `--workflow movavi-slideshow` (supporting direct CLI/Launcher photo file arguments).
 
 ---
 

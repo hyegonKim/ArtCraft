@@ -1,0 +1,554 @@
+//! Interactive **PDFChef Studio** floating window (`Window ▸ PDFChef Studio` / `--workflow pdfchef-*`)
+//! and control-channel `pdfchef.*` RPC dispatcher over `pdfcraft_engine::pdfchef`.
+//!
+//! Exposes every clean-room `PDFCore.dll`, `PDFMerger.dll`, `ImageConverter.dll`, and
+//! `PresentationMode.dll` workflow in the GUI while keeping the underlying PDF canvas live and
+//! undoable (`Ctrl+Z` / `Ctrl+Shift+Z`) through [`PdfCraftApp::apply_edit`].
+
+use std::sync::Arc;
+
+use egui::{RichText, vec2};
+use pdfcraft_engine::pdfchef::{
+    PdfChefOp, build_edit_for_op, execute_pdfchef_command, inspect_pdfchef_module, pdfchef_extract_pages, pdfchef_images_to_pdf, pdfchef_merge,
+    pdfchef_pdf_to_images,
+};
+use serde_json::{Value, json};
+
+use crate::PdfCraftApp;
+
+const TRANSITION_STYLES: [&str; 7] = ["Fade", "Push", "Wipe", "Split", "Cover", "Uncover", "Dissolve"];
+
+/// Persistent UI state for the movable **PDFChef Studio** window.
+#[derive(Clone, Debug)]
+pub struct PdfChefStudioState {
+    pub open: bool,
+    pub tab: u8,
+    pub page_width_pt: f64,
+    pub page_height_pt: f64,
+    pub blank_pages: usize,
+    pub add_text: String,
+    pub font_size: f64,
+    pub bold: bool,
+    pub watermark_text: String,
+    pub watermark_opacity: f64,
+    pub watermark_angle: f64,
+    pub signer_name: String,
+    pub transition_style: String,
+    pub auto_advance_on: bool,
+    pub auto_advance_sec: f32,
+    pub export_dpi: f64,
+    pub module_path: String,
+    pub last_rendered_png: Option<Vec<u8>>,
+    pub status: String,
+}
+
+impl Default for PdfChefStudioState {
+    fn default() -> Self {
+        Self {
+            open: false,
+            tab: 0,
+            page_width_pt: 612.0,
+            page_height_pt: 792.0,
+            blank_pages: 1,
+            add_text: "PDFChef Note".to_string(),
+            font_size: 16.0,
+            bold: false,
+            watermark_text: "CONFIDENTIAL".to_string(),
+            watermark_opacity: 0.35,
+            watermark_angle: 45.0,
+            signer_name: "Approved".to_string(),
+            transition_style: "Fade".to_string(),
+            auto_advance_on: true,
+            auto_advance_sec: 5.0,
+            export_dpi: 144.0,
+            module_path: String::new(),
+            last_rendered_png: None,
+            status: String::new(),
+        }
+    }
+}
+
+/// Draws the movable **PDFChef Studio** window when `app.pdfchef.open` is `true`.
+pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    if !app.pdfchef.open {
+        return;
+    }
+    let mut open = app.pdfchef.open;
+    egui::Window::new(tl!("PDFChef Studio"))
+        .id(egui::Id::unique("pdfchef_studio_window"))
+        .open(&mut open)
+        .collapsible(true)
+        .resizable(false)
+        .default_width(470.0)
+        .show(ctx, |ui| {
+            ui.set_min_width(450.0);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut app.pdfchef.tab, 0, tl!("Pages & Edit"));
+                ui.selectable_value(&mut app.pdfchef.tab, 1, tl!("Watermark & Sign"));
+                ui.selectable_value(&mut app.pdfchef.tab, 2, tl!("Merge & Convert"));
+                ui.selectable_value(&mut app.pdfchef.tab, 3, tl!("Present & C++"));
+            });
+            ui.separator();
+
+            match app.pdfchef.tab {
+                0 => show_pages_edit_tab(app, ui),
+                1 => show_watermark_sign_tab(app, ui),
+                2 => show_merge_convert_tab(app, ui),
+                _ => show_present_module_tab(app, ui),
+            }
+
+            if !app.pdfchef.status.is_empty() {
+                ui.separator();
+                ui.label(RichText::new(&app.pdfchef.status).small());
+            }
+        });
+    app.pdfchef.open = open;
+}
+
+/// Dispatches a `pdfchef.*` RPC command from the UI control channel, keeping open tab views in sync
+/// when new documents (`pdfchef.createBlank`, `pdfchef.merge`) are created.
+pub fn execute_control_rpc(app: &mut PdfCraftApp, method: &str, params: &Value) -> Result<Value, String> {
+    if method == "pdfchef.studio" {
+        if let Some(open) = params.get("open").and_then(Value::as_bool) {
+            app.pdfchef.open = open;
+        } else {
+            app.pdfchef.open = !app.pdfchef.open;
+        }
+        if let Some(tab) = params.get("tab").and_then(Value::as_u64) {
+            app.pdfchef.tab = (tab as u8).min(3);
+        }
+        return Ok(json!({ "open": app.pdfchef.open, "tab": app.pdfchef.tab }));
+    }
+
+    if method == "pdfchef.createBlank" {
+        let width = params.get("widthPt").and_then(Value::as_f64).unwrap_or(612.0);
+        let height = params.get("heightPt").and_then(Value::as_f64).unwrap_or(792.0);
+        let pages = params.get("pages").and_then(Value::as_u64).unwrap_or(1).clamp(1, 500) as usize;
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("PDFChef Blank.pdf");
+        let bytes = app.session.create_blank(width, height, pages).map_err(|e| e.to_string())?;
+        app.open_bytes(name, None, (*bytes).clone())?;
+        let doc_id = app.active.and_then(|i| app.views.get(i)).map(|v| v.id.0);
+        return Ok(json!({
+            "docId": doc_id,
+            "pages": pages,
+            "bytes": bytes.len(),
+        }));
+    }
+
+    execute_pdfchef_command(&mut app.session, method, params)
+}
+
+fn active_doc_page_info(app: &PdfCraftApp) -> Option<(pdfcraft_engine::DocId, usize, usize)> {
+    let idx = app.active?;
+    let view = app.views.get(idx)?;
+    let doc = app.session.get(view.id)?;
+    let count = doc.info.pages.len();
+    let cur = view.current.min(count.saturating_sub(1));
+    Some((view.id, cur, count))
+}
+
+fn apply_op_to_active(app: &mut PdfCraftApp, op: PdfChefOp, ok_msg: String) {
+    let Some((_, _, page_count)) = active_doc_page_info(app) else {
+        app.pdfchef.status = "Open or create a PDF tab first.".to_string();
+        return;
+    };
+    let edit = build_edit_for_op(&app.session, page_count, op);
+    if app.apply_edit(edit) {
+        app.pdfchef.status = ok_msg;
+    } else {
+        app.pdfchef.status = "Operation could not be applied to the active PDF.".to_string();
+    }
+}
+
+fn show_pages_edit_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    egui::Grid::new("pdfchef-pages-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+        ui.label(tl!("Blank Page Size (pt):"));
+        ui.horizontal(|ui| {
+            ui.add(egui::DragValue::new(&mut app.pdfchef.page_width_pt).range(72.0..=2880.0).suffix(" W"));
+            ui.add(egui::DragValue::new(&mut app.pdfchef.page_height_pt).range(72.0..=2880.0).suffix(" H"));
+            ui.add(egui::DragValue::new(&mut app.pdfchef.blank_pages).range(1..=100).prefix("x"));
+        });
+        ui.end_row();
+        ui.label(tl!("Text Stamp:"));
+        ui.text_edit_singleline(&mut app.pdfchef.add_text);
+        ui.end_row();
+        ui.label(tl!("Font Size / Style:"));
+        ui.horizontal(|ui| {
+            ui.add(egui::Slider::new(&mut app.pdfchef.font_size, 8.0..=72.0).suffix(" pt"));
+            ui.checkbox(&mut app.pdfchef.bold, tl!("Bold"));
+        });
+        ui.end_row();
+    });
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(RichText::new(tl!("Create Blank PDF Tab")).strong()).clicked() {
+            match app.session.create_blank(app.pdfchef.page_width_pt, app.pdfchef.page_height_pt, app.pdfchef.blank_pages) {
+                Ok(bytes) => match app.open_bytes("PDFChef Blank.pdf", None, (*bytes).clone()) {
+                    Ok(()) => app.pdfchef.status = format!("Created blank PDF ({} page(s)).", app.pdfchef.blank_pages),
+                    Err(e) => app.pdfchef.status = e,
+                },
+                Err(e) => app.pdfchef.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Insert Page After")).clicked() {
+            let at = active_doc_page_info(app).map_or(0, |(_, cur, count)| (cur + 1).min(count));
+            let op = PdfChefOp::NewPage {
+                at,
+                width_pt: app.pdfchef.page_width_pt,
+                height_pt: app.pdfchef.page_height_pt,
+            };
+            apply_op_to_active(app, op, format!("Inserted blank page at #{}.", at + 1));
+        }
+        if ui.button(tl!("Rotate +90°")).clicked()
+            && let Some((_, cur, _)) = active_doc_page_info(app)
+        {
+            apply_op_to_active(app, PdfChefOp::RotatePages { pages: vec![cur], degrees: 90 }, format!("Rotated page #{} +90°.", cur + 1));
+        }
+        if ui.button(tl!("Rotate -90°")).clicked()
+            && let Some((_, cur, _)) = active_doc_page_info(app)
+        {
+            apply_op_to_active(app, PdfChefOp::RotatePages { pages: vec![cur], degrees: -90 }, format!("Rotated page #{} -90°.", cur + 1));
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("Move Page to Front")).clicked()
+            && let Some((_, cur, _)) = active_doc_page_info(app)
+        {
+            apply_op_to_active(app, PdfChefOp::MovePages { pages: vec![cur], to: 0 }, format!("Moved page #{} to front.", cur + 1));
+        }
+        let can_delete = active_doc_page_info(app).is_some_and(|(_, _, count)| count > 1);
+        if ui.add_enabled(can_delete, egui::Button::new(tl!("Delete Current Page"))).clicked()
+            && let Some((_, cur, _)) = active_doc_page_info(app)
+        {
+            apply_op_to_active(app, PdfChefOp::DeletePages { pages: vec![cur] }, format!("Deleted page #{}.", cur + 1));
+        }
+        if ui.button(tl!("Add Text to Page")).clicked()
+            && let Some((_, cur, _)) = active_doc_page_info(app)
+        {
+            let text = app.pdfchef.add_text.trim().to_string();
+            if !text.is_empty() {
+                let op = PdfChefOp::AddText {
+                    page: cur,
+                    rect: [72.0, 96.0, 520.0, 148.0],
+                    text: text.clone(),
+                    font_size: app.pdfchef.font_size,
+                    rgb: [0.06, 0.12, 0.24],
+                    bold: app.pdfchef.bold,
+                };
+                apply_op_to_active(app, op, format!("Added text `{text}` on page #{}.", cur + 1));
+            }
+        }
+        if ui.button(tl!("Undo")).clicked() {
+            let _ = app.execute("edit.undo");
+        }
+    });
+}
+
+fn show_watermark_sign_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    egui::Grid::new("pdfchef-wm-sign-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+        ui.label(tl!("Watermark Text:"));
+        ui.text_edit_singleline(&mut app.pdfchef.watermark_text);
+        ui.end_row();
+        ui.label(tl!("Opacity:"));
+        ui.add(egui::Slider::new(&mut app.pdfchef.watermark_opacity, 0.05..=1.0));
+        ui.end_row();
+        ui.label(tl!("Rotation Angle:"));
+        ui.add(egui::Slider::new(&mut app.pdfchef.watermark_angle, -90.0..=90.0).suffix("°"));
+        ui.end_row();
+        ui.label(tl!("Signer Name:"));
+        ui.text_edit_singleline(&mut app.pdfchef.signer_name);
+        ui.end_row();
+    });
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(RichText::new(tl!("Apply Watermark to All Pages")).strong()).clicked() {
+            let op = PdfChefOp::AddWatermark {
+                pages: Vec::new(),
+                text: app.pdfchef.watermark_text.clone(),
+                opacity: app.pdfchef.watermark_opacity,
+                rotation_deg: app.pdfchef.watermark_angle,
+            };
+            let label = app.pdfchef.watermark_text.clone();
+            apply_op_to_active(app, op, format!("Applied watermark `{label}`."));
+        }
+        if ui.button(tl!("Stamp Signature on Current Page")).clicked()
+            && let Some((_, cur, _)) = active_doc_page_info(app)
+        {
+            let signer = app.pdfchef.signer_name.trim().to_string();
+            let badge_png = build_signature_badge_png();
+            let op = PdfChefOp::StampSignature {
+                page: cur,
+                rect: [350.0, 64.0, 540.0, 132.0],
+                signer: if signer.is_empty() { "Approved".to_string() } else { signer.clone() },
+                image_bytes: Arc::new(badge_png),
+            };
+            apply_op_to_active(app, op, format!("Stamped signature on page #{}.", cur + 1));
+        }
+    });
+}
+
+fn show_merge_convert_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.label(tl!("Render / Import DPI:"));
+        ui.add(egui::Slider::new(&mut app.pdfchef.export_dpi, 72.0..=300.0).suffix(" DPI"));
+    });
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(RichText::new(tl!("Merge All Open PDF Tabs")).strong()).clicked() {
+            let mut sources = Vec::new();
+            for v in &app.views {
+                if let (Some(doc), Ok(bytes)) = (app.session.get(v.id), app.session.save_bytes(v.id)) {
+                    sources.push((doc.name.clone(), bytes, None));
+                }
+            }
+            if sources.len() < 2 {
+                app.pdfchef.status = "Open at least 2 PDF tabs to merge with PDFMerger.".to_string();
+            } else {
+                match pdfchef_merge(&app.session, &sources) {
+                    Ok(merged) => match app.open_bytes("PDFChef Merged.pdf", None, (*merged).clone()) {
+                        Ok(()) => app.pdfchef.status = format!("Merged {} PDF tabs into `PDFChef Merged.pdf`.", sources.len()),
+                        Err(e) => app.pdfchef.status = e,
+                    },
+                    Err(e) => app.pdfchef.status = e.to_string(),
+                }
+            }
+        }
+        if ui.button(tl!("Extract Current Page to New Tab")).clicked() {
+            if let Some((doc_id, cur, _)) = active_doc_page_info(app) {
+                match pdfchef_extract_pages(&app.session, doc_id, &[cur]) {
+                    Ok(out) => {
+                        let tab_name = format!("Extracted Page {}.pdf", cur + 1);
+                        match app.open_bytes(&tab_name, None, (*out).clone()) {
+                            Ok(()) => app.pdfchef.status = format!("Extracted page #{} into `{tab_name}`.", cur + 1),
+                            Err(e) => app.pdfchef.status = e,
+                        }
+                    }
+                    Err(e) => app.pdfchef.status = e.to_string(),
+                }
+            } else {
+                app.pdfchef.status = "Open a PDF tab first.".to_string();
+            }
+        }
+    });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("Render Current Page to PNG")).clicked() {
+            if let Some((doc_id, cur, _)) = active_doc_page_info(app) {
+                match pdfchef_pdf_to_images(&app.session, doc_id, &[cur], app.pdfchef.export_dpi, None) {
+                    Ok(mut imgs) => {
+                        if let Some((_, bytes)) = imgs.pop() {
+                            let len = bytes.len();
+                            app.pdfchef.last_rendered_png = Some(bytes);
+                            app.pdfchef.status = format!("Rendered page #{} to PNG ({} bytes @ {:.0} DPI).", cur + 1, len, app.pdfchef.export_dpi);
+                        }
+                    }
+                    Err(e) => app.pdfchef.status = e.to_string(),
+                }
+            } else {
+                app.pdfchef.status = "Open a PDF tab first.".to_string();
+            }
+        }
+        let has_png = app.pdfchef.last_rendered_png.is_some();
+        if ui.add_enabled(has_png, egui::Button::new(tl!("Convert Rendered PNG -> New PDF Tab"))).clicked()
+            && let Some(png) = app.pdfchef.last_rendered_png.clone()
+        {
+            match pdfchef_images_to_pdf(&app.session, &[("page.png".to_string(), png)], Some(app.pdfchef.export_dpi)) {
+                Ok(pdf_bytes) => match app.open_bytes("PDFChef Image.pdf", None, (*pdf_bytes).clone()) {
+                    Ok(()) => app.pdfchef.status = "Converted rendered PNG into `PDFChef Image.pdf`.".to_string(),
+                    Err(e) => app.pdfchef.status = e,
+                },
+                Err(e) => app.pdfchef.status = e.to_string(),
+            }
+        }
+    });
+}
+
+fn show_present_module_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    egui::Grid::new("pdfchef-present-grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+        ui.label(tl!("Slide Transition (/Trans):"));
+        craft_ui::ComboBox::from_id_salt("pdfchef-transition-combo")
+            .selected_text(&app.pdfchef.transition_style)
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                for st in TRANSITION_STYLES {
+                    if ui.selectable_label(app.pdfchef.transition_style == st, st).clicked() {
+                        app.pdfchef.transition_style = st.to_string();
+                    }
+                }
+            });
+        ui.end_row();
+        ui.label(tl!("Auto-Advance (/Dur):"));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut app.pdfchef.auto_advance_on, tl!("Enable"));
+            ui.add_enabled(app.pdfchef.auto_advance_on, egui::Slider::new(&mut app.pdfchef.auto_advance_sec, 1.0..=60.0).suffix(" s"));
+        });
+        ui.end_row();
+        ui.label(tl!("PDFChef C++ Binary Path:"));
+        ui.add_sized(vec2(260.0, 22.0), egui::TextEdit::singleline(&mut app.pdfchef.module_path));
+        ui.end_row();
+    });
+
+    ui.add_space(6.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(RichText::new(tl!("Apply Presentation Mode")).strong()).clicked() {
+            let op = PdfChefOp::PresentationMode {
+                transition_style: app.pdfchef.transition_style.clone(),
+                auto_advance_sec: app.pdfchef.auto_advance_on.then_some(app.pdfchef.auto_advance_sec),
+            };
+            let tr_name = app.pdfchef.transition_style.clone();
+            apply_op_to_active(app, op, format!("Applied PresentationMode (`{tr_name}` transitions + FullScreen initial view)."));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if ui.button(tl!("Inspect C++ Module (Zero-JIT)")).clicked() {
+            let path = app.pdfchef.module_path.trim().to_string();
+            if path.is_empty() {
+                app.pdfchef.status = "Enter a path to PDFCore.dll / PDFMerger.dll / libPDFCore.dylib.".to_string();
+            } else {
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        let hint = std::path::Path::new(&path).file_name().and_then(|n| n.to_str());
+                        match inspect_pdfchef_module(&bytes, hint) {
+                            Ok(sum) => {
+                                app.pdfchef.status = format!(
+                                    "{} ({:?}) · category={} · RTTI classes={}",
+                                    sum.identifier,
+                                    sum.arch,
+                                    sum.module_category,
+                                    sum.rtti_classes.len()
+                                );
+                            }
+                            Err(e) => app.pdfchef.status = e,
+                        }
+                    }
+                    Err(e) => app.pdfchef.status = format!("{path}: {e}"),
+                }
+            }
+        }
+    });
+}
+
+/// Builds a compact, spec-valid uncompressed RGBA PNG signature stamp (`64 x 20`) with a dark navy
+/// border and signature stroke in pure Rust (zero external file dependency).
+fn build_signature_badge_png() -> Vec<u8> {
+    const W: u32 = 64;
+    const H: u32 = 20;
+    let mut raw = Vec::with_capacity((H as usize) * (1 + (W as usize) * 4));
+    for y in 0..H {
+        raw.push(0); // filter: None
+        for x in 0..W {
+            let border = x == 0 || x == W - 1 || y == 0 || y == H - 1;
+            let wave_y = 10i32 + (((x as i32 * 3) % 7) - 3);
+            let stroke = (4..60).contains(&x) && ((y as i32 - wave_y).abs() <= 1 || y == 15);
+            if border || stroke {
+                raw.extend_from_slice(&[18, 56, 132, 240]);
+            } else {
+                raw.extend_from_slice(&[246, 250, 255, 220]);
+            }
+        }
+    }
+
+    // Store raw scanlines in a valid zlib stored-deflate stream (`CMF=0x78, FLG=0x01`).
+    let mut zlib = Vec::with_capacity(raw.len() + 16);
+    zlib.extend_from_slice(&[0x78, 0x01]);
+    let chunks: Vec<&[u8]> = raw.chunks(65_535).collect();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = idx + 1 == chunks.len();
+        zlib.push(u8::from(is_last));
+        let len = chunk.len() as u16;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&(!len).to_le_bytes());
+        zlib.extend_from_slice(chunk);
+    }
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+
+    let mut png = Vec::with_capacity(zlib.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&W.to_be_bytes());
+    ihdr.extend_from_slice(&H.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+    write_png_chunk(&mut png, *b"IHDR", &ihdr);
+    write_png_chunk(&mut png, *b"IDAT", &zlib);
+    write_png_chunk(&mut png, *b"IEND", &[]);
+    png
+}
+
+fn write_png_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(&kind);
+    out.extend_from_slice(data);
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in kind.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if (crc & 1) != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    out.extend_from_slice(&(!crc).to_be_bytes());
+}
+
+fn adler32(data: &[u8]) -> u32 {
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    for &byte in data {
+        a = (a + u32::from(byte)) % 65_521;
+        b = (b + a) % 65_521;
+    }
+    (b << 16) | a
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pdfchef_studio_window_workflow_commands_and_rpc_work_end_to_end() {
+        let mut app = PdfCraftApp::new();
+        assert!(!app.pdfchef.open);
+
+        // 1. `--workflow pdfchef-studio` opens PDFChef Studio and enters Edit mode.
+        app.set_option("workflow", "pdfchef-studio").unwrap();
+        assert!(app.pdfchef.open);
+        assert_eq!(app.pdfchef.tab, 0);
+
+        // 2. Toggle via `pdfchef.studio` registered command.
+        assert!(app.execute("pdfchef.studio"));
+        assert!(!app.pdfchef.open);
+        assert!(app.execute("pdfchef.studio"));
+        assert!(app.pdfchef.open);
+
+        // 3. Control RPC `pdfchef.createBlank` opens a live PDF tab, and `pdfchef.applyOp` mutates it.
+        let created = execute_control_rpc(&mut app, "pdfchef.createBlank", &json!({ "pages": 2, "name": "Deck.pdf" })).unwrap();
+        let doc_id = created["docId"].as_u64().unwrap();
+        assert_eq!(app.views.len(), 1);
+
+        let rotated = execute_control_rpc(
+            &mut app,
+            "pdfchef.applyOp",
+            &json!({ "docId": doc_id, "op": "rotatePages", "pages": [0], "degrees": 90 }),
+        )
+        .unwrap();
+        assert_eq!(rotated["pages"], 2);
+
+        // 4. Headless egui pass across all 4 PDFChef Studio tabs + signature PNG validation.
+        let sig_png = build_signature_badge_png();
+        assert!(sig_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+        let ctx = egui::Context::default();
+        for tab in 0..=3u8 {
+            app.pdfchef.tab = tab;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let c = ui.ctx().clone();
+                show(&mut app, &c);
+            });
+            out.textures_delta.clear();
+        }
+        assert!(app.pdfchef.open);
+    }
+}

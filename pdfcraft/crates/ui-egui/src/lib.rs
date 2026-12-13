@@ -865,4 +865,8 @@ pub struct PdfCraftApp {
     pub pending_window: Option<viewer_prefs::PendingWindow>,
     /// An absolute GoToR target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
+    /// Movable PDFChef Studio floating window state.
+    pub pdfchef: pdfchef_ui::PdfChefStudioState,
 }
+
+pub mod pdfchef_ui;

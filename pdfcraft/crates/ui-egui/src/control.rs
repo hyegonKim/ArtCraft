@@ -243,6 +243,10 @@ pub(crate) trait Host {
     fn set(&mut self, key: &str, value: &str) -> Reply;
     /// Open a document path requested through the control channel.
     fn open(&mut self, path: &str) -> Reply;
+    /// Execute a `pdfchef.*` workflow RPC command against the session and UI views.
+    fn pdfchef(&mut self, method: &str, _params: &Value) -> Reply {
+        Err(format!("unsupported method {method}"))
+    }
     /// Request application exit; returns whether it closed without asking for confirmation.
     fn quit(&mut self, ctx: &egui::Context) -> bool;
 

@@ -825,6 +825,9 @@ impl PdfCraftApp {
             "redact.clear" => {
                 self.apply_edit(Edit::ClearRedactions);
             }
+            "pdfchef.studio" => {
+                self.pdfchef.open = !self.pdfchef.open;
+            }
             _ => return None,
         }
         Some(true)

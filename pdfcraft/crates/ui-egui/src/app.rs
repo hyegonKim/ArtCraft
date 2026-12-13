@@ -333,6 +333,7 @@ impl PdfCraftApp {
             boxes_draft: Default::default(),
             marks_draft: Default::default(),
             unmarked_page: Default::default(),
+            pdfchef: Default::default(),
             export_draft: Default::default(),
             export_status: None,
             signature: None,

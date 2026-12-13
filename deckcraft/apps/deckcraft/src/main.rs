@@ -319,19 +319,48 @@ fn main() -> eframe::Result {
                 let rx = control_server::start(port, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
+            let is_slideshow_wf = workflow
+                .as_deref()
+                .is_some_and(|w| matches!(w, "movavi-slideshow" | "slideshow" | "slideshow-wizard"));
+            let (slideshow_imgs, open_files): (Vec<String>, Vec<String>) = if !sample && is_slideshow_wf {
+                files.into_iter().partition(|p| {
+                    std::path::Path::new(p)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"))
+                })
+            } else {
+                (Vec::new(), files)
+            };
             if sample && let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
                 log::error!("sample: {e}");
-            } else if !sample
-                && files.is_empty()
-                && workflow.as_deref().is_some_and(|w| matches!(w, "movavi-slideshow" | "slideshow" | "slideshow-wizard"))
-            {
-                match app.session.execute("movavi.buildSlideshow", &serde_json::json!({})) {
+            } else if !sample && is_slideshow_wf && open_files.is_empty() {
+                let mut params = serde_json::json!({});
+                if !slideshow_imgs.is_empty() {
+                    let mut slides = Vec::new();
+                    for img_path in &slideshow_imgs {
+                        if let Ok(bytes) = std::fs::read(img_path) {
+                            let title = std::path::Path::new(img_path)
+                                .file_stem()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| "Slide".to_string());
+                            slides.push(serde_json::json!({
+                                "title": title,
+                                "pictureBase64": encode_base64_std(&bytes),
+                            }));
+                        }
+                    }
+                    if !slides.is_empty() {
+                        params["slides"] = serde_json::Value::Array(slides);
+                    }
+                }
+                match app.session.execute("movavi.buildSlideshow", &params) {
                     Ok(_) => app.set_status("Movavi Slideshow Wizard ready (120 BPM beat-synced transitions)".to_string()),
                     Err(e) => log::error!("movavi.buildSlideshow: {e}"),
                 }
             }
             // A .ppsx opened last starts its slide show (#862).
-            for (f, e) in app.open_from_system(&files) {
+            for (f, e) in app.open_from_system(&open_files) {
                 log::error!("{f}: {e}");
             }
             if show {
@@ -344,6 +373,22 @@ fn main() -> eframe::Result {
             )))
         }),
     )
+}
+
+fn encode_base64_std(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3F) as usize] as char } else { '=' });
+    }
+    out
 }
 
 #[cfg(test)]

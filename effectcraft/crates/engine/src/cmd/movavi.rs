@@ -3,22 +3,35 @@
 
 use std::path::Path;
 
+use effectcraft_color::Label;
+use effectcraft_project::{ItemKind, Solid};
 use serde_json::{Value, json};
 
-use super::{CommandSpec, bad, str_p};
-use crate::{Result, Session, query};
+use super::{CommandSpec, always, bad, str_p};
+use crate::{Result, Session, cmd, query};
 
 const MAX_PACK_BYTES: u64 = 256 << 20;
 const MAX_ENTRY_BYTES: usize = 64 << 20;
 const MAX_TOTAL_UNPACKED: usize = 256 << 20;
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![query!(
-        "movavi.inspectPack",
-        "Inspect Movavi Pack",
-        "{path? | base64?, fileName?}",
-        inspect_pack
-    )]
+    vec![
+        query!(
+            "movavi.inspectPack",
+            "Inspect Movavi Pack",
+            "{path? | base64?, fileName?}",
+            inspect_pack
+        ),
+        cmd!(
+            "movavi.importPack",
+            "Movavi Effect Pack (.mpack)...",
+            ["File", "Import"],
+            None,
+            "{path? | base64?, fileName?}",
+            always,
+            import_pack
+        ),
+    ]
 }
 
 fn inspect_pack(s: &mut Session, p: &Value) -> Result<Value> {
@@ -122,6 +135,69 @@ fn inspect_pack(s: &mut Session, p: &Value) -> Result<Value> {
         "titles": titles,
         "audio": audio,
         "movaviSymbols": native_symbols,
+    }))
+}
+
+fn import_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.importPack";
+    let info = inspect_pack(s, p)?;
+    if info["kind"].as_str() != Some("mpack") {
+        return Err(bad(CMD, "expected a Movavi `.mpack` archive (use `effect.plugins.load` for native plug-ins)"));
+    }
+    let pack_id = info["id"].as_str().unwrap_or("movavi-pack").to_string();
+    let title = info["title"].as_str().unwrap_or("Movavi Pack").to_string();
+    let category = info["category"].as_str().unwrap_or("bundle").to_string();
+
+    let (comp_w, comp_h) = s.active_comp().map_or((1920, 1080), |c| (c.width.max(16), c.height.max(16)));
+    let mut specs: Vec<(String, Label, [f32; 3])> = Vec::new();
+    for (key, prefix, label, color) in [
+        ("luts", "LUT", Label::Cyan, [0.15, 0.55, 0.85]),
+        ("shaders", "FX", Label::Lavender, [0.58, 0.32, 0.86]),
+        ("overlays", "Overlay", Label::Aqua, [0.12, 0.72, 0.68]),
+        ("titles", "Title", Label::Peach, [0.92, 0.58, 0.28]),
+        ("audio", "Audio", Label::SeaFoam, [0.24, 0.76, 0.52]),
+    ] {
+        if let Some(arr) = info.get(key).and_then(Value::as_array) {
+            for entry in arr.iter().filter_map(Value::as_str) {
+                let stem = Path::new(entry).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| entry.to_string());
+                specs.push((format!("[{prefix}] {stem}"), label, color));
+            }
+        }
+    }
+    if specs.is_empty() {
+        specs.push((format!("[Pack] {title}"), Label::Cyan, [0.15, 0.55, 0.85]));
+    }
+
+    let folder_name = format!("Movavi Pack: {title}");
+    let (folder_id, item_ids) = s.edit("Import Movavi Pack", None, |proj, st| {
+        let folder = proj.add_item(&folder_name, Label::Yellow, None, ItemKind::Folder);
+        let mut created = Vec::with_capacity(specs.len());
+        for (item_name, lbl, rgb) in &specs {
+            let id = proj.add_item(
+                item_name,
+                *lbl,
+                Some(folder),
+                ItemKind::Solid(Solid {
+                    color: *rgb,
+                    width: comp_w,
+                    height: comp_h,
+                    pixel_aspect: 1.0,
+                }),
+            );
+            created.push(id.0);
+        }
+        st.project_selection = vec![folder];
+        Ok((folder.0, created))
+    })?;
+
+    s.toast(format!("Imported {folder_name} ({} item{})", item_ids.len(), if item_ids.len() == 1 { "" } else { "s" }));
+    Ok(json!({
+        "folder": folder_id,
+        "items": item_ids,
+        "itemsImported": specs.len(),
+        "id": pack_id,
+        "title": title,
+        "category": category,
     }))
 }
 
@@ -403,6 +479,22 @@ mod tests {
         assert_eq!(res["shaders"], json!(["shaders/chromatic_glitch.frag"]));
         assert_eq!(res["overlays"], json!(["overlays/light_leak_01.webm"]));
         assert_eq!(res["audio"], json!(["audio/glitch_whoosh.wav"]));
+
+        // Undoable `movavi.importPack` creates a categorized folder + items in one undo step
+        let count_before = s.project.items.len();
+        let imp = s
+            .execute(
+                "movavi.importPack",
+                json!({
+                    "base64": encode_base64(&mpack),
+                    "fileName": "cyberpunk_fx.mpack",
+                }),
+            )
+            .unwrap();
+        assert_eq!(imp["itemsImported"], 4);
+        assert_eq!(s.project.items.len(), count_before + 5, "1 folder + 4 pack items");
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.items.len(), count_before);
 
         // Synthetic cross-platform native Movavi EffectsOgl DLL/Mach-O symbol inspection
         let mut dll = b"MZ\x90\x00".to_vec();

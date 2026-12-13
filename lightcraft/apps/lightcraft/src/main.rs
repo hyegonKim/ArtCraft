@@ -426,13 +426,21 @@ fn main() -> eframe::Result {
                     p.pending_import = files;
                     app.library_problem = Some(p);
                 } else if !files.is_empty() {
+                    let (mpacks, photo_files): (Vec<String>, Vec<String>) =
+                        files.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
+                    if !mpacks.is_empty() {
+                        let _ = app.session.execute("profile.import", &serde_json::json!({ "paths": mpacks }));
+                        let _ = app.session.execute("preset.import", &serde_json::json!({ "paths": mpacks }));
+                    }
                     // listed and read on the import worker once the window shows (issue #374: never
                     // here, before the first frame, where a large folder kept the window from
                     // appearing)
-                    if let Err(e) = lightcraft_ui_egui::import::start_paths(&mut app, files) {
-                        log::warn!("import at launch: {e}");
+                    if !photo_files.is_empty() {
+                        if let Err(e) = lightcraft_ui_egui::import::start_paths(&mut app, photo_files) {
+                            log::warn!("import at launch: {e}");
+                        }
+                        app.ui.view = lightcraft_ui_egui::state::ViewMode::PhotoGrid;
                     }
-                    app.ui.view = lightcraft_ui_egui::state::ViewMode::PhotoGrid;
                 }
                 if let Some(view) = workflow.as_deref().and_then(launch::workflow_view) {
                     app.ui.view = view;
