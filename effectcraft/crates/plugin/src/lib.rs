@@ -127,15 +127,16 @@ pub fn is_openfx_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     false
 }
 
-/// Whether `bytes` (or `file_hint`) identifies a VapourSynth R4 (`VapourSynthPluginInit2`) C/C++ video filter DLL.
+/// Whether `bytes` (or `file_hint`) identifies a VapourSynth R4 (`VapourSynthPluginInit2`) or
+/// Movavi C++ video filter module (`MovaviModule`, including `.craftpkg` portable bundles).
 pub fn is_vapoursynth_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     if let Ok(desc) = native_vm::inspect_plugin_binary(bytes, file_hint) {
-        return desc.plugin_format == native_vm::PluginFormat::VapourSynth
+        return matches!(desc.plugin_format, native_vm::PluginFormat::VapourSynth | native_vm::PluginFormat::MovaviModule)
             || desc.exported_symbols.iter().any(|s| s == "VapourSynthPluginInit2" || s == "_VapourSynthPluginInit2");
     }
     file_hint.is_some_and(|hint| {
         let lower = hint.trim().to_ascii_lowercase();
-        lower.ends_with(".vpydll") || lower.contains("vapoursynth")
+        lower.ends_with(".vpydll") || lower.contains("vapoursynth") || lower.contains("movavi") || lower.contains("effectsogl")
     })
 }
 

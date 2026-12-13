@@ -143,21 +143,34 @@ fn movavi_studio(app: &mut SoundApp, ctx: &egui::Context) {
     if !open {
         return;
     }
-    egui::Window::new("Movavi Audio Studio").open(&mut open).default_size(vec2(470.0, 340.0)).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut app.ui.movavi_studio_tab, 0, "1-Click Denoise");
-            ui.selectable_value(&mut app.ui.movavi_studio_tab, 1, "Voice Changer");
-            ui.selectable_value(&mut app.ui.movavi_studio_tab, 2, "Beat & .mpack");
-            ui.selectable_value(&mut app.ui.movavi_studio_tab, 3, "Duck, Sync & EQ");
-        });
+    let layout = app.tablet_gestures.responsive_layout(ctx.content_rect().size());
+    let win = craft_tablet_host::configure_studio_window(egui::Window::new("Movavi Audio Studio"), ctx, &app.tablet_gestures, 540.0);
+    win.open(&mut open).show(ctx, |ui| {
+        let bar = craft_tablet_host::touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.ui.tablet_mode);
+        if bar.undo {
+            let _ = app.run("edit.undo", json!({}));
+        } else if bar.redo {
+            let _ = app.run("edit.redo", json!({}));
+        }
         ui.separator();
 
-        match app.ui.movavi_studio_tab {
+        let mut tab = app.ui.movavi_studio_tab.min(4);
+        craft_tablet_host::touch_tab_strip(
+            ui,
+            &mut tab,
+            &["1-Click Denoise", "Voice Changer", "Beat & .mpack", "Duck, Sync & EQ", "Plug-ins & Touch"],
+            app.tablet_gestures.is_touch_mode_active(),
+        );
+        app.ui.movavi_studio_tab = tab;
+        ui.separator();
+
+        egui::ScrollArea::vertical().id_salt("sc_movavi_body").auto_shrink([false, true]).show(ui, |ui| match app.ui.movavi_studio_tab {
             0 => show_movavi_denoise_tab(app, ui),
             1 => show_movavi_voice_tab(app, ui),
             2 => show_movavi_beats_tab(app, ui),
-            _ => show_movavi_duck_sync_eq_tab(app, ui),
-        }
+            3 => show_movavi_duck_sync_eq_tab(app, ui),
+            _ => show_movavi_plugins_touch_tab(app, ui, layout),
+        });
 
         if !app.ops.movavi_status.is_empty() {
             ui.separator();
@@ -279,7 +292,10 @@ fn show_movavi_beats_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
             let path = app.ops.movavi_mpack_path.trim().to_string();
             let res = app.run("audio.importMovaviPack", json!({ "path": path }));
             app.ops.movavi_status = match res {
-                Ok(v) => format!("Imported {} audio clip(s) from .mpack", v["importedClips"].as_u64().unwrap_or(0)),
+                Ok(v) => format!(
+                    "Imported {} audio clip(s) from .mpack",
+                    v["importedSounds"].as_u64().or_else(|| v["importedClips"].as_u64()).unwrap_or(0)
+                ),
                 Err(e) => e,
             };
         }
@@ -328,6 +344,75 @@ fn show_movavi_duck_sync_eq_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
         if ui.button("Undo").clicked() {
             let _ = app.run("edit.undo", json!({}));
+        }
+    });
+}
+
+fn show_movavi_plugins_touch_tab(app: &mut SoundApp, ui: &mut egui::Ui, layout: craft_tablet_host::ResponsiveLayout) {
+    ui.label(
+        egui::RichText::new(format!(
+            "Layout: {} · Zero-JIT W^X AudioDllHost (`FiltersSpeex.dll` / `.craftpkg` / `.clap`)",
+            layout.badge()
+        ))
+        .strong(),
+    );
+    ui.label(
+        egui::RichText::new(
+            "Touch Gestures: 2-finger tap Undo · 3-finger tap Redo · Pinch Zoom · 2-finger Pan · Long-Press Studio · 3-finger Swipe Tabs/Scrub",
+        )
+        .small()
+        .color(Tokens::current().counter_text),
+    );
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(egui::RichText::new("Inspect FiltersSpeex (W^X)").strong()).clicked() {
+            let res = app.run("audio.movaviInspectPlugin", json!({ "sample": "FiltersSpeex.dll" }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "W^X Plug-in `{}` ({}) ready · {} bytes",
+                    v["name"].as_str().unwrap_or("FiltersSpeex"),
+                    v["id"].as_str().unwrap_or("clap"),
+                    v["byteLen"].as_u64().unwrap_or(0),
+                ),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Apply Movavi Audio Plug-in (W^X)").clicked() {
+            let res = app.run("audio.movaviApplyPlugin", json!({ "sample": "FiltersSpeex.dll", "mix": app.ops.movavi_voice_mix * 100.0 }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "Applied W^X `{}` to {} clip(s)",
+                    v["plugin"].as_str().unwrap_or("FiltersSpeex.dll"),
+                    v["processedClips"].as_u64().unwrap_or(0),
+                ),
+                Err(e) => e,
+            };
+        }
+    });
+    ui.separator();
+    ui.label(egui::RichText::new("Movavi Bazaar Offline Starter Packs (Mobile & Pad Ready)").strong());
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Install Podcast Stingers & SFX (.mpack)").clicked() {
+            let res = app.run("audio.movaviInstallBazaarPack", json!({ "packId": "bazaar.podcast_sfx" }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "Installed `{}` ({} sound(s))",
+                    v["packTitle"].as_str().unwrap_or("Podcast SFX"),
+                    v["importedSounds"].as_u64().unwrap_or(0),
+                ),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Install Cinematic Whooshes (.mpack)").clicked() {
+            let res = app.run("audio.movaviInstallBazaarPack", json!({ "packId": "bazaar.cinematic_whooshes" }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "Installed `{}` ({} sound(s))",
+                    v["packTitle"].as_str().unwrap_or("Cinematic Whooshes"),
+                    v["importedSounds"].as_u64().unwrap_or(0),
+                ),
+                Err(e) => e,
+            };
         }
     });
 }
@@ -674,7 +759,7 @@ mod tests {
         assert_eq!(app.ui.movavi_studio_tab, 1);
 
         let ctx = egui::Context::default();
-        for tab in 0..=2u8 {
+        for tab in 0..=4u8 {
             app.ui.movavi_studio_tab = tab;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let c = ui.ctx().clone();

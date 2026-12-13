@@ -936,7 +936,25 @@ impl LauncherUi {
         let dropped_path = ctx.input(|i| {
             i.raw.dropped_files.iter().find_map(|f| {
                 let s = f.path().to_string_lossy().into_owned();
-                (!s.is_empty()).then_some(s)
+                if !s.is_empty() {
+                    return Some(s);
+                }
+                if let Ok(bytes) = f.bytes()
+                    && !bytes.is_empty()
+                {
+                    let virtual_name = match craft_tablet_host::classify_mobile_payload("", &bytes) {
+                        craft_tablet_host::MobileDroppedPayloadKind::MovaviEffectsPack => "mobile_drop.mpack",
+                        craft_tablet_host::MobileDroppedPayloadKind::PortablePluginPackage => "mobile_drop.craftpkg",
+                        craft_tablet_host::MobileDroppedPayloadKind::PdfDocument => "mobile_drop.pdf",
+                        craft_tablet_host::MobileDroppedPayloadKind::WordDocument => "mobile_drop.docx",
+                        craft_tablet_host::MobileDroppedPayloadKind::PhotoDocument => "mobile_drop.psd",
+                        craft_tablet_host::MobileDroppedPayloadKind::SoundSession => "mobile_drop.scraft",
+                        craft_tablet_host::MobileDroppedPayloadKind::FilmCraftProject => "mobile_drop.fcproj",
+                        craft_tablet_host::MobileDroppedPayloadKind::MediaAsset => "mobile_drop.mp4",
+                    };
+                    return Some(virtual_name.to_string());
+                }
+                None
             })
         });
         if let Some(dropped) = dropped_path {
@@ -994,6 +1012,7 @@ impl LauncherUi {
         self.dialogs(&ctx, host);
         self.flush_actions();
         self.draw_toasts(&ctx);
+        self.tablet_gestures.paint_gesture_hud(&ctx, now);
         if host.title_bar() == TitleBar::Custom {
             crate::widgets::window_edges(&ctx);
         }

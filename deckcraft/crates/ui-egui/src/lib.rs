@@ -26,6 +26,7 @@ pub mod i18n;
 pub mod icons;
 pub mod media;
 pub mod menus;
+pub mod movavi_touch;
 pub mod opening;
 pub mod presenter;
 pub mod ribbon;
@@ -33,6 +34,7 @@ pub mod settings;
 pub mod show;
 pub mod sorter;
 pub mod status;
+pub mod tablet_host;
 pub mod textures;
 pub mod theme;
 pub mod toast;
@@ -373,6 +375,8 @@ pub struct SlideApp {
     /// keyed by viewport so a request or completion stamped for another viewport is never bound;
     /// render-only child viewports are rejected before they can create or overwrite an entry.
     ime_reset: HashMap<egui::ViewportId, ImeResetPhase>,
+    pub tablet_gestures: tablet_host::TabletGestureRecognizer,
+    pub movavi_touch: movavi_touch::DeckTouchState,
 }
 
 /// The platform's in-progress IME composition, as far as this editor tracks it.

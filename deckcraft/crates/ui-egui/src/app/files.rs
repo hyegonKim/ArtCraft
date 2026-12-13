@@ -88,6 +88,8 @@ fn open_command(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
     if is_presentation_name(&lower) {
         Some("file.openBytes")
+    } else if lower.ends_with(".mpack") {
+        Some("movavi.importPack")
     } else if lower.ends_with(".txt") || lower.ends_with(".md") || lower.ends_with(".rtf") {
         Some("slide.fromOutline")
     } else {
@@ -96,11 +98,14 @@ fn open_command(name: &str) -> Option<&'static str> {
 }
 
 /// A drop has no requested operation, so the name and bytes decide: a presentation opens,
-/// then a recognised picture, sound or video is inserted, then an outline becomes slides.
+/// a Movavi `.mpack` bundle imports slides, then a recognised picture, sound or video is inserted.
 fn infer_command(name: &str, bytes: &[u8]) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
     if is_presentation_name(&lower) {
         return Some("file.openBytes");
+    }
+    if lower.ends_with(".mpack") {
+        return Some("movavi.importPack");
     }
     let ct = deckcraft_engine::cmd::insert::content_type(name, bytes);
     if ct.starts_with("image/") {

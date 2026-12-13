@@ -119,6 +119,8 @@ impl SlideApp {
             ime_settles_seen: 0,
             ime_interrupt_pending: false,
             ime_reset: HashMap::new(),
+            tablet_gestures: Default::default(),
+            movavi_touch: Default::default(),
         }
     }
 
@@ -299,6 +301,7 @@ impl SlideApp {
             self.requeue_injected_synthetic();
             return;
         }
+        crate::movavi_touch::tick_tablet_gestures(self, &ctx);
         let t0 = now_ms();
         let t = theme::Tokens::get(&ctx);
         toast::note_missing_fonts(self);
@@ -371,6 +374,7 @@ impl SlideApp {
         }
         self.drain_requests();
         doc_window::show(self, &ctx);
+        self.tablet_gestures.paint_gesture_hud(&ctx, ctx.input(|i| i.time));
         self.perf.frame_ms = now_ms() - t0;
         self.ui_end(&ctx);
     }

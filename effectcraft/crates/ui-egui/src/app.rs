@@ -125,6 +125,8 @@ impl EffectcraftApp {
             template_thumbs: Default::default(),
             template_list: None,
             updates_rt: updates_ui::Runtime::default(),
+            tablet_gestures: Default::default(),
+            movavi_ui: Default::default(),
         }
         .with_ui_commands()
     }

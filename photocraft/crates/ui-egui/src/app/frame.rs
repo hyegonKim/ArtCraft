@@ -47,6 +47,7 @@ impl PhotocraftApp {
         }
         self.frame += 1;
         let now = ctx.input(|i| i.time);
+        self.tablet_gestures.set_mode_pref(self.ui.movavi.tablet_mode);
         let tablet_actions = ctx.input(|i| self.tablet_gestures.ingest_egui_events(&i.events, now));
         let want_touch = self.tablet_gestures.is_touch_mode_active();
         if want_touch != self.tablet_touch_applied {
@@ -65,7 +66,26 @@ impl PhotocraftApp {
                 craft_tablet_host::TabletGestureAction::Redo => {
                     let _ = self.run("edit.redo", serde_json::json!({}));
                 }
-                _ => {}
+                craft_tablet_host::TabletGestureAction::PinchZoom { factor, .. } => {
+                    if factor > 1.09 {
+                        let _ = self.run("view.zoomIn", serde_json::json!({}));
+                    } else if factor < 0.91 {
+                        let _ = self.run("view.zoomOut", serde_json::json!({}));
+                    }
+                }
+                craft_tablet_host::TabletGestureAction::LongPress { .. } => {
+                    self.ui.movavi.studio_open = true;
+                }
+                craft_tablet_host::TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
+                    self.ui.movavi.split_wipe.enabled = true;
+                    let cur = self.ui.movavi.split_wipe.clamped_split();
+                    let next = match dir {
+                        craft_tablet_host::SwipeDirection::Left => (cur - 0.2).clamp(0.1, 0.9),
+                        craft_tablet_host::SwipeDirection::Right => (cur + 0.2).clamp(0.1, 0.9),
+                    };
+                    self.ui.movavi.split_wipe.set_split(next);
+                }
+                craft_tablet_host::TabletGestureAction::TwoFingerPan { .. } => {}
             }
         }
         let dt = (now - self.last_frame_time) as f32;
@@ -148,8 +168,38 @@ impl PhotocraftApp {
         crate::file_open::log_drag_over(ctx, hovering);
         let dropped = ctx.input(|i| i.raw.dropped_files.clone());
         if !dropped.is_empty() {
-            let at = self.cursor_pos(ctx);
-            self.open_dropped(ctx, dropped, at);
+            let mut remaining = Vec::with_capacity(dropped.len());
+            for handle in dropped {
+                if !handle.path().exists()
+                    && let Ok(bytes) = handle.bytes()
+                    && !bytes.is_empty()
+                {
+                    let name = handle
+                        .path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| "mobile_drop.mpack".to_string());
+                    if crate::movavi_ui::is_package_or_plugin_drop(&name, &bytes) {
+                        match crate::movavi_ui::ingest_mobile_bytes(self, &name, &bytes) {
+                            Ok(()) => {
+                                self.ui.status = format!("Installed `{name}` ({} bytes)", bytes.len());
+                                self.ui.status_error = false;
+                            }
+                            Err(e) => {
+                                self.ui.status = e;
+                                self.ui.status_error = true;
+                            }
+                        }
+                        continue;
+                    }
+                }
+                remaining.push(handle);
+            }
+            if !remaining.is_empty() {
+                let at = self.cursor_pos(ctx);
+                self.open_dropped(ctx, remaining, at);
+            }
             // Files dragged in from another app's window: PhotoCraft comes to the front and takes
             // the keyboard, as Photoshop does, instead of staying behind the source (#5687).
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -400,6 +450,9 @@ impl PhotocraftApp {
         canvas::extra_windows(self, &ctx);
         notices::show(self, &ctx);
         updates_ui::show(self, &ctx);
+        crate::movavi_ui::show_studio(self, &ctx);
+        let hud_now = ctx.input(|i| i.time);
+        self.tablet_gestures.paint_gesture_hud(&ctx, hud_now);
         gpu_status::show_fallback(self, &ctx);
         kys_import::show_offer(self, &ctx);
         if self.titlebar_modal_drag(chrome) {

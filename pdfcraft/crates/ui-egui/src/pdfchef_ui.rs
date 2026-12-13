@@ -9,12 +9,16 @@ use std::sync::Arc;
 
 use egui::{RichText, vec2};
 use pdfcraft_engine::pdfchef::{
-    PdfChefOp, build_edit_for_op, execute_pdfchef_command, inspect_pdfchef_module, pdfchef_create_from_text, pdfchef_export_text,
-    pdfchef_extract_pages, pdfchef_images_to_pdf, pdfchef_merge, pdfchef_pdf_to_images, pdfchef_search_text,
+    PdfChefOp, build_bazaar_stamp_pack_edit, build_edit_for_op, execute_pdfchef_command, inspect_pdfchef_module, pdfchef_create_from_text,
+    pdfchef_export_text, pdfchef_extract_pages, pdfchef_images_to_pdf, pdfchef_merge, pdfchef_pdf_to_images, pdfchef_search_text,
+    synthesize_sample_pdfcore_pe64,
 };
 use serde_json::{Value, json};
 
 use crate::PdfCraftApp;
+use crate::tablet_host::{
+    SwipeDirection, TabletGestureAction, TabletModePref, apply_touch_style, configure_studio_window, cycle_tab, touch_quick_bar, touch_tab_strip,
+};
 
 const TRANSITION_STYLES: [&str; 7] = ["Fade", "Push", "Wipe", "Split", "Cover", "Uncover", "Dissolve"];
 
@@ -23,6 +27,8 @@ const TRANSITION_STYLES: [&str; 7] = ["Fade", "Push", "Wipe", "Split", "Cover", 
 pub struct PdfChefStudioState {
     pub open: bool,
     pub tab: u8,
+    pub tablet_mode: TabletModePref,
+    pub touch_style_applied: bool,
     pub page_width_pt: f64,
     pub page_height_pt: f64,
     pub blank_pages: usize,
@@ -52,6 +58,8 @@ impl Default for PdfChefStudioState {
         Self {
             open: false,
             tab: 0,
+            tablet_mode: TabletModePref::Auto,
+            touch_style_applied: false,
             page_width_pt: 612.0,
             page_height_pt: 792.0,
             blank_pages: 1,
@@ -78,40 +86,151 @@ impl Default for PdfChefStudioState {
     }
 }
 
-/// Draws the movable **PDFChef Studio** window when `app.pdfchef.open` is `true`.
+/// Processes multi-touch & stylus gestures (`2-finger tap Undo`, `3-finger tap Redo`, `PinchZoom`
+/// on active PDF view, `LongPress` -> PDFChef Studio, `3-finger swipe` -> Studio tabs or PDF page
+/// navigation) and in-memory Mobile/Pad C++ binary module drops.
+pub fn tick_tablet_gestures(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    app.tablet_gestures.set_mode_pref(app.pdfchef.tablet_mode);
+    let actions = ctx.input(|i| app.tablet_gestures.ingest_egui_events(&i.events, i.time));
+    let want_touch = app.tablet_gestures.is_touch_mode_active();
+    if want_touch != app.pdfchef.touch_style_applied {
+        if want_touch {
+            let dark = ctx.global_style().visuals.dark_mode;
+            apply_touch_style(ctx, app.tablet_gestures.form_factor(), dark);
+        } else {
+            crate::theme::apply(ctx, app.theme);
+        }
+        app.pdfchef.touch_style_applied = want_touch;
+    }
+
+    for act in actions {
+        match act {
+            TabletGestureAction::Undo => {
+                let _ = app.execute("edit.undo");
+            }
+            TabletGestureAction::Redo => {
+                let _ = app.execute("edit.redo");
+            }
+            TabletGestureAction::PinchZoom { factor, .. } => {
+                if let Some(i) = app.active
+                    && let Some(view) = app.views.get_mut(i)
+                {
+                    view.zoom = (view.zoom * factor).clamp(0.08, 64.0);
+                    view.fit = crate::canvas::Fit::None;
+                }
+            }
+            TabletGestureAction::TwoFingerPan { .. } => {}
+            TabletGestureAction::LongPress { .. } => {
+                app.pdfchef.open = true;
+            }
+            TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
+                if app.pdfchef.open {
+                    cycle_tab(&mut app.pdfchef.tab, 4, dir);
+                } else if let Some(i) = app.active
+                    && let Some(view) = app.views.get_mut(i)
+                    && let Some(doc) = app.session.get(view.id)
+                {
+                    let count = doc.info.pages.len();
+                    if count > 0 {
+                        let next = match dir {
+                            SwipeDirection::Right => view.current.saturating_sub(1),
+                            SwipeDirection::Left => (view.current + 1).min(count - 1),
+                        };
+                        view.current = next;
+                        view.goto = Some((next, 0.0));
+                    }
+                }
+            }
+        }
+    }
+
+    claim_mobile_module_drops(app, ctx);
+}
+
+fn claim_mobile_module_drops(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let claimed: Vec<(String, Vec<u8>)> = ctx.input_mut(|i| {
+        let mut out = Vec::new();
+        let mut keep = Vec::with_capacity(i.raw.dropped_files.len());
+        for f in i.raw.dropped_files.drain(..) {
+            let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let lower = if name.is_empty() { f.path().to_string_lossy().to_ascii_lowercase() } else { name.to_ascii_lowercase() };
+            let is_module = lower.ends_with(".dll") || lower.ends_with(".dylib") || lower.ends_with(".so") || lower.ends_with(".craftpkg");
+            if !f.path().exists()
+                && is_module
+                && let Ok(bytes) = f.bytes()
+                && !bytes.is_empty()
+            {
+                let disp = if name.is_empty() { "PDFCore.dll".to_string() } else { name };
+                out.push((disp, bytes));
+            } else {
+                keep.push(f);
+            }
+        }
+        i.raw.dropped_files = keep;
+        out
+    });
+
+    for (name, bytes) in claimed {
+        match inspect_pdfchef_module(&bytes, Some(&name)) {
+            Ok(sum) => {
+                app.pdfchef.status = format!(
+                    "{} ({:?}) · category={} · RTTI classes={}",
+                    sum.identifier,
+                    sum.arch,
+                    sum.module_category,
+                    sum.rtti_classes.len()
+                );
+                app.pdfchef.open = true;
+                app.pdfchef.tab = 3;
+            }
+            Err(e) => {
+                app.pdfchef.status = e;
+                app.pdfchef.open = true;
+                app.pdfchef.tab = 3;
+            }
+        }
+    }
+}
+
+/// Draws the movable / responsive **PDFChef Studio** window when `app.pdfchef.open` is `true`.
 pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
     if !app.pdfchef.open {
         return;
     }
     let mut open = app.pdfchef.open;
-    egui::Window::new(tl!("PDFChef Studio"))
-        .id(egui::Id::unique("pdfchef_studio_window"))
-        .open(&mut open)
-        .collapsible(true)
-        .resizable(false)
-        .default_width(470.0)
-        .show(ctx, |ui| {
-            ui.set_min_width(450.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut app.pdfchef.tab, 0, tl!("Pages & Edit"));
-                ui.selectable_value(&mut app.pdfchef.tab, 1, tl!("Watermark & Sign"));
-                ui.selectable_value(&mut app.pdfchef.tab, 2, tl!("Merge & Convert"));
-                ui.selectable_value(&mut app.pdfchef.tab, 3, tl!("Present & C++"));
-            });
-            ui.separator();
+    let base = egui::Window::new(tl!("PDFChef Studio")).id(egui::Id::unique("pdfchef_studio_window"));
+    let win = configure_studio_window(base, ctx, &app.tablet_gestures, 500.0);
+    win.open(&mut open).show(ctx, |ui| {
+        let bar = touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.pdfchef.tablet_mode);
+        if bar.undo {
+            let _ = app.execute("edit.undo");
+        } else if bar.redo {
+            let _ = app.execute("edit.redo");
+        }
+        ui.separator();
 
-            match app.pdfchef.tab {
-                0 => show_pages_edit_tab(app, ui),
-                1 => show_watermark_sign_tab(app, ui),
-                2 => show_merge_convert_tab(app, ui),
-                _ => show_present_module_tab(app, ui),
-            }
+        let labels = [
+            tl!("Pages & Edit"),
+            tl!("Watermark & Sign"),
+            tl!("Merge & Convert"),
+            tl!("Present, Plug-ins & Touch"),
+        ];
+        let label_refs: [&str; 4] = [&labels[0], &labels[1], &labels[2], &labels[3]];
+        touch_tab_strip(ui, &mut app.pdfchef.tab, &label_refs, app.tablet_gestures.is_touch_mode_active());
+        ui.separator();
 
-            if !app.pdfchef.status.is_empty() {
-                ui.separator();
-                ui.label(RichText::new(&app.pdfchef.status).small());
-            }
+        egui::ScrollArea::vertical().id_salt("pdfchef_studio_body").auto_shrink([false, true]).show(ui, |ui| match app.pdfchef.tab {
+            0 => show_pages_edit_tab(app, ui),
+            1 => show_watermark_sign_tab(app, ui),
+            2 => show_merge_convert_tab(app, ui),
+            _ => show_present_module_tab(app, ui),
         });
+
+        if !app.pdfchef.status.is_empty() {
+            ui.separator();
+            ui.label(RichText::new(&app.pdfchef.status).small());
+        }
+    });
     app.pdfchef.open = open;
 }
 
@@ -533,6 +652,21 @@ fn show_present_module_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 app.pdfchef.status = "Open a PDF tab first.".to_string();
             }
         }
+        if ui.button(tl!("Probe Sample PDFCore.dll (W^X)")).clicked() {
+            let sample = synthesize_sample_pdfcore_pe64();
+            match inspect_pdfchef_module(&sample, Some("PDFCore.dll")) {
+                Ok(sum) => {
+                    app.pdfchef.status = format!(
+                        "{} ({:?}) · category={} · RTTI classes={}",
+                        sum.identifier,
+                        sum.arch,
+                        sum.module_category,
+                        sum.rtti_classes.len()
+                    );
+                }
+                Err(e) => app.pdfchef.status = e,
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if ui.button(tl!("Inspect C++ Module (Zero-JIT)")).clicked() {
             let path = app.pdfchef.module_path.trim().to_string();
@@ -560,6 +694,35 @@ fn show_present_module_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
         }
     });
+
+    ui.separator();
+    ui.label(RichText::new(tl!("Movavi Bazaar Editorial Stamp Packs & Mobile/Pad Touch UX")).strong());
+    ui.horizontal_wrapped(|ui| {
+        for (pack_id, label) in [
+            ("bazaar.editorial_confidential", "Stamp Bazaar Confidential Pack"),
+            ("bazaar.approved_release", "Stamp Bazaar Approved Pack"),
+            ("bazaar.draft_review", "Stamp Bazaar Draft Review Pack"),
+        ] {
+            if ui.button(label).clicked() {
+                if let Some((_, _, page_count)) = active_doc_page_info(app) {
+                    let (title, batch) = build_bazaar_stamp_pack_edit(&app.session, page_count, pack_id);
+                    if app.apply_edit(batch) {
+                        app.pdfchef.status = format!("Applied `{title}` across {page_count} page(s).");
+                    }
+                } else {
+                    app.pdfchef.status = "Open or create a PDF tab first.".to_string();
+                }
+            }
+        }
+    });
+    let layout = app.tablet_gestures.responsive_layout(ui.ctx().content_rect().size());
+    ui.label(
+        RichText::new(format!(
+            "Layout: {} · 2-finger tap Undo · 3-finger tap Redo · Pinch Zoom · Long-Press Studio · 3-finger Swipe Tabs/Pages",
+            layout.badge()
+        ))
+        .small(),
+    );
 }
 
 /// Builds a compact, spec-valid uncompressed RGBA PNG signature stamp (`64 x 20`) with a dark navy
@@ -685,19 +848,60 @@ mod tests {
         let hits = execute_control_rpc(&mut app, "pdfchef.searchText", &json!({ "docId": txt_id, "query": "Studio" })).unwrap();
         assert_eq!(hits["totalMatches"], 1);
 
-        // 4. Headless egui pass across all 4 PDFChef Studio tabs + signature PNG validation.
+        // 4. Headless egui pass across all 4 PDFChef Studio tabs on both Pad (1024x768) and Mobile (390x844).
         let sig_png = build_signature_badge_png();
         assert!(sig_png.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let ctx = egui::Context::default();
-        for tab in 0..=3u8 {
-            app.pdfchef.tab = tab;
-            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                let c = ui.ctx().clone();
-                show(&mut app, &c);
-            });
-            out.textures_delta.clear();
+        for (size, mode) in [([1024.0_f32, 768.0], TabletModePref::TabletTouch), ([390.0, 844.0], TabletModePref::MobileCompact)] {
+            app.pdfchef.tablet_mode = mode;
+            for tab in 0..=3u8 {
+                app.pdfchef.tab = tab;
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0], size[1]))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let c = ui.ctx().clone();
+                        tick_tablet_gestures(&mut app, &c);
+                        show(&mut app, &c);
+                    },
+                );
+                out.textures_delta.clear();
+            }
         }
         assert!(app.pdfchef.open);
+
+        // 5. Verify 1-tap Page Insert + 2-finger touch Undo on active PDF tab!
+        let active_doc = app.views[app.active.unwrap()].id;
+        assert_eq!(app.session.get(active_doc).unwrap().info.pages.len(), 1);
+        apply_op_to_active(&mut app, PdfChefOp::NewPage { at: 1, width_pt: 612.0, height_pt: 792.0 }, "Inserted".into());
+        assert_eq!(app.session.get(active_doc).unwrap().info.pages.len(), 2);
+
+        let mk_touch = |id: u64, phase: egui::TouchPhase, x: f32| egui::Event::Touch {
+            device_id: egui::TouchDeviceId(0),
+            id: egui::TouchId(id),
+            phase,
+            pos: egui::pos2(x, 120.0),
+            force: Some(0.5),
+        };
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                events: vec![mk_touch(1, egui::TouchPhase::Start, 100.0), mk_touch(2, egui::TouchPhase::Start, 160.0)],
+                ..Default::default()
+            },
+            |ui| tick_tablet_gestures(&mut app, ui.ctx()),
+        );
+        let _ = ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.1),
+                events: vec![mk_touch(1, egui::TouchPhase::End, 100.0), mk_touch(2, egui::TouchPhase::End, 160.0)],
+                ..Default::default()
+            },
+            |ui| tick_tablet_gestures(&mut app, ui.ctx()),
+        );
+        assert_eq!(app.session.get(active_doc).unwrap().info.pages.len(), 1, "2-finger tap should undo page insertion");
     }
 }

@@ -49,10 +49,30 @@ impl LightcraftApp {
         if dropped.is_empty() {
             return;
         }
+        let mut remaining = Vec::with_capacity(dropped.len());
+        for handle in dropped {
+            if !egui::DroppedFile::path(handle.as_ref()).exists()
+                && let Ok(bytes) = egui::DroppedFile::bytes(handle.as_ref())
+                && !bytes.is_empty()
+            {
+                let name = egui::DroppedFile::path(handle.as_ref())
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "mobile_drop.mpack".to_string());
+                if crate::movavi_ui::ingest_mobile_bytes(self, ctx, &name, &bytes) {
+                    continue;
+                }
+            }
+            remaining.push(handle);
+        }
+        if remaining.is_empty() {
+            return;
+        }
         #[cfg(not(target_arch = "wasm32"))]
-        self.handle_dropped_files(ctx, dropped);
+        self.handle_dropped_files(ctx, remaining);
         #[cfg(target_arch = "wasm32")]
-        let _ = (dropped, ctx);
+        let _ = (remaining, ctx);
     }
 
     /// Files dropped on the window: face models open their licence dialog, presets import as

@@ -35,6 +35,21 @@ impl FilmcraftApp {
                     self.ui.timeline.scroll = next_scroll;
                     self.ui.timeline.target_scroll = next_scroll;
                 }
+                crate::tablet_host::TabletGestureAction::LongPress { .. } => {
+                    self.ui.movavi.studio_open = true;
+                }
+                crate::tablet_host::TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
+                    if self.ui.movavi.studio_open {
+                        crate::tablet_host::cycle_tab(&mut self.ui.movavi.studio_tab, 5, dir);
+                    } else {
+                        let cur_sec = self.session.playhead().seconds();
+                        let next_sec = match dir {
+                            crate::tablet_host::SwipeDirection::Left => cur_sec + 2.0,
+                            crate::tablet_host::SwipeDirection::Right => (cur_sec - 2.0).max(0.0),
+                        };
+                        let _ = self.session.execute("transport.seek", serde_json::json!({ "seconds": next_sec }));
+                    }
+                }
             }
         }
     }
@@ -115,6 +130,8 @@ impl FilmcraftApp {
         panels::dialogs::show(self, &ctx);
         panels::file_dialogs::show_overwrite(self, &ctx);
         updates_ui::show(self, &ctx);
+        let hud_now = ctx.input(|i| i.time);
+        self.tablet_gestures.paint_gesture_hud(&ctx, hud_now);
         if !self.ui.show_status_bar {
             return;
         }

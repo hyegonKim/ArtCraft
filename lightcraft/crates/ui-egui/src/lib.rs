@@ -36,6 +36,7 @@ pub mod links;
 pub mod loupe_timing;
 pub mod menus;
 mod missing_sweep;
+pub mod movavi_ui;
 pub mod panels;
 pub mod pick;
 pub mod recheck;
@@ -49,6 +50,7 @@ pub mod space_hand;
 pub mod startup;
 pub mod state;
 pub mod sync;
+pub mod tablet_host;
 pub mod tasks;
 pub mod theme;
 pub mod widgets;
@@ -400,6 +402,11 @@ pub struct LightcraftApp {
     pub recent_checks: panels::library_problem::RecentChecks,
     /// The activity stack shows every task, not just the first few ("+N more" was clicked).
     pub activity_expanded: bool,
+    /// Movavi Photo Manager, Plug-in & Touch Studio UI state.
+    pub movavi: movavi_ui::MovaviManagerUiState,
+    /// Cross-platform Pad (`iPadOS` / `Galaxy Tab`) & Mobile Phone multi-touch and stylus recognizer.
+    pub tablet_gestures: tablet_host::TabletGestureRecognizer,
+    pub tablet_touch_applied: bool,
 }
 
 /// How long a screenshot waits for in-flight renders before it is captured anyway (and the

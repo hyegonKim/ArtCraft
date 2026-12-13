@@ -370,14 +370,20 @@ impl LauncherUi {
             let mode_label = |m: TabletModePref| match m {
                 TabletModePref::Auto => crate::i18n::t("Automatic (iPad / Galaxy Tab)"),
                 TabletModePref::Desktop => crate::i18n::t("Desktop (Compact)"),
-                TabletModePref::TabletTouch => crate::i18n::t("Tablet Touch (44pt / 48dp)"),
+                TabletModePref::TabletTouch => crate::i18n::t("Pad Full Parity (44pt / 48dp)"),
+                TabletModePref::MobileCompact => crate::i18n::t("Mobile Compact (Phone Sheet)"),
             };
             row(ui, crate::i18n::t("Touch & Stylus Density"), 210.0, &mut |ui, label| {
                 craft_ui::ComboBox::from_id_salt("tablet-density")
                     .selected_text(mode_label(tablet_mode))
                     .width(210.0)
                     .show_ui(ui, |ui| {
-                        for m in [TabletModePref::Auto, TabletModePref::Desktop, TabletModePref::TabletTouch] {
+                        for m in [
+                            TabletModePref::Auto,
+                            TabletModePref::TabletTouch,
+                            TabletModePref::MobileCompact,
+                            TabletModePref::Desktop,
+                        ] {
                             ui.selectable_value(&mut tablet_mode, m, mode_label(m));
                         }
                     })

@@ -19,7 +19,7 @@ pub fn specs() -> Vec<CommandSpec> {
         query!(
             "movavi.inspectPack",
             "Inspect Movavi Pack",
-            "{path? | base64?, fileName?}",
+            "{path? | base64? | sample?, fileName?}",
             inspect_pack
         ),
         cmd!(
@@ -31,7 +31,57 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             import_pack
         ),
+        cmd!(
+            "movavi.installBazaarPack",
+            "Install Movavi Bazaar Starter Pack",
+            ["File", "Import"],
+            None,
+            "{packId?: 'bazaar.cinematic_luts' | 'bazaar.cyberpunk_vhs' | 'bazaar.creator_titles'}",
+            always,
+            install_bazaar_pack
+        ),
     ]
+}
+
+pub(crate) fn decode_base64_for_plugins(s: &str) -> Option<Vec<u8>> {
+    decode_base64(s)
+}
+
+pub(crate) fn synthesize_sample_movavi_pe64(sample_name: &str) -> Vec<u8> {
+    let mut img = vec![0u8; 0x2000];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    let pe = 0x80usize;
+    img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    img[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes());
+    img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+    img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+    let opt = pe + 24;
+    img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+    img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes());
+    img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    let sh = opt + 0xF0;
+    img[sh..sh + 5].copy_from_slice(b".text");
+    img[sh + 8..sh + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[sh + 16..sh + 20].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[sh + 20..sh + 24].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[0x0400] = 0xC3;
+    let lower = sample_name.to_ascii_lowercase();
+    let rtti: &[u8] = if lower.contains("vhs") || lower.contains("glitch") {
+        b".?AVEffectVhsRetro@EffectsOgl@Movavi@@\0"
+    } else if lower.contains("chroma") {
+        b".?AVEffectChromaKey@EffectsOgl@Movavi@@\0"
+    } else {
+        b".?AVEffectLightLeak@EffectsOgl@Movavi@@\0"
+    };
+    img[0x0410..0x0410 + rtti.len()].copy_from_slice(rtti);
+    img
 }
 
 fn inspect_pack(s: &mut Session, p: &Value) -> Result<Value> {
@@ -40,6 +90,8 @@ fn inspect_pack(s: &mut Session, p: &Value) -> Result<Value> {
         let data = decode_base64(b64).ok_or_else(|| bad(CMD, "invalid base64 payload"))?;
         let name = str_p(p, "fileName").unwrap_or("bundle.mpack").to_string();
         (name, data)
+    } else if let Some(sample) = str_p(p, "sample").map(str::trim).filter(|v| !v.is_empty()) {
+        (sample.to_string(), synthesize_sample_movavi_pe64(sample))
     } else if let Some(path) = str_p(p, "path").map(str::trim).filter(|v| !v.is_empty()) {
         let data = s.services.read_file_bounded(path, MAX_PACK_BYTES).map_err(|e| bad(CMD, format!("{path}: {e}")))?;
         let name = str_p(p, "fileName")
@@ -48,7 +100,7 @@ fn inspect_pack(s: &mut Session, p: &Value) -> Result<Value> {
             .unwrap_or_else(|| path.to_string());
         (name, data)
     } else {
-        return Err(bad(CMD, "provide `path` or `base64`"));
+        return Err(bad(CMD, "provide `path`, `base64`, or `sample`"));
     };
 
     if is_native_binary(&bytes) {
@@ -199,6 +251,108 @@ fn import_pack(s: &mut Session, p: &Value) -> Result<Value> {
         "title": title,
         "category": category,
     }))
+}
+
+fn install_bazaar_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    let pack_id = str_p(p, "packId").map(str::trim).filter(|v| !v.is_empty()).unwrap_or("bazaar.cyberpunk_vhs");
+    let entries: Vec<(&str, &[u8])> = match pack_id {
+        "bazaar.cinematic_luts" => vec![
+            (
+                "config.json",
+                br#"{"version":4,"id":"bazaar.cinematic_luts","title":{"en":"Movavi Bazaar: Cinematic Teal & Orange LUTs"},"category":"luts"}"#,
+            ),
+            (
+                "luts/teal_orange_2027.cube",
+                b"TITLE \"Teal Orange 2027\"\nLUT_3D_SIZE 2\n0.0 0.05 0.08\n0.95 0.12 0.06\n0.04 0.90 0.14\n0.98 0.88 0.12\n0.02 0.10 0.94\n0.92 0.18 0.88\n0.08 0.94 0.96\n1.0 0.98 0.95\n",
+            ),
+            ("overlays/anamorphic_flare.png", b"\x89PNG\r\n\x1a\n"),
+        ],
+        "bazaar.creator_titles" => vec![
+            (
+                "config.json",
+                br#"{"version":4,"id":"bazaar.creator_titles","title":{"en":"Movavi Bazaar: Creator Lower-Thirds & Titles"},"category":"titles"}"#,
+            ),
+            ("titles/kinetic_lower_third.json", br#"{"type":"TitleBlock","text":"CREATOR STUDIO 2027"}"#),
+            ("overlays/subscribe_badge.webp", b"RIFF\x00\x00\x00\x00WEBP"),
+        ],
+        _ => vec![
+            (
+                "config.json",
+                br#"{"version":4,"id":"bazaar.cyberpunk_vhs","title":{"en":"Movavi Bazaar: Cyberpunk VHS & Glitch FX"},"category":"effects"}"#,
+            ),
+            ("luts/neon_cyber.cube", b"LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n"),
+            ("shaders/vhs_chromatic_glitch.frag", b"void main() {}\n"),
+            ("overlays/light_leak_warm.webm", b"webm"),
+        ],
+    };
+    let zip = build_stored_zip_bytes(&entries);
+    let b64 = encode_base64_bytes(&zip);
+    import_pack(s, &json!({ "base64": b64, "fileName": format!("{pack_id}.mpack") }))
+}
+
+fn encode_base64_bytes(bytes: &[u8]) -> String {
+    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = chunk.get(1).copied().unwrap_or(0);
+        let b2 = chunk.get(2).copied().unwrap_or(0);
+        out.push(LUT[(b0 >> 2) as usize] as char);
+        out.push(LUT[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { LUT[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { LUT[(b2 & 0x3f) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn build_stored_zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    for &(name, data) in entries {
+        let offset = out.len() as u32;
+        let nb = name.as_bytes();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(data);
+
+        cd.extend_from_slice(b"PK\x01\x02");
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&20u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&0u32.to_le_bytes());
+        cd.extend_from_slice(&offset.to_le_bytes());
+        cd.extend_from_slice(nb);
+    }
+    let cd_offset = out.len() as u32;
+    out.extend_from_slice(&cd);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
 }
 
 fn extract_localized_title(v: &Value) -> Option<String> {
@@ -384,74 +538,9 @@ fn decode_base64(s: &str) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
 
-    fn encode_base64(bytes: &[u8]) -> String {
-        const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut out = String::new();
-        for chunk in bytes.chunks(3) {
-            let b0 = chunk[0];
-            let b1 = chunk.get(1).copied().unwrap_or(0);
-            let b2 = chunk.get(2).copied().unwrap_or(0);
-            out.push(LUT[(b0 >> 2) as usize] as char);
-            out.push(LUT[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
-            out.push(if chunk.len() > 1 { LUT[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
-            out.push(if chunk.len() > 2 { LUT[(b2 & 0x3f) as usize] as char } else { '=' });
-        }
-        out
-    }
-
-    fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut out = Vec::new();
-        let mut cd = Vec::new();
-        for &(name, data) in entries {
-            let offset = out.len() as u32;
-            let nb = name.as_bytes();
-            out.extend_from_slice(b"PK\x03\x04");
-            out.extend_from_slice(&20u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&0u32.to_le_bytes());
-            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            out.extend_from_slice(&0u16.to_le_bytes());
-            out.extend_from_slice(nb);
-            out.extend_from_slice(data);
-
-            cd.extend_from_slice(b"PK\x01\x02");
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&offset.to_le_bytes());
-            cd.extend_from_slice(nb);
-        }
-        let cd_offset = out.len() as u32;
-        out.extend_from_slice(&cd);
-        out.extend_from_slice(b"PK\x05\x06");
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
-        out.extend_from_slice(&cd_offset.to_le_bytes());
-        out.extend_from_slice(&0u16.to_le_bytes());
-        out
-    }
-
     #[test]
     fn movavi_inspect_pack_classifies_mpack_and_native_effect_modules() {
-        let mpack = build_stored_zip(&[
+        let mpack = build_stored_zip_bytes(&[
             (
                 "config.json",
                 br#"{"version":4,"id":"movavi.cyberpunk.fx","title":{"en":"Cyberpunk VHS 2027"},"category":"effects"}"#,
@@ -466,7 +555,7 @@ mod tests {
             .execute(
                 "movavi.inspectPack",
                 json!({
-                    "base64": encode_base64(&mpack),
+                    "base64": encode_base64_bytes(&mpack),
                     "fileName": "cyberpunk_fx.mpack",
                 }),
             )
@@ -486,7 +575,7 @@ mod tests {
             .execute(
                 "movavi.importPack",
                 json!({
-                    "base64": encode_base64(&mpack),
+                    "base64": encode_base64_bytes(&mpack),
                     "fileName": "cyberpunk_fx.mpack",
                 }),
             )
@@ -496,6 +585,18 @@ mod tests {
         s.execute("edit.undo", json!({})).unwrap();
         assert_eq!(s.project.items.len(), count_before);
 
+        // 1-tap offline Bazaar starter pack install & undo
+        let baz = s.execute("movavi.installBazaarPack", json!({ "packId": "bazaar.cinematic_luts" })).unwrap();
+        assert_eq!(baz["id"], "bazaar.cinematic_luts");
+        assert_eq!(baz["itemsImported"], 2);
+        s.execute("edit.undo", json!({})).unwrap();
+        assert_eq!(s.project.items.len(), count_before);
+
+        // Built-in sample PE64 Movavi plugin inspection
+        let sample_res = s.execute("movavi.inspectPack", json!({ "sample": "EffectsOgl.dll" })).unwrap();
+        assert_eq!(sample_res["kind"], "nativeModule");
+        assert_eq!(sample_res["isMovaviPlugin"], true);
+
         // Synthetic cross-platform native Movavi EffectsOgl DLL/Mach-O symbol inspection
         let mut dll = b"MZ\x90\x00".to_vec();
         dll.extend_from_slice(b".?AVEffectChromaticAberration@EffectsOgl@Movavi@@\0");
@@ -504,7 +605,7 @@ mod tests {
             .execute(
                 "movavi.inspectPack",
                 json!({
-                    "base64": encode_base64(&dll),
+                    "base64": encode_base64_bytes(&dll),
                     "fileName": "EffectsOgl.dll",
                 }),
             )

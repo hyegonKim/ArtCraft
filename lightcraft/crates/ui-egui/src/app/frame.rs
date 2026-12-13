@@ -279,6 +279,7 @@ impl LightcraftApp {
             self.perf.fps = self.perf.fps * 0.9 + (1.0 / dt).min(240.0) * 0.1;
         }
         self.last_time = t;
+        crate::movavi_ui::tick_tablet_gestures(self, ctx);
         panels::denoise::pump_ui_input(self, ctx, now);
         panels::faces::pump_ui_input(self, ctx, now);
         // A prompt or the blocking library window owns the library too: files dropped while either
@@ -506,8 +507,11 @@ impl LightcraftApp {
         panels::left::album_drag_feedback(self, &ctx);
         panels::left::section_drag_feedback(self, &ctx);
         panels::keyword_list::drag_feedback(self, &ctx);
+        crate::movavi_ui::show_studio(self, &ctx);
         panels::toast(self, &ctx);
         drop_overlay::show(self, &ctx);
+        let hud_now = ctx.input(|i| i.time);
+        self.tablet_gestures.paint_gesture_hud(&ctx, hud_now);
         // AppKit moves the window on a drag anywhere in the title-bar band unless the window isn't
         // movable: it stops being movable while the pointer is on a bar control or a panel over it
         #[cfg(target_os = "macos")]

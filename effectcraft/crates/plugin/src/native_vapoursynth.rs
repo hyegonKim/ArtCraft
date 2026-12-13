@@ -23,12 +23,12 @@ impl NativeVapourSynthPlugin {
         Self::new_with_companions(bytes, Vec::new(), file_hint)
     }
 
-    /// Loads a VapourSynth R4 C/C++ plug-in together with explicit companion `.dll`/`.dylib`/`.so` modules.
+    /// Loads a VapourSynth R4 or Movavi C++ video plug-in together with explicit companion `.dll`/`.dylib`/`.so` modules.
     pub fn new_with_companions(bytes: &[u8], companions: Vec<CompanionLibrary>, file_hint: Option<&str>) -> Result<Self, String> {
         let host = VideoExtDllHost::from_bytes_with_companions(bytes.to_vec(), companions, file_hint, Limits::default()).map_err(|e| e.to_string())?;
         let summary = host.summary();
-        if summary.plugin_format != PluginFormat::VapourSynth {
-            return Err(format!("expected VapourSynth R4 plug-in, got {:?}", summary.plugin_format));
+        if !matches!(summary.plugin_format, PluginFormat::VapourSynth | PluginFormat::MovaviModule) {
+            return Err(format!("expected VapourSynth R4 or Movavi C++ plug-in, got {:?}", summary.plugin_format));
         }
         let first_filter = summary.registered_filters.first().cloned();
         let (manifest, param_names) = build_vs_manifest(summary, first_filter.as_ref(), file_hint)?;
@@ -90,6 +90,7 @@ fn build_vs_manifest(
     first_filter: Option<&SynthFilterSpec>,
     file_hint: Option<&str>,
 ) -> Result<(PluginManifest, Vec<String>), String> {
+    let is_movavi = summary.plugin_format == PluginFormat::MovaviModule;
     let hint_stem =
         file_hint.and_then(|s| Path::new(s).file_stem()).map(|st| st.to_string_lossy().to_string()).filter(|st| !st.trim().is_empty() && st != "preview");
     let raw_name = first_filter
@@ -97,8 +98,8 @@ fn build_vs_manifest(
         .filter(|s| !s.is_empty())
         .or_else(|| (!summary.description.trim().is_empty()).then(|| summary.description.trim().to_string()))
         .or(hint_stem)
-        .unwrap_or_else(|| "VapourSynth Filter".to_string());
-    let id = normalize_vs_id(&summary.plugin_namespace, &raw_name);
+        .unwrap_or_else(|| if is_movavi { "Movavi Video Filter".to_string() } else { "VapourSynth Filter".to_string() });
+    let id = if is_movavi { normalize_movavi_id(&summary.plugin_namespace, &raw_name) } else { normalize_vs_id(&summary.plugin_namespace, &raw_name) };
     let mut seen = HashSet::new();
     let mut params = Vec::new();
     let mut param_names = Vec::new();
@@ -118,11 +119,11 @@ fn build_vs_manifest(
                     name: pname.to_string(),
                     group: String::new(),
                     kind: PluginParamKind::Slider {
-                        default: 1.0,
-                        min: -1000.0,
-                        max: 1000.0,
+                        default: if is_movavi { 0.75 } else { 1.0 },
+                        min: if is_movavi { 0.0 } else { -1000.0 },
+                        max: if is_movavi { 1.0 } else { 1000.0 },
                         slider_min: Some(0.0),
-                        slider_max: Some(100.0),
+                        slider_max: Some(if is_movavi { 1.0 } else { 100.0 }),
                         decimals: if is_int { 0 } else { 2 },
                         integer: is_int,
                     },
@@ -131,8 +132,27 @@ fn build_vs_manifest(
             }
         }
     }
+    if is_movavi && params.is_empty() {
+        params.push(PluginParam {
+            id: "strength".to_string(),
+            name: "Strength".to_string(),
+            group: String::new(),
+            kind: PluginParamKind::Slider {
+                default: 0.75,
+                min: 0.0,
+                max: 1.0,
+                slider_min: Some(0.0),
+                slider_max: Some(1.0),
+                decimals: 2,
+                integer: false,
+            },
+        });
+        param_names.push("strength".to_string());
+    }
     let description = if !summary.description.trim().is_empty() {
         summary.description.trim().to_string()
+    } else if is_movavi {
+        format!("Movavi C++ Video Plug-in ({:?}/{:?}, W^X)", summary.arch, summary.guest_os)
     } else {
         format!("VapourSynth R4 ({:?}/{:?})", summary.arch, summary.guest_os)
     };
@@ -140,14 +160,20 @@ fn build_vs_manifest(
         api: PLUGIN_API_VERSION,
         id,
         name: raw_name,
-        category: "VapourSynth C++ Plug-ins".to_string(),
-        version: "4.0".to_string(),
+        category: if is_movavi { "Movavi C++ Plug-ins".to_string() } else { "VapourSynth C++ Plug-ins".to_string() },
+        version: if is_movavi { "2027.0".to_string() } else { "4.0".to_string() },
         author: summary.identifier.clone(),
         description,
         params,
     };
     manifest.validate()?;
     Ok((manifest, param_names))
+}
+
+fn normalize_movavi_id(ns: &str, name: &str) -> String {
+    let base = normalize_vs_id(ns, name);
+    let stripped = base.strip_prefix("vs.").unwrap_or(&base);
+    if stripped.starts_with("movavi.") { stripped.to_string() } else { format!("movavi.{stripped}") }
 }
 
 fn normalize_vs_id(ns: &str, name: &str) -> String {
@@ -216,5 +242,50 @@ fn premultiply_into_pixels(dst: &mut [[f32; 4]], src: &[[f32; 4]]) {
         let g = if s[1].is_finite() { s[1].clamp(0.0, 1.0) } else { 0.0 };
         let b = if s[2].is_finite() { s[2].clamp(0.0, 1.0) } else { 0.0 };
         *d = [r * a, g * a, b * a, a];
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod movavi_tests {
+    #[test]
+    fn loads_and_renders_movavi_dll_and_mobile_craftpkg_in_effectcraft() {
+        let mut img = vec![0u8; 0x2000];
+        img[0..2].copy_from_slice(b"MZ");
+        img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        let pe = 0x80usize;
+        img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+        img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+        img[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes());
+        img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+        img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+        let opt = pe + 24;
+        img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+        img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+        img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes());
+        img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        let sh = opt + 0xF0;
+        img[sh..sh + 5].copy_from_slice(b".text");
+        img[sh + 8..sh + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        img[sh + 16..sh + 20].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[sh + 20..sh + 24].copy_from_slice(&0x0400u32.to_le_bytes());
+        img[0x0400] = 0xC3;
+        let rtti = b".?AVEffectLightLeak@EffectsOgl@Movavi@@\0";
+        img[0x0410..0x0410 + rtti.len()].copy_from_slice(rtti);
+
+        let pkg = crate::native_vm::pack_portable_plugin_bundle("EffectsOgl.dll", &img, &[], &[]);
+        let spec = crate::load_plugin_bytes(&pkg, "EffectsOgl.dll.craftpkg").expect("load Movavi .craftpkg");
+        assert_eq!(spec.category, "Movavi C++ Plug-ins");
+        assert!(!spec.params.is_empty());
+
+        let px = vec![[0.25_f32, 0.35, 0.45, 1.0]; 16];
+        let (manifest, frames) = crate::preview(&pkg, 4, 4, &px, &[0.0]).expect("preview Movavi .craftpkg");
+        assert_eq!(manifest["category"], "Movavi C++ Plug-ins");
+        assert_eq!(frames.len(), 1);
+        assert_eq!(frames[0].len(), 16);
     }
 }

@@ -128,8 +128,10 @@ impl WordApp {
     pub(super) fn show_overlays(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let window = self.windows.shown();
         let moved = |app: &WordApp| app.windows.shown() != window;
+        crate::movavi_ui::tick_tablet_gestures(self, ctx);
         content_controls::popup(self, ctx);
         dialogs::show(self, ctx);
+        crate::movavi_ui::show_studio(self, ctx);
         if moved(self) {
             return;
         }
@@ -151,6 +153,7 @@ impl WordApp {
         if let Some(url) = self.canvas.open_url.take() {
             ctx.open_url(egui::OpenUrl::new_tab(url));
         }
+        self.tablet_gestures.paint_gesture_hud(ctx, ctx.input(|i| i.time));
     }
 
     /// Keep the window title and full-screen state in sync, then record this frame's time.

@@ -366,8 +366,42 @@ fn build_search_snippet(original: &str, hay: &str, needle_cmp: &str) -> String {
     original.chars().skip(start).take(96).collect::<String>().replace('\n', " ").trim().to_string()
 }
 
+/// Synthesizes a clean-room, spec-valid 64-bit PE32+ `PDFCore.dll` binary header + `.rdata` RTTI
+/// table in memory so Desktop, iPadOS, Android, and `wasm32` builds can verify Zero-JIT `W^X`
+/// PDFChef C++ module inspection without external binary files.
+pub fn synthesize_sample_pdfcore_pe64() -> Vec<u8> {
+    let mut img = vec![0u8; 0x0600];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    let pe = 0x80usize;
+    img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    img[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes());
+    img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+    img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+    let opt = pe + 24;
+    img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+    img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[opt + 36..opt + 40].copy_from_slice(&0x0200u32.to_le_bytes());
+    img[opt + 56..opt + 60].copy_from_slice(&0x2000u32.to_le_bytes());
+    img[opt + 60..opt + 64].copy_from_slice(&0x0200u32.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    let sec = opt + 0xF0;
+    img[sec..sec + 6].copy_from_slice(b".rdata");
+    img[sec + 8..sec + 12].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[sec + 16..sec + 20].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[sec + 20..sec + 24].copy_from_slice(&0x0200u32.to_le_bytes());
+    img[sec + 36..sec + 40].copy_from_slice(&0x4000_0040u32.to_le_bytes());
+    let rtti = b".?AVNewPageOperation@UndoRedo@Movavi@@\0.?AVDeletePageOperation@UndoRedo@Movavi@@\0.?AVPDFMerger@Movavi@@\0.?AVPresentationController@Movavi@@\0.?AVPluginLoader@Movavi@@\0";
+    img[0x0210..0x0210 + rtti.len()].copy_from_slice(rtti);
+    img
+}
+
 /// Dispatches JSON-parameterized **PDFChef by Movavi** workflow commands over [`Session`]:
 /// - `"pdfchef.inspectBinary"`
+/// - `"pdfchef.installBazaarStamps"`
 /// - `"pdfchef.createBlank"`
 /// - `"pdfchef.createFromText"`
 /// - `"pdfchef.merge"`
@@ -381,6 +415,7 @@ fn build_search_snippet(original: &str, hay: &str, needle_cmp: &str) -> String {
 pub fn execute_pdfchef_command(session: &mut Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
     match cmd_id {
         "pdfchef.inspectBinary" => cmd_inspect_binary(cmd_id, params),
+        "pdfchef.installBazaarStamps" => cmd_install_bazaar_stamps(session, cmd_id, params),
         "pdfchef.createBlank" => cmd_create_blank(session, params),
         "pdfchef.createFromText" => cmd_create_from_text(session, cmd_id, params),
         "pdfchef.merge" => cmd_merge(session, cmd_id, params),
@@ -396,9 +431,12 @@ pub fn execute_pdfchef_command(session: &mut Session, cmd_id: &str, params: &Val
 }
 
 fn cmd_inspect_binary(cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
-    let hex = params.get("hex").and_then(Value::as_str).ok_or_else(|| format!("`{cmd_id}` requires `hex`"))?;
-    let bytes = decode_hex(cmd_id, hex)?;
-    let hint = params.get("name").and_then(Value::as_str);
+    let sample_name = params.get("sample").and_then(Value::as_str);
+    let bytes = match params.get("hex").and_then(Value::as_str) {
+        Some(hex) if !hex.trim().is_empty() => decode_hex(cmd_id, hex)?,
+        _ => synthesize_sample_pdfcore_pe64(),
+    };
+    let hint = params.get("name").and_then(Value::as_str).or(sample_name).or(Some("PDFCore.dll"));
     let summary = inspect_pdfchef_module(&bytes, hint)?;
     let is_movavi_pdf = summary.module_category == "MovaviPdf"
         || summary
@@ -408,6 +446,50 @@ fn cmd_inspect_binary(cmd_id: &str, params: &Value) -> std::result::Result<Value
     Ok(json!({
         "summary": summary,
         "isMovaviPdf": is_movavi_pdf,
+    }))
+}
+
+/// Builds an undoable [`Edit`] for a Movavi Bazaar Editorial Stamp & Pagination Pack.
+pub fn build_bazaar_stamp_pack_edit(session: &Session, page_count: usize, pack_id: &str) -> (&'static str, Edit) {
+    let (title, wm_text, opacity, angle, footer_tpl) = match pack_id {
+        "bazaar.approved_release" => ("Bazaar Approved Release Pack", "APPROVED FOR RELEASE", 0.22, 30.0, "Approved Release · <<Page 1 of n>>"),
+        "bazaar.draft_review" => ("Bazaar Draft Review Pack", "DRAFT REVIEW", 0.28, 45.0, "PDFChef Draft Review · <<Page 1 of n>>"),
+        _ => ("Bazaar Editorial Confidential Pack", "CONFIDENTIAL · PDFCHEF", 0.25, 45.0, "Confidential · <<Page 1 of n>>"),
+    };
+    let wm = build_edit_for_op(
+        session,
+        page_count,
+        PdfChefOp::AddWatermark {
+            pages: Vec::new(),
+            text: wm_text.to_string(),
+            opacity,
+            rotation_deg: angle,
+        },
+    );
+    let hf = build_edit_for_op(
+        session,
+        page_count,
+        PdfChefOp::NumberPages {
+            pages: Vec::new(),
+            template: footer_tpl.to_string(),
+            start_number: 1,
+            font_size: 9.0,
+        },
+    );
+    (title, Edit::Batch { label: title.into(), edits: vec![wm, hf] })
+}
+
+fn cmd_install_bazaar_stamps(session: &mut Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
+    let id = parse_doc_id(cmd_id, params)?;
+    let pack_id = params.get("packId").and_then(Value::as_str).unwrap_or("bazaar.editorial_confidential");
+    let page_count = session.get(id).ok_or_else(|| "document is not open".to_string())?.info.pages.len();
+    let (title, batch) = build_bazaar_stamp_pack_edit(session, page_count, pack_id);
+    session.apply(id, batch).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "docId": id.0,
+        "packId": pack_id,
+        "packTitle": title,
+        "pages": page_count,
     }))
 }
 
@@ -958,5 +1040,27 @@ mod tests {
         let search = execute_pdfchef_command(&mut session, "pdfchef.searchText", &json!({ "docId": doc_id.0, "query": "FileInfo" })).unwrap();
         assert_eq!(search["totalMatches"], json!(1));
         assert_eq!(search["matches"][0]["page"], json!(1));
+    }
+
+    #[test]
+    fn pdfchef_sample_binary_probe_and_bazaar_stamps_work_with_undo() {
+        let mut session = Session::new().with_clock(|| 1_765_000_000);
+        let probed = execute_pdfchef_command(&mut session, "pdfchef.inspectBinary", &json!({ "sample": "PDFCore.dll" })).unwrap();
+        assert_eq!(probed["isMovaviPdf"], json!(true));
+        assert!(!probed["summary"]["rttiClasses"].as_array().unwrap().is_empty());
+
+        let blank = execute_pdfchef_command(&mut session, "pdfchef.createBlank", &json!({ "pages": 2 })).unwrap();
+        let doc_id = crate::DocId(blank["docId"].as_u64().unwrap());
+        let stamped = execute_pdfchef_command(
+            &mut session,
+            "pdfchef.installBazaarStamps",
+            &json!({ "docId": doc_id.0, "packId": "bazaar.approved_release" }),
+        )
+        .unwrap();
+        assert_eq!(stamped["packTitle"], json!("Bazaar Approved Release Pack"));
+        let md = execute_pdfchef_command(&mut session, "pdfchef.exportText", &json!({ "docId": doc_id.0, "format": "markdown" })).unwrap();
+        assert!(md["text"].as_str().unwrap().contains("Approved Release"), "stamped text: {}", md["text"]);
+
+        assert!(session.undo(doc_id).is_ok());
     }
 }

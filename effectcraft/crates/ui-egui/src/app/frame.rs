@@ -479,6 +479,7 @@ impl EffectcraftApp {
             self.auto.add("colorPicker.eyedropper", rect, "Eyedropper");
         }
         let tab_had_widget_focus = ctx.egui_wants_keyboard_input();
+        crate::movavi_ui::tick_tablet_gestures(self, &ctx);
         menus::handle_shortcuts(self, &ctx);
         if !ctx.input(|i| i.pointer.primary_down()) {
             self.ui.viewer.property_interacting = false;
@@ -510,6 +511,7 @@ impl EffectcraftApp {
         // After the shortcuts, menus and header, which can replace the project (New, Open).
         self.ui.timeline.scope_links(self.session.script_ui.project_epoch);
         self.dock_area(ui, body);
+        crate::movavi_ui::claim_mobile_dropped_files(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         prefs_live::dropped_files(self, ui, full);
         if !tab_had_widget_focus {
@@ -518,12 +520,14 @@ impl EffectcraftApp {
         panels::precomp::mini_flowchart(self, &ctx);
         panels::home::capture_thumbnail(self);
         panels::dialogs::show(self, &ctx);
+        crate::movavi_ui::show_studio(self, &ctx);
         updates_ui::show(self, &ctx);
         panels::scriptui_view::sync_panels(self);
         panels::scriptui_view::show_windows(self, &ctx);
         panels::learn::coach(self, &ctx);
         let lift = panels::media_panels::import_card(self, ui, full);
         self.draw_toast(ui, full, lift);
+        self.tablet_gestures.paint_gesture_hud(&ctx, ctx.input(|i| i.time));
     }
 
     /// Workspace-layout auto-save: a background write that also runs while hidden, once the

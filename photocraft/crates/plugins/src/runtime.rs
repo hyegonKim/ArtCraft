@@ -9,9 +9,10 @@ use wasmi::{
     WasmResults,
 };
 
-use crate::manifest::{Area, Kind, Manifest, printable_name, trim_name};
+use crate::manifest::{Area, Kind, Manifest, ParamSpec, Unit, printable_name, trim_name, valid_id};
 use crate::native_vm::{
-    CompanionLibrary, Filter8bfHost, Frei0rHost, Frei0rPluginSummary, PluginDescriptor, PluginFormat, PluginHostError, inspect_plugin_binary,
+    CompanionLibrary, Filter8bfHost, Frei0rHost, Frei0rPluginSummary, PluginDescriptor, PluginFormat, PluginHostError, VideoExtDllHost,
+    VideoExtDllSummary, inspect_plugin_binary,
 };
 use crate::{Error, Result};
 
@@ -77,10 +78,16 @@ struct NativeFrei0rBackend {
     param_map: BTreeMap<String, String>,
 }
 
+struct NativeMovaviBackend {
+    host: VideoExtDllHost,
+    descriptor: PluginDescriptor,
+}
+
 enum Backend {
     Wasm { engine: Engine, module: Module },
     Native8bf(Box<Filter8bfHost>),
     NativeFrei0r(Box<NativeFrei0rBackend>),
+    NativeMovavi(Box<NativeMovaviBackend>),
 }
 
 /// A loaded, validated plug-in. Cheap to share (`Arc`) and safe to run from several threads:
@@ -104,6 +111,7 @@ impl std::fmt::Debug for Plugin {
             .field("manifest", &self.manifest)
             .field("native_8bf", &self.is_native_8bf())
             .field("native_frei0r", &self.is_native_frei0r())
+            .field("native_movavi", &self.is_native_movavi())
             .field("size", &self.size)
             .field("source", &self.source)
             .finish()
@@ -319,14 +327,127 @@ fn synthesize_8bf_manifest(desc: &PluginDescriptor, file_hint: Option<&str>) -> 
     Ok(man)
 }
 
+fn is_movavi_video_ext_candidate(bytes: &[u8], companions: &[CompanionLibrary], file_hint: Option<&str>, max_bytes: usize) -> bool {
+    if let Some(h) = file_hint {
+        let lower = h.trim().to_ascii_lowercase();
+        if lower.ends_with(".8bf") || lower.ends_with(".8bi") || lower.ends_with(".8ba") || lower.ends_with(".8li") {
+            return false;
+        }
+        if lower.ends_with(".vpydll") || lower.contains("vapoursynth") || lower.contains("effectsogl") || lower.contains("movavi") {
+            return true;
+        }
+    }
+    if let Ok(pkg) = crate::native_vm::prepare_plugin_input(bytes.to_vec(), companions.to_vec(), file_hint, max_bytes) {
+        let eff_hint = file_hint.unwrap_or(&pkg.primary_name);
+        if let Ok(desc) = inspect_plugin_binary(&pkg.primary_bytes, Some(eff_hint)) {
+            return matches!(desc.plugin_format, PluginFormat::MovaviModule | PluginFormat::VapourSynth);
+        }
+    }
+    false
+}
+
+fn synthesize_movavi_manifest(summary: &VideoExtDllSummary, file_hint: Option<&str>) -> Result<Manifest> {
+    let stem = file_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.rsplit(['/', '\\']).next().unwrap_or(s))
+        .map(|f| f.rsplit_once('.').map_or(f, |(st, _)| st).trim())
+        .filter(|s| !s.is_empty());
+
+    let raw_slug_src = if !summary.identifier.trim().is_empty() {
+        summary.identifier.as_str()
+    } else if !summary.plugin_namespace.trim().is_empty() {
+        summary.plugin_namespace.as_str()
+    } else {
+        stem.unwrap_or("module")
+    };
+    let mut slug = String::new();
+    let mut prev_sep = true;
+    for ch in raw_slug_src.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep {
+            slug.push('_');
+            prev_sep = true;
+        }
+    }
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug = "module".to_string();
+    }
+    let mut id = format!("movavi.{slug}");
+    if id.len() > 64 {
+        id.truncate(64);
+        while id.ends_with(['_', '.', '-']) {
+            id.pop();
+        }
+    }
+    if !valid_id(&id) {
+        id = "movavi.module".to_string();
+    }
+
+    let raw_name = if !summary.description.trim().is_empty() {
+        summary.description.as_str()
+    } else {
+        stem.unwrap_or("Movavi C++ Filter")
+    };
+    let clipped_name: String = trim_name(raw_name).chars().take(64).collect();
+    let final_trimmed = trim_name(&clipped_name);
+    let name = if printable_name(final_trimmed) { final_trimmed.to_owned() } else { "Movavi C++ Filter".to_owned() };
+
+    let mut description = format!(
+        "{} ({:?} {:?}, {} filter(s))",
+        if summary.module_category.trim().is_empty() { "Movavi C++ Module" } else { summary.module_category.trim() },
+        summary.guest_os,
+        summary.arch,
+        summary.registered_filters.len().max(1)
+    );
+    if description.len() > 256 {
+        description = description.chars().take(256).collect();
+    }
+
+    let mut params = Vec::new();
+    if summary.registered_filters.len() >= 2 {
+        let options: Vec<String> = summary
+            .registered_filters
+            .iter()
+            .take(32)
+            .map(|f| f.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .collect();
+        if options.len() >= 2 {
+            let default = options.first().cloned();
+            params.push(("filter".to_string(), ParamSpec::Choice { options, default }));
+        }
+    }
+    params.push(("strength".to_string(), ParamSpec::Number { min: 0.0, max: 2.0, default: 1.0, unit: Unit::None }));
+
+    let man = Manifest {
+        id,
+        name,
+        version: "1.0.0".to_string(),
+        kind: Kind::Filter,
+        description,
+        author: "Movavi / ArtCraft Zero-JIT".to_string(),
+        params,
+        overlap: 0,
+        area: Area::Canvas,
+    };
+    man.validate()?;
+    Ok(man)
+}
+
 impl Plugin {
-    /// Validates and loads a plug-in module (`.wasm` or 64-bit native `.8bf` / Mach-O `.plugin`).
+    /// Validates and loads a plug-in module (`.wasm` or 64-bit native `.8bf` / Mach-O `.plugin` / Movavi C++ `.dll` / `.craftpkg`).
     pub fn load(bytes: &[u8], limits: Limits) -> Result<Plugin> {
         Self::load_with_hint(bytes, None, limits)
     }
 
     /// Validates and loads a plug-in module with an optional filename hint (`"Solarize.8bf"`,
-    /// `"SwapRB.plugin"`, `"invert.wasm"`).
+    /// `"EffectsOgl.dll"`, `"SwapRB.plugin"`, `"invert.wasm"`).
     pub fn load_with_hint(bytes: &[u8], file_hint: Option<&str>, limits: Limits) -> Result<Plugin> {
         Self::load_with_companions(bytes, Vec::new(), file_hint, limits)
     }
@@ -349,6 +470,9 @@ impl Plugin {
         {
             if crate::format_frei0r::is_frei0r_candidate(bytes, file_hint) {
                 return Self::load_native_frei0r(bytes, companions, file_hint, limits);
+            }
+            if is_movavi_video_ext_candidate(bytes, &companions, file_hint, limits.max_module_bytes) {
+                return Self::load_native_movavi(bytes, companions, file_hint, limits);
             }
             return Self::load_native_8bf(bytes, companions, file_hint, limits);
         }
@@ -441,6 +565,30 @@ impl Plugin {
         })
     }
 
+    fn load_native_movavi(bytes: &[u8], companions: Vec<CompanionLibrary>, file_hint: Option<&str>, limits: Limits) -> Result<Plugin> {
+        let vm_limits = crate::native_vm::Limits {
+            max_binary_bytes: limits.max_module_bytes,
+            max_memory_bytes: limits.max_memory_bytes,
+            instruction_budget: limits.fuel_base,
+            max_call_depth: limits.max_recursion_depth.clamp(16, 512),
+        };
+        let pkg = crate::native_vm::prepare_plugin_input(bytes.to_vec(), companions.clone(), file_hint, limits.max_module_bytes).map_err(native_err)?;
+        let eff_hint = file_hint.unwrap_or(&pkg.primary_name);
+        let descriptor = inspect_plugin_binary(&pkg.primary_bytes, Some(eff_hint)).map_err(native_err)?;
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            VideoExtDllHost::from_bytes_with_companions(bytes.to_vec(), companions, file_hint, vm_limits)
+        }));
+        let host = run.map_err(|_| Error::Trap("the runtime panicked".into()))?.map_err(native_err)?;
+        let manifest = synthesize_movavi_manifest(host.summary(), file_hint)?;
+        Ok(Plugin {
+            manifest,
+            backend: Backend::NativeMovavi(Box::new(NativeMovaviBackend { host, descriptor })),
+            limits,
+            size: bytes.len(),
+            source: None,
+        })
+    }
+
     /// Returns `true` when this plug-in is a native C++ `.8bf` / Mach-O `.plugin` filter running in `native_vm`.
     pub fn is_native_8bf(&self) -> bool {
         matches!(self.backend, Backend::Native8bf(_))
@@ -451,11 +599,25 @@ impl Plugin {
         matches!(self.backend, Backend::NativeFrei0r(_))
     }
 
+    /// Returns `true` when this plug-in is a native Movavi C++ (`EffectsOgl` / `Filters` / `.craftpkg`),
+    /// VapourSynth, or AviSynth+ filter running in `VideoExtDllHost` (`W^X` Zero-JIT).
+    pub fn is_native_movavi(&self) -> bool {
+        matches!(self.backend, Backend::NativeMovavi(_))
+    }
+
+    /// Returns the discovered [`VideoExtDllSummary`] when this plug-in is a Movavi / VideoExt module.
+    pub fn movavi_summary(&self) -> Option<&VideoExtDllSummary> {
+        match &self.backend {
+            Backend::NativeMovavi(b) => Some(b.host.summary()),
+            Backend::Native8bf(_) | Backend::NativeFrei0r(_) | Backend::Wasm { .. } => None,
+        }
+    }
+
     /// Returns the discovered [`Frei0rPluginSummary`] when this plug-in is a Frei0r module.
     pub fn frei0r_summary(&self) -> Option<&Frei0rPluginSummary> {
         match &self.backend {
             Backend::NativeFrei0r(b) => Some(b.host.summary()),
-            Backend::Native8bf(_) | Backend::Wasm { .. } => None,
+            Backend::Native8bf(_) | Backend::NativeMovavi(_) | Backend::Wasm { .. } => None,
         }
     }
 
@@ -464,6 +626,7 @@ impl Plugin {
         match &self.backend {
             Backend::Native8bf(host) => Some(host.descriptor()),
             Backend::NativeFrei0r(b) => Some(&b.descriptor),
+            Backend::NativeMovavi(b) => Some(&b.descriptor),
             Backend::Wasm { .. } => None,
         }
     }
@@ -471,14 +634,21 @@ impl Plugin {
     pub(crate) fn native_8bf_host(&self) -> Option<&Filter8bfHost> {
         match &self.backend {
             Backend::Native8bf(host) => Some(host),
-            Backend::NativeFrei0r(_) | Backend::Wasm { .. } => None,
+            Backend::NativeFrei0r(_) | Backend::NativeMovavi(_) | Backend::Wasm { .. } => None,
         }
     }
 
     pub(crate) fn native_frei0r(&self) -> Option<(&Frei0rHost, &BTreeMap<String, String>)> {
         match &self.backend {
             Backend::NativeFrei0r(b) => Some((&b.host, &b.param_map)),
-            Backend::Native8bf(_) | Backend::Wasm { .. } => None,
+            Backend::Native8bf(_) | Backend::NativeMovavi(_) | Backend::Wasm { .. } => None,
+        }
+    }
+
+    pub(crate) fn native_movavi_host(&self) -> Option<&VideoExtDllHost> {
+        match &self.backend {
+            Backend::NativeMovavi(b) => Some(&b.host),
+            Backend::Native8bf(_) | Backend::NativeFrei0r(_) | Backend::Wasm { .. } => None,
         }
     }
 

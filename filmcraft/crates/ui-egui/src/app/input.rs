@@ -37,6 +37,24 @@ impl FilmcraftApp {
     /// timeline, queue the new items for the Timeline drawn in that viewport. A dropped project
     /// file opens instead, as File ▸ Open would (asking first about unsaved changes, #3843).
     fn import_dropped(&mut self, ctx: &egui::Context, dropped: &[egui::DroppedFileHandle], pointer: Option<(egui::Pos2, egui::ViewportId)>) {
+        // Mobile / Pad (iPadOS / Galaxy Tab SAF) / Web drops carry in-memory `bytes()` without a local disk `path().exists()`.
+        for handle in dropped {
+            if !handle.path().exists()
+                && let Ok(bytes) = handle.bytes()
+                && !bytes.is_empty()
+            {
+                let name = handle
+                    .path()
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "mobile_drop.mpack".to_string());
+                match crate::movavi_ui::ingest_mobile_bytes(self, &name, &bytes) {
+                    Ok(_) => self.ui.status = format!("Imported mobile/Pad package `{name}` ({} bytes)", bytes.len()),
+                    Err(e) => self.ui.status = e,
+                }
+            }
+        }
         let paths: Vec<String> = dropped.iter().map(|f| f.path()).filter(|p| p.exists()).map(|p| p.to_string_lossy().to_string()).collect();
         if let Some(project) = paths.iter().find(|p| is_project_file(p)) {
             // one project is open at a time: the rest of the drop is not imported into either

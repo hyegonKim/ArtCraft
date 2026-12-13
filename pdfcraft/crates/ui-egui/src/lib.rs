@@ -867,6 +867,9 @@ pub struct PdfCraftApp {
     pub pending_remote_link: Option<PendingRemoteLink>,
     /// Movable PDFChef Studio floating window state.
     pub pdfchef: pdfchef_ui::PdfChefStudioState,
+    /// Multi-touch, stylus, and Mobile/Pad responsive gesture recognizer.
+    pub tablet_gestures: tablet_host::TabletGestureRecognizer,
 }
 
 pub mod pdfchef_ui;
+pub mod tablet_host;

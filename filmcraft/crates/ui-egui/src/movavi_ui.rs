@@ -311,7 +311,8 @@ fn toggle_tablet_mode_cmd(app: &mut FilmcraftApp, params: &Value) -> Value {
     let next = match params.get("mode").and_then(Value::as_str) {
         Some("auto") => TabletModePref::Auto,
         Some("desktop") => TabletModePref::Desktop,
-        Some("tablet" | "touch") => TabletModePref::TabletTouch,
+        Some("tablet" | "touch" | "pad") => TabletModePref::TabletTouch,
+        Some("mobile" | "phone" | "compact") => TabletModePref::MobileCompact,
         _ => {
             if app.ui.movavi.tablet_mode == TabletModePref::TabletTouch {
                 TabletModePref::Auto
@@ -539,7 +540,7 @@ fn run_quick_fasttrack(app: &mut FilmcraftApp, params: &Value) -> Result<Value, 
 fn open_studio_cmd(app: &mut FilmcraftApp, params: &Value) -> Value {
     let open = params.get("open").and_then(Value::as_bool).unwrap_or(true);
     if let Some(tab) = params.get("tab").and_then(Value::as_u64) {
-        app.ui.movavi.studio_tab = (tab.min(3)) as u8;
+        app.ui.movavi.studio_tab = (tab.min(4)) as u8;
     }
     app.ui.movavi.studio_open = open;
     json!({ "studioOpen": open, "tab": app.ui.movavi.studio_tab })
@@ -612,51 +613,174 @@ fn run_quick_motion_track(app: &mut FilmcraftApp, params: &Value) -> Result<Valu
     Ok(out)
 }
 
-/// Interactive 4-tab **Movavi Suite Studio** modal window (`Montage & Blocks`, `AI Tools 2027`,
-/// `SuperSpeed & Smart Fit`, `Capture & Gecata`). Closed by default (`app.ui.movavi.studio_open == false`).
+/// Interactive 5-tab **Movavi Suite Studio** modal window (`Montage & Blocks`, `AI Tools 2027`,
+/// `SuperSpeed & Smart Fit`, `Capture & Gecata`, `Plug-ins & Touch`). Closed by default
+/// (`app.ui.movavi.studio_open == false`). Renders 100% full desktop parity on Pad (`iPadOS` /
+/// `Galaxy Tab`) and adapts cleanly as a safe-area touch sheet on Mobile Phone (`< 600pt`).
 pub fn show_studio(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !app.ui.movavi.studio_open {
         return;
     }
     let mut open = app.ui.movavi.studio_open;
     let mut close_clicked = false;
-    egui::Window::new(tl!("Movavi Suite Studio"))
+    let base_win = egui::Window::new(tl!("Movavi Suite Studio"))
         .id(egui::Id::unique("Movavi Suite Studio"))
         .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
         .pivot(egui::Align2::CENTER_CENTER)
-        .default_pos(crate::widgets::dialog_center(ctx))
-        .show(ctx, |ui| {
-            ui.set_min_width(540.0);
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut app.ui.movavi.studio_tab, 0, tl!("Montage & Blocks"));
-                ui.selectable_value(&mut app.ui.movavi.studio_tab, 1, tl!("AI Tools 2027"));
-                ui.selectable_value(&mut app.ui.movavi.studio_tab, 2, tl!("SuperSpeed & Smart Fit"));
-                ui.selectable_value(&mut app.ui.movavi.studio_tab, 3, tl!("Capture & Gecata"));
-            });
-            ui.separator();
-            match app.ui.movavi.studio_tab {
-                0 => show_montage_tab(app, ui),
-                1 => show_ai_2027_tab(app, ui),
-                2 => show_converter_tab(app, ui),
-                _ => show_capture_tab(app, ui),
+        .default_pos(crate::widgets::dialog_center(ctx));
+    crate::tablet_host::configure_studio_window(base_win, ctx, &app.tablet_gestures, 620.0).show(ctx, |ui| {
+        let viewport = ctx.content_rect().size();
+        let layout = app.tablet_gestures.responsive_layout(viewport);
+        let min_w = match layout {
+            crate::tablet_host::ResponsiveLayout::MobileCompact => (viewport.x - 36.0).clamp(240.0, 520.0),
+            crate::tablet_host::ResponsiveLayout::PadFullParity | crate::tablet_host::ResponsiveLayout::Desktop => {
+                540.0_f32.min((viewport.x - 32.0).max(280.0))
             }
-            if !app.ui.movavi.last_action_summary.is_empty() {
-                ui.add_space(6.0);
-                ui.weak(&app.ui.movavi.last_action_summary);
+        };
+        ui.set_min_width(min_w);
+
+        let bar = crate::tablet_host::touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.ui.movavi.tablet_mode);
+        if bar.undo {
+            let _ = app.session.execute("edit.undo", json!({}));
+        }
+        if bar.redo {
+            let _ = app.session.execute("edit.redo", json!({}));
+        }
+        ui.add_space(2.0);
+        let labels = [
+            tl!("Montage & Blocks"),
+            tl!("AI Tools 2027"),
+            tl!("SuperSpeed & Smart Fit"),
+            tl!("Capture & Gecata"),
+            tl!("Plug-ins & Touch"),
+        ];
+        crate::tablet_host::touch_tab_strip(ui, &mut app.ui.movavi.studio_tab, &labels, app.tablet_gestures.is_touch_mode_active());
+        ui.separator();
+        match app.ui.movavi.studio_tab {
+            0 => show_montage_tab(app, ui),
+            1 => show_ai_2027_tab(app, ui),
+            2 => show_converter_tab(app, ui),
+            3 => show_capture_tab(app, ui),
+            _ => show_plugins_touch_tab(app, ui),
+        }
+        if !app.ui.movavi.last_action_summary.is_empty() {
+            ui.add_space(6.0);
+            ui.weak(&app.ui.movavi.last_action_summary);
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button(tl!("Close")).clicked() {
+                close_clicked = true;
             }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button(tl!("Close")).clicked() {
-                    close_clicked = true;
-                }
-            });
         });
+    });
     if crate::widgets::escape_closes(ctx) || close_clicked {
         open = false;
     }
     app.ui.movavi.studio_open = open;
+}
+
+fn show_plugins_touch_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new(tl!("Movavi Bazaar Starter Packs (Offline Mobile/Pad):")).strong());
+    ui.horizontal_wrapped(|ui| {
+        for (pack_id, label) in [
+            ("cyberpunk_neon_2027", tl!("Cyberpunk Neon & LUTs")),
+            ("vlog_blocks_cinema", tl!("Vlog Blocks & Frames")),
+            ("podcast_sfx_mastering", tl!("Podcast Stingers & SFX")),
+            ("editorial_stamps_pdf", tl!("Editorial Stamps & Callouts")),
+        ] {
+            if ui.button(label).clicked() {
+                match app.session.execute("movavi.installBazaarPack", json!({ "packId": pack_id })) {
+                    Ok(v) => {
+                        let title = v["title"].as_str().unwrap_or(pack_id);
+                        let bytes = v["byteLen"].as_u64().unwrap_or(0);
+                        let msg = format!("Installed Bazaar pack `{title}` ({bytes} bytes, W^X mobile-ready)");
+                        app.ui.movavi.last_action_summary = msg.clone();
+                        app.ui.status = msg;
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
+            }
+        }
+    });
+    ui.add_space(6.0);
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(tl!("Pack / Project Path:"));
+        ui.text_edit_singleline(&mut app.ui.movavi.pack_or_project_path);
+    });
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("Inspect Movavi Plug-in")).clicked() {
+            let p_str = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let params = if p_str.is_empty() { json!({ "sample": "EffectsOgl.dll" }) } else { json!({ "path": p_str }) };
+            match app.session.execute("movavi.inspectPlugin", params) {
+                Ok(v) => {
+                    let name = v["name"].as_str().unwrap_or("Movavi Module");
+                    let fk = v["factoryKind"].as_str().unwrap_or("FilterFactory");
+                    let cnt = v["filterCount"].as_u64().unwrap_or(1);
+                    let msg = format!("PluginLoader: `{name}` [{fk}] — {cnt} filter(s), Zero-JIT W^X OK");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Pack Mobile .craftpkg")).clicked() {
+            let p_str = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let params = if p_str.is_empty() { json!({ "sample": "EffectsOgl.dll" }) } else { json!({ "path": p_str }) };
+            match app.session.execute("movavi.packMobilePlugin", params) {
+                Ok(v) => {
+                    let pname = v["primaryName"].as_str().unwrap_or("EffectsOgl.dll");
+                    let blen = v["byteLen"].as_u64().unwrap_or(0);
+                    let msg = format!("Packed `{pname}` into Mobile/Pad .craftpkg ({blen} bytes)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Import Binary Plug-in")).clicked() {
+            let p_str = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let call = if p_str.is_empty() {
+                let sample = filmcraft_engine::movavi_2027::synthesize_sample_movavi_pe64(
+                    b".?AVEffectChromaticAberration@Ogl@Movavi@@\0.?AVFilterCinemaLut@Proc@Movavi@@\0",
+                );
+                let b64 = filmcraft_engine::project::encode_base64(&sample);
+                json!({ "name": "EffectsOgl.dll", "data": b64, "embed": true, "apply": true })
+            } else {
+                json!({ "path": p_str, "embed": true, "apply": true })
+            };
+            match app.session.execute("plugins.importNativeBinary", call) {
+                Ok(v) => {
+                    let nm = v["name"].as_str().unwrap_or("Plug-in");
+                    let app_n = v["appliedClips"].as_u64().unwrap_or(0);
+                    let msg = format!("Imported `{nm}` (embedded W^X, applied to {app_n} clip(s))");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    });
+
+    if !app.session.project.plugins.is_empty() {
+        ui.add_space(6.0);
+        let rows: Vec<(String, String, bool)> = app
+            .session
+            .project
+            .plugins
+            .iter()
+            .map(|pl| (pl.id.clone(), format!("{} [{}]", pl.name, pl.kind.badge()), pl.enabled))
+            .collect();
+        for (pid, label, mut enabled) in rows {
+            if ui.checkbox(&mut enabled, label).changed() {
+                let _ = app.session.execute("plugins.setEnabled", json!({ "id": pid, "enabled": enabled }));
+            }
+        }
+    }
+    ui.add_space(6.0);
+    ui.weak("Touch UX: 2-Finger Tap = Undo · 3-Finger Tap = Redo · 2-Finger Pinch/Pan = Zoom/Scroll · 3-Finger Swipe = Cycle Tabs / Scrub · Long-Press = Open Studio · Apple Pencil / S-Pen Palm Rejection (280 ms)");
 }
 
 fn show_montage_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -1553,16 +1677,25 @@ mod tests {
             .unwrap();
         assert!(subs["cuesAdded"].as_u64().unwrap() >= 1);
 
-        // Movavi Suite Studio dialog opens and renders all 4 tabs cleanly in headless egui
-        let opened = route(&mut app, "movavi.quick.openStudio", &json!({ "open": true, "tab": 3 })).unwrap().unwrap();
+        // Movavi Suite Studio dialog opens and renders all 5 tabs cleanly across PadFullParity & MobileCompact viewports
+        let opened = route(&mut app, "movavi.quick.openStudio", &json!({ "open": true, "tab": 4 })).unwrap().unwrap();
         assert_eq!(opened["studioOpen"], json!(true));
-        assert_eq!(opened["tab"], json!(3));
+        assert_eq!(opened["tab"], json!(4));
         let ctx = egui::Context::default();
-        for tab in 0..=3u8 {
+        for tab in 0..=4u8 {
             app.ui.movavi.studio_tab = tab;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_studio(&mut app, ui.ctx()));
             out.textures_delta.clear();
         }
+        let mmode = route(&mut app, "tablet.toggleTouchMode", &json!({ "mode": "mobile" })).unwrap().unwrap();
+        assert_eq!(mmode["touchActive"], json!(true));
+        let mobile_raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(390.0, 844.0))),
+            ..Default::default()
+        };
+        let mut out_mob = ctx.run_ui(mobile_raw, |ui| show_studio(&mut app, ui.ctx()));
+        out_mob.textures_delta.clear();
+
         app.ui.movavi.gecata_hud_enabled = true;
         app.ui.movavi.capture_pip_shape = 1;
         apply_capture_overlays_to_selected_clip(&mut app).expect("apply capture_overlays onto V1 clip");

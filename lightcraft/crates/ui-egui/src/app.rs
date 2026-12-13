@@ -143,6 +143,9 @@ impl LightcraftApp {
             alt_asks_for_library: false,
             recent_checks: Default::default(),
             activity_expanded: false,
+            movavi: Default::default(),
+            tablet_gestures: Default::default(),
+            tablet_touch_applied: false,
         }
     }
 

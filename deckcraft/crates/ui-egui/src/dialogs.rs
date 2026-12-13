@@ -90,12 +90,23 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
     let mut open = true;
     let mut close = false;
     let win_title = crate::i18n::tr_ui(ctx, app.ui.locale, title(&d.id));
-    let mut window = egui::Window::new(win_title)
-        .id(egui::Id::unique(("dialog", d.id.clone())))
-        .collapsible(false)
-        .resizable(false)
-        .anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0))
-        .open(&mut open);
+    let is_movavi = d.id == "movaviSlideshow";
+    let mut window = if is_movavi {
+        crate::tablet_host::configure_studio_window(
+            egui::Window::new(win_title).id(egui::Id::unique(("dialog", d.id.clone()))),
+            ctx,
+            &app.tablet_gestures,
+            500.0,
+        )
+        .open(&mut open)
+    } else {
+        egui::Window::new(win_title)
+            .id(egui::Id::unique(("dialog", d.id.clone())))
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, -40.0))
+            .open(&mut open)
+    };
     // Two columns of colour rows plus Save must fit the first frame (Theme Colors), as must Save
     // in Theme Fonts. A later resize clips the buttons (the window size sticks) and clicks miss them.
     if d.id == "themeColors" {
@@ -104,11 +115,13 @@ pub fn show(app: &mut SlideApp, ctx: &egui::Context) {
         window = window.default_size(vec2(460.0, 320.0)).min_width(420.0).min_height(300.0);
     }
     window.show(ctx, |ui| {
-        ui.set_min_width(match d.id.as_str() {
-            "themeColors" => 700.0,
-            "themeFonts" => 400.0,
-            _ => 340.0,
-        });
+        if !is_movavi {
+            ui.set_min_width(match d.id.as_str() {
+                "themeColors" => 700.0,
+                "themeFonts" => 400.0,
+                _ => 340.0,
+            });
+        }
         if d.id == "themeColors" {
             ui.set_min_height(360.0);
         } else if d.id == "themeFonts" {

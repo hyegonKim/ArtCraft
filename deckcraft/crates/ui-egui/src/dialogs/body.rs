@@ -101,6 +101,14 @@ fn dlg_movavi_slideshow(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool
         ("split", "Split"),
         ("zoom", "Zoom"),
     ];
+    let bar = crate::tablet_host::touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.movavi_touch.tablet_mode);
+    if bar.undo {
+        run(app, "edit.undo", json!({}));
+    } else if bar.redo {
+        run(app, "edit.redo", json!({}));
+    }
+    ui.separator();
+
     super::seed_once(d, "theme", "travel".into());
     super::seed_once(d, "transition", "fade".into());
     ui.horizontal(|ui| {
@@ -116,10 +124,32 @@ fn dlg_movavi_slideshow(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool
         super::choice(ui, d, "movavi-ss-trans", "Transition", "transition", TRANS);
     });
     ui.separator();
+    ui.label("Movavi Bazaar & Plug-ins (Desktop, Pad & Mobile):");
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Install Wedding Frames (.mpack)").clicked() {
+            if let Ok(v) = app.run("movavi.installBazaarPack", json!({ "packId": "bazaar.wedding_frames" })) {
+                app.movavi_touch.last_plugin_status = format!("Installed `{}`", v["packTitle"].as_str().unwrap_or("Wedding Frames"));
+            }
+        }
+        if ui.button("Install Travel Storyboard (.mpack)").clicked() {
+            if let Ok(v) = app.run("movavi.installBazaarPack", json!({ "packId": "bazaar.travel_storyboard" })) {
+                app.movavi_touch.last_plugin_status = format!("Installed `{}`", v["packTitle"].as_str().unwrap_or("Travel Storyboard"));
+            }
+        }
+        if ui.button("Probe Transitions Plug-in (W^X)").clicked() {
+            if let Ok(v) = app.run("movavi.inspectPlugin", json!({ "sample": "SlideshowTransitions.dll" })) {
+                let n = v["movaviSymbols"].as_array().map_or(0, Vec::len);
+                app.movavi_touch.last_plugin_status = format!("SlideshowTransitions.dll verified ({n} RTTI symbols, W^X)");
+            }
+        }
+    });
     field(ui, d, "Movavi .mpack:", "mpackPath", "");
     let mpack_path = field_of(d, "mpackPath").trim().to_string();
     if ui.add_enabled(!mpack_path.is_empty(), egui::Button::new("Import .mpack Pack")).clicked() {
         run(app, "movavi.importPack", json!({ "path": mpack_path }));
+    }
+    if !app.movavi_touch.last_plugin_status.is_empty() {
+        ui.label(egui::RichText::new(&app.movavi_touch.last_plugin_status).small());
     }
     let (ok, cancel) = buttons(ui, "Build Slideshow");
     if ok {
