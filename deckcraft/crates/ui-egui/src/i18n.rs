@@ -299,6 +299,9 @@ fn ko_lookup(key: &str) -> Option<&'static str> {
         "Insert QR Code" => "QR 코드 삽입",
         "QR Code" => "QR 코드",
         "QR Code…" => "QR 코드…",
+        "Movavi Slideshow Wizard…" => "Movavi 슬라이드쇼 마법사…",
+        "Import Movavi Pack (.mpack)" => "Movavi 팩 가져오기 (.mpack)",
+        "Build Slideshow" => "슬라이드쇼 만들기",
         _ => return None,
     })
 }

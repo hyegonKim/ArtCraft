@@ -66,6 +66,24 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"width":n?,"height":n?,"fps":n?,"bitrateKbps":n?,"gecataFps":n?,"gecataGpuPct":n?,"deferredReplaySec":n?,"framesBase64":[str]?,"systemPcm":[n]?,"micPcm":[n]?,"sampleRate":n?,"rtmpUrl":str?,"outDir":str?}"#,
             cmd_encode_gecata_session,
         ),
+        query(
+            "recorder.ingestAvchdVhs",
+            "Ingest AVCHD Spans & VHS/DV Interlaced Capture (CaptureAVCHD)",
+            r#"{"standard":str?,"spans":[str]?,"deinterlace":bool?,"cropBottomPx":n?,"width":n?,"height":n?,"rgbaBase64":str?}"#,
+            cmd_ingest_avchd_vhs,
+        ),
+        query(
+            "recorder.takeScreenshot",
+            "Capture Annotated Screen/Game Screenshot PNG (SCScreenshotTaker)",
+            r#"{"width":n?,"height":n?,"rgbaBase64":str?,"watermark":str?,"overlay":obj?,"outPath":str?}"#,
+            cmd_take_screenshot,
+        ),
+        query(
+            "recorder.configureLimitsAndHotkeys",
+            "Configure Capture Hotkeys, Auto-Stop Limits & RTMP Stream (SCHotkey/SCDurationLimiter/SCProjectStreams)",
+            r#"{"maxDurationSec":n?,"maxFileSizeMb":n?,"rtmpUrl":str?,"simultaneousLocalRecord":bool?,"startStopKey":str?,"pauseKey":str?,"screenshotKey":str?}"#,
+            cmd_configure_limits_and_hotkeys,
+        ),
     ]
 }
 
@@ -1113,6 +1131,219 @@ fn cmd_encode_gecata_session(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+// ---------------------------------------------------------------------------------------------
+// 5. `CaptureAVCHD.dll`, `SCScreenshotTaker.dll`, `SCHotkey.dll`, `SCDurationLimiter.dll`, `SCProjectStreams.dll`
+// ---------------------------------------------------------------------------------------------
+
+fn deinterlace_and_crop_vhs_rgba(src: &[u8], w: u32, h: u32, deinterlace: bool, crop_bottom: u32) -> (Vec<u8>, u32, u32) {
+    let out_h = h.saturating_sub(crop_bottom).max(2) & !1;
+    let mut dst = vec![0u8; (w * out_h * 4) as usize];
+    for y in 0..out_h {
+        for x in 0..w {
+            let di = ((y * w + x) * 4) as usize;
+            if deinterlace && y % 2 == 1 && y + 1 < h {
+                let top_i = (((y - 1) * w + x) * 4) as usize;
+                let bot_i = (((y + 1) * w + x) * 4) as usize;
+                for c in 0..4 {
+                    let a = u16::from(src.get(top_i + c).copied().unwrap_or(0));
+                    let b = u16::from(src.get(bot_i + c).copied().unwrap_or(0));
+                    dst[di + c] = ((a + b) / 2) as u8;
+                }
+            } else {
+                let si = ((y * w + x) * 4) as usize;
+                if let Some(px) = src.get(si..si + 4) {
+                    dst[di..di + 4].copy_from_slice(px);
+                }
+            }
+        }
+    }
+    (dst, w, out_h)
+}
+
+fn cmd_ingest_avchd_vhs(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "recorder.ingestAvchdVhs";
+    let standard = str_p(p, "standard").unwrap_or("AVCHD_1080i60");
+    let norm_std = standard.trim().to_ascii_uppercase();
+    let (default_w, default_h, fps_str) = if norm_std.contains("PAL") || norm_std.contains("576") {
+        (720u32, 576u32, "25/1")
+    } else if norm_std.contains("NTSC") || norm_std.contains("VHS") || norm_std.contains("480") {
+        (720u32, 480u32, "30000/1001")
+    } else {
+        (1920u32, 1080u32, "30000/1001")
+    };
+    let deinterlace = bool_p(p, "deinterlace").unwrap_or(true);
+    let crop_bottom = u64_p(p, "cropBottomPx").unwrap_or(if norm_std.contains("VHS") { 12 } else { 0 }).min(64) as u32;
+    let spans: Vec<String> = p
+        .get("spans")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
+        .unwrap_or_else(|| vec!["00000.MTS".into(), "00001.MTS".into()]);
+
+    let mut processed_b64 = None;
+    let (mut out_w, mut out_h) = (default_w, default_h.saturating_sub(crop_bottom).max(2) & !1);
+    if let Some(raw_b64) = str_p(p, "rgbaBase64") {
+        let w = u64_p(p, "width").unwrap_or(u64::from(default_w)).max(2) as u32;
+        let h = u64_p(p, "height").unwrap_or(u64::from(default_h)).max(4) as u32;
+        let bytes = decode_base64(raw_b64).map_err(|_| bad(CMD, "invalid `rgbaBase64`"))?;
+        if bytes.len() < (w * h * 4) as usize {
+            return Err(bad(CMD, "RGBA buffer shorter than width * height * 4"));
+        }
+        let (clean, cw, ch) = deinterlace_and_crop_vhs_rgba(&bytes, w, h, deinterlace, crop_bottom);
+        out_w = cw;
+        out_h = ch;
+        processed_b64 = Some(encode_base64(&clean));
+    }
+    let _ = s;
+
+    Ok(json!({
+        "standard": standard,
+        "stitchedSpans": spans.len(),
+        "spans": spans,
+        "deinterlaced": deinterlace,
+        "vhsHeadSwitchCropPx": crop_bottom,
+        "outputWidth": out_w,
+        "outputHeight": out_h,
+        "frameRateRational": fps_str,
+        "processedRgbaBase64": processed_b64,
+    }))
+}
+
+fn png_crc32(chunk_type: &[u8; 4], data: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFFu32;
+    for &b in chunk_type.iter().chain(data.iter()) {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+        }
+    }
+    !crc
+}
+
+fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    out.extend_from_slice(chunk_type);
+    out.extend_from_slice(data);
+    out.extend_from_slice(&png_crc32(chunk_type, data).to_be_bytes());
+}
+
+fn encode_rgba8_png(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let row_bytes = (w as usize) * 4 + 1;
+    let mut raw = Vec::with_capacity(row_bytes * (h as usize));
+    for y in 0..h as usize {
+        raw.push(0u8); // filter type 0 (None)
+        let start = y * (w as usize) * 4;
+        raw.extend_from_slice(&rgba[start..start + (w as usize) * 4]);
+    }
+    let mut z = Vec::with_capacity(raw.len() + (raw.len() / 65_535 + 1) * 5 + 6);
+    z.extend_from_slice(&[0x78, 0x01]);
+    let chunks: Vec<&[u8]> = if raw.is_empty() { vec![&[]] } else { raw.chunks(65_535).collect() };
+    for (idx, blk) in chunks.iter().enumerate() {
+        z.push(u8::from(idx + 1 == chunks.len()));
+        let len = blk.len() as u16;
+        z.extend_from_slice(&len.to_le_bytes());
+        z.extend_from_slice(&(!len).to_le_bytes());
+        z.extend_from_slice(blk);
+    }
+    let (mut s1, mut s2) = (1u32, 0u32);
+    for &b in &raw {
+        s1 = (s1 + u32::from(b)) % 65_521;
+        s2 = (s2 + s1) % 65_521;
+    }
+    z.extend_from_slice(&((s2 << 16) | s1).to_be_bytes());
+
+    let mut png = Vec::with_capacity(z.len() + 64);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = [0u8; 13];
+    ihdr[0..4].copy_from_slice(&w.to_be_bytes());
+    ihdr[4..8].copy_from_slice(&h.to_be_bytes());
+    ihdr[8] = 8; // 8-bit
+    ihdr[9] = 6; // RGBA
+    push_png_chunk(&mut png, b"IHDR", &ihdr);
+    push_png_chunk(&mut png, b"IDAT", &z);
+    push_png_chunk(&mut png, b"IEND", &[]);
+    png
+}
+
+fn cmd_take_screenshot(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "recorder.takeScreenshot";
+    let mut w = u64_p(p, "width").unwrap_or(320).clamp(4, 8192) as u32;
+    let mut h = u64_p(p, "height").unwrap_or(180).clamp(4, 8192) as u32;
+    let mut rgba = if let Some(b64) = str_p(p, "rgbaBase64") {
+        let decoded = decode_base64(b64).map_err(|_| bad(CMD, "invalid `rgbaBase64`"))?;
+        if decoded.len() < (w * h * 4) as usize {
+            return Err(bad(CMD, "RGBA buffer shorter than width * height * 4"));
+        }
+        decoded
+    } else if let Some(img) = s.render_program_at(0.5, s.playhead())
+        && img.w >= 4
+        && img.h >= 4
+    {
+        w = img.w as u32;
+        h = img.h as u32;
+        img.over_black_rgba8()
+    } else {
+        let mut buf = vec![28u8; (w * h * 4) as usize];
+        for px in buf.as_chunks_mut::<4>().0 {
+            *px = [25, 27, 35, 255];
+        }
+        buf
+    };
+
+    let mut ov_spec: CaptureOverlayFrameSpec = p
+        .get("overlay")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+    if let Some(wm) = str_p(p, "watermark").filter(|t| !t.trim().is_empty()) {
+        ov_spec.keystroke_hud = Some(wm.trim().to_string());
+    }
+    render_capture_overlays_rgba(&mut rgba, w, h, &ov_spec);
+    let png = encode_rgba8_png(&rgba, w, h);
+    if let Some(out_path) = str_p(p, "outPath").filter(|v| !v.trim().is_empty()) {
+        s.services.write_file(out_path, &png).map_err(|e| bad(CMD, format!("write screenshot failed: {e}")))?;
+    }
+
+    Ok(json!({
+        "width": w,
+        "height": h,
+        "pngBytes": png.len(),
+        "pngBase64": encode_base64(&png),
+    }))
+}
+
+fn cmd_configure_limits_and_hotkeys(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "recorder.configureLimitsAndHotkeys";
+    let max_dur_sec = u64_p(p, "maxDurationSec").unwrap_or(3600).clamp(5, 86_400);
+    let max_size_mb = u64_p(p, "maxFileSizeMb").unwrap_or(4096).clamp(10, 1_048_576);
+    let start_stop = str_p(p, "startStopKey").unwrap_or("F10").trim();
+    let pause_key = str_p(p, "pauseKey").unwrap_or("F9").trim();
+    let shot_key = str_p(p, "screenshotKey").unwrap_or("F11").trim();
+    let stream_key = str_p(p, "streamKey").unwrap_or("F12").trim();
+
+    if start_stop.eq_ignore_ascii_case(pause_key) || start_stop.eq_ignore_ascii_case(shot_key) || pause_key.eq_ignore_ascii_case(shot_key) {
+        return Err(bad(CMD, "SCHotkey conflict: Start/Stop, Pause, and Screenshot hotkeys must be distinct"));
+    }
+    let rtmp_url = str_p(p, "rtmpUrl").map(str::trim).filter(|u| !u.is_empty());
+    let dual_stream_record = bool_p(p, "simultaneousLocalRecord").unwrap_or(true);
+
+    Ok(json!({
+        "hotkeys": {
+            "startStop": start_stop,
+            "pauseResume": pause_key,
+            "takeScreenshot": shot_key,
+            "toggleStream": stream_key,
+        },
+        "durationLimiter": {
+            "maxDurationSec": max_dur_sec,
+            "maxFileSizeMb": max_size_mb,
+        },
+        "projectStreams": {
+            "mode": if rtmp_url.is_some() && dual_stream_record { "MixedStreamAndLocalRecord" } else if rtmp_url.is_some() { "LiveStreamOnly" } else { "LocalRecordOnly" },
+            "rtmpEndpoint": rtmp_url,
+            "simultaneousLocalRecord": dual_stream_record,
+        },
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1297,5 +1528,59 @@ mod tests {
         assert_eq!(&sys_wav[0..4], b"RIFF");
         assert_eq!(&mic_wav[8..12], b"WAVE");
         assert_eq!(sys_wav.len(), 44 + 640 * 2, "deferred replay keeps last 0.4s * 1600Hz = 640 PCM16 samples");
+    }
+
+    #[test]
+    fn avchd_vhs_ingest_screenshot_png_and_hotkey_stream_limits_work() {
+        let mut s = Session::default();
+
+        // 1. CaptureAVCHD / VHS deinterlace + bottom head-switching crop
+        let mut vhs_rgba = vec![0u8; 32 * 24 * 4];
+        for y in 0..24u32 {
+            let val = if y % 2 == 0 { 200u8 } else { 40u8 };
+            for x in 0..32u32 {
+                let i = ((y * 32 + x) * 4) as usize;
+                vhs_rgba[i..i + 4].copy_from_slice(&[val, val, val, 255]);
+            }
+        }
+        let ing = s
+            .execute(
+                "recorder.ingestAvchdVhs",
+                json!({
+                    "standard": "VHS_NTSC_480i",
+                    "width": 32,
+                    "height": 24,
+                    "cropBottomPx": 4,
+                    "deinterlace": true,
+                    "rgbaBase64": encode_base64(&vhs_rgba),
+                }),
+            )
+            .expect("ingestAvchdVhs");
+        assert_eq!(ing["outputHeight"], 20);
+        let cleaned = decode_base64(ing["processedRgbaBase64"].as_str().unwrap()).unwrap();
+        assert_eq!(cleaned[((1 * 32 + 5) * 4) as usize], 200, "odd interlaced scanline blended from neighbors");
+
+        // 2. SCScreenshotTaker valid PNG output with watermark HUD
+        let shot = s
+            .execute("recorder.takeScreenshot", json!({ "width": 48, "height": 32, "watermark": "GECATA 4K" }))
+            .expect("takeScreenshot");
+        let png = decode_base64(shot["pngBase64"].as_str().unwrap()).unwrap();
+        assert_eq!(&png[0..8], b"\x89PNG\r\n\x1a\n");
+        assert!(png.windows(4).any(|w| w == b"IEND"));
+
+        // 3. SCHotkey + SCDurationLimiter + SCProjectStreams validation
+        let cfg = s
+            .execute(
+                "recorder.configureLimitsAndHotkeys",
+                json!({
+                    "maxDurationSec": 1800,
+                    "maxFileSizeMb": 2048,
+                    "rtmpUrl": "rtmp://live.example.com/app/key",
+                    "simultaneousLocalRecord": true,
+                }),
+            )
+            .expect("configureLimitsAndHotkeys");
+        assert_eq!(cfg["projectStreams"]["mode"], "MixedStreamAndLocalRecord");
+        assert!(s.execute("recorder.configureLimitsAndHotkeys", json!({ "startStopKey": "F10", "pauseKey": "F10" })).is_err());
     }
 }

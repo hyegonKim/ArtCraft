@@ -42,6 +42,8 @@ pub struct OpsState {
     pub movavi_silence_db: f64,
     pub movavi_min_silence_ms: u32,
     pub movavi_mpack_path: String,
+    pub movavi_eq_preset: String,
+    pub movavi_duck_db: f32,
     pub movavi_status: String,
 }
 
@@ -79,6 +81,8 @@ impl Default for OpsState {
             movavi_silence_db: -48.0,
             movavi_min_silence_ms: 100,
             movavi_mpack_path: String::new(),
+            movavi_eq_preset: "voice_presence".into(),
+            movavi_duck_db: -12.0,
             movavi_status: String::new(),
         }
     }
@@ -124,23 +128,35 @@ const VOICE_PRESETS: &[(&str, &str)] = &[
     ("alien", "Alien"),
 ];
 
+const EQ_REVERB_PRESETS: &[(&str, &str)] = &[
+    ("voice_presence", "Voice Presence EQ"),
+    ("podcast_warmth", "Podcast Warmth EQ"),
+    ("bass_boost", "Bass Boost EQ"),
+    ("de_muffle", "De-Muffle Clarity EQ"),
+    ("treble_air", "Treble Air EQ"),
+    ("studio_room_reverb", "Studio Room Reverb"),
+    ("concert_hall_reverb", "Concert Hall Reverb"),
+];
+
 fn movavi_studio(app: &mut SoundApp, ctx: &egui::Context) {
     let mut open = app.ui.show_movavi_studio;
     if !open {
         return;
     }
-    egui::Window::new("Movavi Audio Studio").open(&mut open).default_size(vec2(430.0, 320.0)).show(ctx, |ui| {
+    egui::Window::new("Movavi Audio Studio").open(&mut open).default_size(vec2(470.0, 340.0)).show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.ui.movavi_studio_tab, 0, "1-Click Denoise");
             ui.selectable_value(&mut app.ui.movavi_studio_tab, 1, "Voice Changer");
             ui.selectable_value(&mut app.ui.movavi_studio_tab, 2, "Beat & .mpack");
+            ui.selectable_value(&mut app.ui.movavi_studio_tab, 3, "Duck, Sync & EQ");
         });
         ui.separator();
 
         match app.ui.movavi_studio_tab {
             0 => show_movavi_denoise_tab(app, ui),
             1 => show_movavi_voice_tab(app, ui),
-            _ => show_movavi_beats_tab(app, ui),
+            2 => show_movavi_beats_tab(app, ui),
+            _ => show_movavi_duck_sync_eq_tab(app, ui),
         }
 
         if !app.ops.movavi_status.is_empty() {
@@ -266,6 +282,52 @@ fn show_movavi_beats_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
                 Ok(v) => format!("Imported {} audio clip(s) from .mpack", v["importedClips"].as_u64().unwrap_or(0)),
                 Err(e) => e,
             };
+        }
+    });
+}
+
+fn show_movavi_duck_sync_eq_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
+    ui.add(egui::Slider::new(&mut app.ops.movavi_duck_db, -36.0..=-2.0).text("Music Ducking (dB)"));
+    ui.horizontal(|ui| {
+        if ui.button(egui::RichText::new("Auto-Duck Music").strong()).clicked() {
+            let res = app.run("audio.movaviAutoDuck", json!({ "duckDb": app.ops.movavi_duck_db }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "Auto-Ducked {} music clip(s) across {} speech segment(s)",
+                    v["duckedClips"].as_u64().unwrap_or(0),
+                    v["speechRegions"].as_u64().unwrap_or(0),
+                ),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Sync Tracks by Waveform").clicked() {
+            let res = app.run("audio.movaviSyncTracks", json!({ "maxLagSec": 10.0 }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Synced clip #{}: shift {:.1} ms", v["targetClip"], v["shiftMs"].as_f64().unwrap_or(0.0)),
+                Err(e) => e,
+            };
+        }
+    });
+    ui.separator();
+    let cur_eq = EQ_REVERB_PRESETS
+        .iter()
+        .find(|&&(id, _)| id == app.ops.movavi_eq_preset)
+        .map_or(app.ops.movavi_eq_preset.as_str(), |&(_, lbl)| lbl);
+    craft_ui::ComboBox::from_label("EQ / Reverb Preset").selected_text(cur_eq).show_ui(ui, |ui| {
+        for &(id, lbl) in EQ_REVERB_PRESETS {
+            ui.selectable_value(&mut app.ops.movavi_eq_preset, id.to_string(), lbl);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button(egui::RichText::new("Apply EQ / Reverb").strong()).clicked() {
+            let res = app.run("audio.movaviEqReverb", json!({ "preset": app.ops.movavi_eq_preset, "mix": app.ops.movavi_voice_mix }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Applied `{}` to {} clip(s)", app.ops.movavi_eq_preset, v["processedClips"].as_u64().unwrap_or(0)),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Undo").clicked() {
+            let _ = app.run("edit.undo", json!({}));
         }
     });
 }

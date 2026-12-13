@@ -3998,3 +3998,28 @@
 	Schedule & Replay:	예약 녹화 및 리플레이:
 	Validate Schedule	예약 충돌 검사 (SCScheduler)
 	Encode Gecata Session	Gecata 듀얼 트랙 세션 인코딩
+	Movavi Video Stabilization	Movavi 영상 손떨림 보정
+	Trajectory Smoothing	궤적 스무딩
+	Edge Crop Compensation	가장자리 크롭 보정
+	Stabilize Shift X	보정 이동 X
+	Stabilize Shift Y	보정 이동 Y
+	Tilt & Rolling Shutter Comp	기울기 및 롤링 셔터 보정
+	Movavi Video Stabilization…	Movavi 영상 손떨림 보정…
+	Apply Movavi Overlay Layout…	Movavi 오버레이 레이아웃 적용…
+	Apply Movavi Pan & Zoom…	Movavi 팬 & 줌 적용…
+	Insert Freeze Frame	프리즈 프레임 삽입
+	Close Magnetic Track Gaps	마그네틱 트랙 빈 공간 닫기
+	Auto-Duck Background Music	배경 음악 오토 더킹
+	Export User Collection as Movavi Pack (.mpack)	사용자 컬렉션 Movavi 팩 내보내기 (.mpack)
+	Export .mpack Pack	.mpack 팩 내보내기
+	Close Track Gaps	트랙 빈 공간 닫기
+	Auto-Duck Music	음악 자동 더킹
+	Overlay & Pan/Zoom:	오버레이 & 팬/줌:
+	Stabilize Video	영상 손떨림 보정 실행
+	Detect Scene Cuts	장면 컷 분할 감지
+	Apply Overlay Layout	오버레이 레이아웃 적용
+	Apply Pan & Zoom	팬 & 줌 적용
+	RTMP Stream URL:	RTMP 스트림 URL:
+	Take Screenshot (.png)	스크린샷 촬영 (.png)
+	AVCHD / VHS Ingest	AVCHD / VHS 인제스트
+	RTMP + Hotkey Limits	RTMP + 단축키/시간 제한

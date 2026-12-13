@@ -322,15 +322,17 @@ fn main() -> eframe::Result {
             let is_slideshow_wf = workflow
                 .as_deref()
                 .is_some_and(|w| matches!(w, "movavi-slideshow" | "slideshow" | "slideshow-wizard"));
+            let (mpack_files, rem_files): (Vec<String>, Vec<String>) =
+                files.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
             let (slideshow_imgs, open_files): (Vec<String>, Vec<String>) = if !sample && is_slideshow_wf {
-                files.into_iter().partition(|p| {
+                rem_files.into_iter().partition(|p| {
                     std::path::Path::new(p)
                         .extension()
                         .and_then(|e| e.to_str())
                         .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif"))
                 })
             } else {
-                (Vec::new(), files)
+                (Vec::new(), rem_files)
             };
             if sample && let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
                 log::error!("sample: {e}");
@@ -362,6 +364,11 @@ fn main() -> eframe::Result {
             // A .ppsx opened last starts its slide show (#862).
             for (f, e) in app.open_from_system(&open_files) {
                 log::error!("{f}: {e}");
+            }
+            for mp in &mpack_files {
+                if let Err(e) = app.session.execute("movavi.importPack", &serde_json::json!({ "path": mp })) {
+                    log::error!("{mp}: {e}");
+                }
             }
             if show {
                 app.start_show(0, false);

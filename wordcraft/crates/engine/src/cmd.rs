@@ -33,6 +33,7 @@ pub mod packs;
 pub mod page;
 pub mod para;
 pub mod paste;
+pub mod pdfchef;
 pub mod phonetic;
 pub mod protect;
 pub mod references;
@@ -86,6 +87,7 @@ pub fn registry() -> Registry {
     v.extend(table_mouse::specs());
     v.extend(review::specs());
     v.extend(file::specs());
+    v.extend(pdfchef::specs());
     v.extend(options::specs());
     v.extend(packs::specs());
     v.extend(design::specs());

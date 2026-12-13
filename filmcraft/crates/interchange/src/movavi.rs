@@ -1262,6 +1262,8 @@ fn map_secondary_movavi_effect(norm: &str, raw_id: &str, s01: f64, ev_opt: Optio
         Some(("movavi_video_denoise", vec![("luma_strength", ParamValue::Float((s01 * 100.0).clamp(5.0, 100.0)))]))
     } else if norm.contains("bgremove") || norm.contains("backgroundremoval") || norm == "movavi_bg_remove" {
         Some(("movavi_bg_remove", vec![("sensitivity", ParamValue::Float((s01 * 100.0).clamp(10.0, 100.0)))]))
+    } else if norm == "movavi_stabilize" || norm.contains("filestabilizer") {
+        Some(("movavi_stabilize", vec![("smoothness", ParamValue::Float((s01 * 100.0).clamp(10.0, 100.0)))]))
     } else if norm.contains("stabiliz") || norm == "warp_stabilizer" {
         Some(("warp_stabilizer", vec![("smoothness", ParamValue::Float((s01 * 100.0).clamp(10.0, 200.0)))]))
     } else if norm.contains("chromakey") || norm.contains("greenscreen") || norm == "ultra_key" {

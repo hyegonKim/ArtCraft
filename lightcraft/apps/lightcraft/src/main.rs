@@ -442,8 +442,19 @@ fn main() -> eframe::Result {
                         app.ui.view = lightcraft_ui_egui::state::ViewMode::PhotoGrid;
                     }
                 }
-                if let Some(view) = workflow.as_deref().and_then(launch::workflow_view) {
-                    app.ui.view = view;
+                if let Some(slug) = workflow.as_deref() {
+                    if let Some(view) = launch::workflow_view(slug) {
+                        app.ui.view = view;
+                    }
+                    match slug.trim().to_ascii_lowercase().as_str() {
+                        "photo-manager" | "movavi-photo-manager" | "albums" => {
+                            let _ = app.session.execute("movavi.autoOrganizeAlbums", &serde_json::json!({}));
+                        }
+                        "duplicates" => {
+                            let _ = app.session.execute("movavi.findDuplicates", &serde_json::json!({ "filter": true }));
+                        }
+                        _ => {}
+                    }
                 }
                 // native menu bar generated from the command registry (macOS; elsewhere the menus are
                 // drawn in the window's top bar). LIGHTCRAFT_NO_NATIVE_MENU=1 keeps the in-window menus.

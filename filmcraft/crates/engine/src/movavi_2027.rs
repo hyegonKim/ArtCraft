@@ -75,6 +75,60 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         query("movavi.copyClipEffects", "Copy Clip Effects", r#"{"clip":n?}"#, cmd_copy_clip_effects),
         spec("movavi.pasteClipEffects", "Paste Clip Effects", &["Clip"], r#"{"clips":[n]?,"effects":[obj],"replace":bool?}"#, has_seq, cmd_paste_clip_effects),
+        spec(
+            "movavi.stabilizeClip",
+            "Movavi Video Stabilization…",
+            &["Clip"],
+            r#"{"clip":n?,"smoothness":n?,"maxCropPct":n?,"framesRgba":[obj]?}"#,
+            has_seq,
+            cmd_stabilize_clip,
+        ),
+        spec(
+            "movavi.applyOverlayLayout",
+            "Apply Movavi Overlay Layout…",
+            &["Clip"],
+            r#"{"layout":str?,"clip":n?,"marginPct":n?}"#,
+            has_seq,
+            cmd_apply_overlay_layout,
+        ),
+        spec(
+            "movavi.applyPanZoom",
+            "Apply Movavi Pan & Zoom…",
+            &["Clip"],
+            r#"{"preset":str?,"clip":n?,"zoomPct":n?}"#,
+            has_seq,
+            cmd_apply_pan_zoom,
+        ),
+        spec(
+            "movavi.insertFreezeFrame",
+            "Insert Freeze Frame",
+            &["Clip"],
+            r#"{"clip":n?,"atSec":n?,"durationSec":n?}"#,
+            has_seq,
+            cmd_insert_freeze_frame,
+        ),
+        spec(
+            "movavi.closeTimelineGaps",
+            "Close Magnetic Track Gaps",
+            &["Sequence"],
+            r#"{"tracks":str?}"#,
+            has_seq,
+            cmd_close_timeline_gaps,
+        ),
+        spec(
+            "movavi.autoDuckAudio",
+            "Auto-Duck Background Music",
+            &["Sequence"],
+            r#"{"duckDb":n?,"fadeMs":n?}"#,
+            has_seq,
+            cmd_auto_duck_audio,
+        ),
+        query(
+            "movavi.exportPack",
+            "Export User Collection as Movavi Pack (.mpack)",
+            r#"{"packId":str?,"title":str?,"outPath":str?}"#,
+            cmd_export_pack,
+        ),
     ]
 }
 
@@ -1130,9 +1184,571 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round() / 1000.0
 }
 
+// ---------------------------------------------------------------------------------------------
+// 6. Video Stabilization (`VideoAnalyzer.dll` / `Stabilization::FileStabilizer`)
+// ---------------------------------------------------------------------------------------------
+
+/// Estimates inter-frame camera jitter `(dx_pct, dy_pct)` via coarse luma centroid tracking and
+/// returns `(counter_shift_x_pct, counter_shift_y_pct)` against a Gaussian-smoothed trajectory.
+pub fn estimate_stabilization_shifts(frames: &[(&[u8], u32, u32)], smoothness: f64) -> Vec<(f64, f64)> {
+    if frames.len() < 2 {
+        return vec![(0.0, 0.0)];
+    }
+    let mut raw_centers = Vec::with_capacity(frames.len());
+    for &(rgba, w, h) in frames {
+        let ( mut wx, mut wy, mut wsum) = (0.0f64, 0.0f64, 0.0f64);
+        let (wf, hf) = (f64::from(w.max(1)), f64::from(h.max(1)));
+        for y in 0..h {
+            for x in 0..w {
+                let idx = ((y * w + x) as usize) * 4;
+                if let Some(px) = rgba.get(idx..idx + 3) {
+                    let luma = 0.299 * f64::from(px[0]) + 0.587 * f64::from(px[1]) + 0.114 * f64::from(px[2]);
+                    let weight = (luma - 24.0).max(0.0);
+                    wx += (f64::from(x) + 0.5) / wf * weight;
+                    wy += (f64::from(y) + 0.5) / hf * weight;
+                    wsum += weight;
+                }
+            }
+        }
+        if wsum > 1e-3 {
+            raw_centers.push((wx / wsum, wy / wsum));
+        } else {
+            raw_centers.push((0.5, 0.5));
+        }
+    }
+
+    let alpha = (1.0 - smoothness.clamp(0.05, 0.98) * 0.85).clamp(0.08, 0.95);
+    let mut smooth_fwd = Vec::with_capacity(raw_centers.len());
+    let mut cur = raw_centers[0];
+    for &pt in &raw_centers {
+        cur = (cur.0 + alpha * (pt.0 - cur.0), cur.1 + alpha * (pt.1 - cur.1));
+        smooth_fwd.push(cur);
+    }
+    let mut cur_b = *raw_centers.last().unwrap_or(&(0.5, 0.5));
+    let mut shifts = vec![(0.0, 0.0); raw_centers.len()];
+    for i in (0..raw_centers.len()).rev() {
+        let pt = raw_centers[i];
+        cur_b = (cur_b.0 + alpha * (pt.0 - cur_b.0), cur_b.1 + alpha * (pt.1 - cur_b.1));
+        let target_x = (smooth_fwd[i].0 + cur_b.0) * 0.5;
+        let target_y = (smooth_fwd[i].1 + cur_b.1) * 0.5;
+        let dx_pct = ((pt.0 - target_x) * 100.0).clamp(-20.0, 20.0);
+        let dy_pct = ((pt.1 - target_y) * 100.0).clamp(-20.0, 20.0);
+        shifts[i] = (round3(dx_pct), round3(dy_pct));
+    }
+    shifts
+}
+
+fn cmd_stabilize_clip(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.stabilizeClip";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let clip_id = resolve_v1_clip_id(s, p).ok_or_else(|| bad(CMD, "select or pass a video `clip`"))?;
+    let smoothness_pct = f64_p(p, "smoothness").unwrap_or(70.0).clamp(5.0, 100.0);
+    let max_crop_pct = f64_p(p, "maxCropPct").unwrap_or(8.0).clamp(1.0, 25.0);
+
+    let sampled = sample_clip_or_param_frames(s, p, clip_id, 10);
+    let refs: Vec<(&[u8], u32, u32)> = sampled.iter().map(|(b, w, h)| (b.as_slice(), *w, *h)).collect();
+    let shifts = estimate_stabilization_shifts(&refs, smoothness_pct / 100.0);
+    let peak_shift = shifts.iter().fold(0.0f64, |acc, &(dx, dy)| acc.max(dx.abs()).max(dy.abs()));
+    let auto_crop = (peak_shift * 1.35 + 2.0).clamp(2.0, max_crop_pct);
+
+    let kf_count = s.edit("Movavi Video Stabilization", |proj, _| {
+        let seq = proj.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (_, ti) = seq.find_item_mut(clip_id).ok_or_else(|| bad(CMD, "clip not found"))?;
+        let dur = ti.duration.max(Tick(1));
+        let denom = (shifts.len().saturating_sub(1)).max(1) as f64;
+        let mut kx = Vec::with_capacity(shifts.len());
+        let mut ky = Vec::with_capacity(shifts.len());
+        for (idx, &(dx, dy)) in shifts.iter().enumerate() {
+            let t = Tick(((dur.0 as f64) * (idx as f64 / denom)).round() as i64).clamp(Tick::ZERO, dur);
+            kx.push(Keyframe::new(t, ParamValue::Float(dx)));
+            ky.push(Keyframe::new(t, ParamValue::Float(dy)));
+        }
+        kx.dedup_by_key(|k| k.time);
+        ky.dedup_by_key(|k| k.time);
+
+        if ti.effect("movavi_stabilize").is_none()
+            && let Some(def) = find_effect("movavi_stabilize")
+        {
+            let pos = ti.effects.iter().position(|e| e.def().is_some_and(|d| d.intrinsic)).unwrap_or(ti.effects.len());
+            ti.effects.insert(pos, def.instance());
+        }
+        if let Some(fx) = ti.effect_mut("movavi_stabilize") {
+            fx.params.insert("smoothness".into(), Param::new(ParamValue::Float(smoothness_pct)));
+            fx.params.insert("max_crop".into(), Param::new(ParamValue::Float(auto_crop)));
+            let x0 = kx.first().map_or(ParamValue::Float(0.0), |k| k.value.clone());
+            let y0 = ky.first().map_or(ParamValue::Float(0.0), |k| k.value.clone());
+            fx.params.insert("offset_x".into(), Param { value: x0, keyframes: kx.clone() });
+            fx.params.insert("offset_y".into(), Param { value: y0, keyframes: ky });
+        }
+        Ok(kx.len())
+    })?;
+
+    Ok(json!({
+        "clip": clip_id.0,
+        "effect": "movavi_stabilize",
+        "smoothness": smoothness_pct,
+        "recommendedCropPct": round3(auto_crop),
+        "keyframesWritten": kf_count,
+        "shiftsPct": shifts,
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 7. Video Overlay Layouts (`EditorOverlays.dll`) & Pan & Zoom (`PanZoomAdaptor@Project`)
+// ---------------------------------------------------------------------------------------------
+
+/// Movavi Video Editor 6-mode overlay geometry presets (`EditorOverlays.dll` / `Preset@Overlay`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MovaviOverlayLayout {
+    PictureInPicture,
+    SideBySide,
+    SplitScreen,
+    TrioCollage,
+    QuadCollage,
+    LogoCorner,
+}
+
+impl MovaviOverlayLayout {
+    pub fn from_name(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+            "sidebyside" | "sbs" => Self::SideBySide,
+            "splitscreen" | "split" => Self::SplitScreen,
+            "triocollage" | "trio" => Self::TrioCollage,
+            "quadcollage" | "quad" => Self::QuadCollage,
+            "logocorner" | "logo" | "watermark" => Self::LogoCorner,
+            _ => Self::PictureInPicture,
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::PictureInPicture => "pictureInPicture",
+            Self::SideBySide => "sideBySide",
+            Self::SplitScreen => "splitScreen",
+            Self::TrioCollage => "trioCollage",
+            Self::QuadCollage => "quadCollage",
+            Self::LogoCorner => "logoCorner",
+        }
+    }
+
+    /// Returns `(norm_center_x, norm_center_y, scale_pct)` for slot `idx` (`0` = primary/overlay).
+    pub fn slot_geometry(self, slot: usize, margin: f64) -> (f64, f64, f64) {
+        let m = margin.clamp(0.01, 0.15);
+        match self {
+            Self::PictureInPicture => (1.0 - 0.16 - m, 1.0 - 0.16 - m, 32.0),
+            Self::LogoCorner => (1.0 - 0.08 - m, 0.08 + m, 16.0),
+            Self::SideBySide => {
+                if slot % 2 == 0 {
+                    (0.26, 0.50, 48.0)
+                } else {
+                    (0.74, 0.50, 48.0)
+                }
+            }
+            Self::SplitScreen => {
+                if slot % 2 == 0 {
+                    (0.25, 0.50, 50.0)
+                } else {
+                    (0.75, 0.50, 50.0)
+                }
+            }
+            Self::TrioCollage => match slot % 3 {
+                0 => (0.25, 0.50, 48.0),
+                1 => (0.75, 0.26, 46.0),
+                _ => (0.75, 0.74, 46.0),
+            },
+            Self::QuadCollage => match slot % 4 {
+                0 => (0.25, 0.25, 48.0),
+                1 => (0.75, 0.25, 48.0),
+                2 => (0.25, 0.75, 48.0),
+                _ => (0.75, 0.75, 48.0),
+            },
+        }
+    }
+}
+
+fn cmd_apply_overlay_layout(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.applyOverlayLayout";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let layout = MovaviOverlayLayout::from_name(str_p(p, "layout").unwrap_or("pictureInPicture"));
+    let margin = f64_p(p, "marginPct").unwrap_or(4.0) / 100.0;
+    let explicit_clip = u64_p(p, "clip").map(ClipId);
+
+    let arranged = s.edit("Apply Movavi Overlay Layout", |proj, state| {
+        let seq = proj.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (cw, ch) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
+        let mut target_ids: Vec<ClipId> = if let Some(cid) = explicit_clip {
+            vec![cid]
+        } else if !state.selection.is_empty() {
+            state.selection.iter().copied().collect()
+        } else {
+            seq.video_tracks.iter().skip(1).flat_map(|t| t.items.first().map(|i| i.id)).collect()
+        };
+        if target_ids.is_empty()
+            && let Some(first_v1) = seq.video_tracks.first().and_then(|t| t.items.first().map(|i| i.id))
+        {
+            target_ids.push(first_v1);
+        }
+        if target_ids.is_empty() {
+            return Err(bad(CMD, "no video clips to arrange"));
+        }
+        let mut count = 0usize;
+        for (slot, cid) in target_ids.into_iter().enumerate() {
+            if let Some((_, ti)) = seq.find_item_mut(cid)
+                && let Some(mot) = ti.effect_mut("motion")
+            {
+                let (nx, ny, scale_pct) = layout.slot_geometry(slot, margin);
+                mot.params.insert("scale".into(), Param::new(ParamValue::Float(scale_pct)));
+                mot.params.insert("position".into(), Param::new(ParamValue::Vec2(Vec2::new(cw * nx, ch * ny))));
+                count += 1;
+            }
+        }
+        Ok(count)
+    })?;
+
+    Ok(json!({
+        "layout": layout.id(),
+        "clipsArranged": arranged,
+    }))
+}
+
+fn cmd_apply_pan_zoom(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.applyPanZoom";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let clip_id = resolve_v1_clip_id(s, p).ok_or_else(|| bad(CMD, "select or pass a video `clip`"))?;
+    let preset_raw = str_p(p, "preset").unwrap_or("zoomIn");
+    let zoom_pct = f64_p(p, "zoomPct").unwrap_or(126.0).clamp(105.0, 250.0);
+    let norm = preset_raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "");
+
+    let preset_id = s.edit("Apply Movavi Pan & Zoom", |proj, _| {
+        let seq = proj.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (cw, ch) = (f64::from(seq.settings.width), f64::from(seq.settings.height));
+        let (_, ti) = seq.find_item_mut(clip_id).ok_or_else(|| bad(CMD, "clip not found"))?;
+        let dur = ti.duration.max(Tick(1));
+        let (id, s0, s1, p0, p1) = match norm.as_str() {
+            "zoomout" => ("zoomOut", zoom_pct, 100.0, (0.50, 0.50), (0.50, 0.50)),
+            "panlefttoright" | "panright" => ("panLeftToRight", zoom_pct, zoom_pct, (0.42, 0.50), (0.58, 0.50)),
+            "panrighttoleft" | "panleft" => ("panRightToLeft", zoom_pct, zoom_pct, (0.58, 0.50), (0.42, 0.50)),
+            "kenburnsdiagonal" | "diagonal" => ("kenBurnsDiagonal", 104.0, zoom_pct, (0.45, 0.45), (0.56, 0.55)),
+            _ => ("zoomIn", 100.0, zoom_pct, (0.50, 0.50), (0.50, 0.50)),
+        };
+        if let Some(mot) = ti.effect_mut("motion") {
+            mot.params.insert(
+                "scale".into(),
+                Param {
+                    value: ParamValue::Float(s0),
+                    keyframes: vec![Keyframe::new(Tick::ZERO, ParamValue::Float(s0)), Keyframe::new(dur, ParamValue::Float(s1))],
+                },
+            );
+            let start_pt = ParamValue::Vec2(Vec2::new(cw * p0.0, ch * p0.1));
+            let end_pt = ParamValue::Vec2(Vec2::new(cw * p1.0, ch * p1.1));
+            mot.params.insert(
+                "position".into(),
+                Param {
+                    value: start_pt.clone(),
+                    keyframes: vec![Keyframe::new(Tick::ZERO, start_pt), Keyframe::new(dur, end_pt)],
+                },
+            );
+        }
+        Ok(id)
+    })?;
+
+    Ok(json!({
+        "clip": clip_id.0,
+        "preset": preset_id,
+        "zoomPct": zoom_pct,
+        "keyframesWritten": 2,
+    }))
+}
+
+// ---------------------------------------------------------------------------------------------
+// 8. Freeze Frame, Magnetic Timeline Gap Closer, Auto-Ducking & `.mpack` Pack Exporter
+// ---------------------------------------------------------------------------------------------
+
+fn cmd_insert_freeze_frame(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.insertFreezeFrame";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let clip_id = resolve_v1_clip_id(s, p).ok_or_else(|| bad(CMD, "select or pass a video `clip`"))?;
+    let hold_sec = f64_p(p, "durationSec").unwrap_or(2.0).clamp(0.2, 30.0);
+    let hold_ticks = Tick::from_seconds_f64(hold_sec);
+    let at_override = f64_p(p, "atSec").map(Tick::from_seconds_f64);
+
+    let current_playhead = s.playhead();
+    let (freeze_id, at_sec) = s.edit("Insert Freeze Frame", |proj, _| {
+        let new_clip_id = ClipId(proj.alloc_id());
+        let marker_id = MarkerId(proj.alloc_id());
+        let seq = proj.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (tid, orig) = seq.find_item(clip_id).map(|(t, i)| (t, i.clone())).ok_or_else(|| bad(CMD, "clip not found"))?;
+        let freeze_at = at_override.unwrap_or(current_playhead).clamp(orig.start, orig.end());
+        let src_offset = orig.source_in + (freeze_at - orig.start);
+
+        let mut freeze_clip = orig.clone();
+        freeze_clip.id = new_clip_id;
+        freeze_clip.name = format!("{} (Freeze {:.1}s)", orig.name, hold_sec);
+        freeze_clip.start = orig.end();
+        freeze_clip.duration = hold_ticks;
+        freeze_clip.source_in = src_offset;
+        freeze_clip.speed = 0.001;
+        let new_id = freeze_clip.id;
+
+        if let Some(track) = seq.track_mut(tid) {
+            for item in &mut track.items {
+                if item.start >= orig.end() {
+                    item.start += hold_ticks;
+                }
+            }
+            track.items.push(freeze_clip);
+            track.sort();
+        }
+        seq.markers.push(Marker {
+            url: String::new(),
+            author: String::new(),
+            custom_color: None,
+            id: marker_id,
+            start: orig.end(),
+            duration: hold_ticks,
+            name: "Movavi Freeze Frame".into(),
+            comment: format!("movavi.freeze:{:.2}s", hold_sec),
+            color: Label::Lavender,
+            kind: MarkerKind::Comment,
+        });
+        Ok((new_id, orig.end().seconds()))
+    })?;
+
+    Ok(json!({
+        "sourceClip": clip_id.0,
+        "freezeClip": freeze_id.0,
+        "insertedAtSec": round3(at_sec),
+        "durationSec": round3(hold_sec),
+    }))
+}
+
+fn close_track_gaps_vec(tracks: &mut [Track]) -> (usize, i64) {
+    let mut gaps_closed = 0usize;
+    let mut shifted_ticks = 0i64;
+    for tr in tracks {
+        if tr.locked || tr.items.is_empty() {
+            continue;
+        }
+        tr.sort();
+        let mut cursor = Tick::ZERO;
+        for item in &mut tr.items {
+            if item.start > cursor {
+                shifted_ticks += (item.start - cursor).0;
+                item.start = cursor;
+                gaps_closed += 1;
+            }
+            cursor = item.end().max(cursor);
+        }
+    }
+    (gaps_closed, shifted_ticks)
+}
+
+fn cmd_close_timeline_gaps(s: &mut Session, p: &Value) -> Result<Value> {
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let scope = str_p(p, "tracks").unwrap_or("all").to_ascii_lowercase();
+    let (gaps, ticks) = s.edit("Close Magnetic Track Gaps", |proj, _| {
+        let seq = proj.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        let (mut g, mut t) = (0usize, 0i64);
+        if scope != "audio" {
+            let (gv, tv) = close_track_gaps_vec(&mut seq.video_tracks);
+            g += gv;
+            t += tv;
+        }
+        if scope != "video" {
+            let (ga, ta) = close_track_gaps_vec(&mut seq.audio_tracks);
+            g += ga;
+            t += ta;
+        }
+        Ok((g, t))
+    })?;
+
+    Ok(json!({
+        "gapsClosed": gaps,
+        "totalShiftSec": round3(Tick(ticks).seconds()),
+    }))
+}
+
+fn cmd_auto_duck_audio(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.autoDuckAudio";
+    let seq_id = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
+    let duck_db = f64_p(p, "duckDb").unwrap_or(-12.0).clamp(-36.0, -2.0);
+    let fade_ticks = Tick::from_seconds_f64(f64_p(p, "fadeMs").unwrap_or(180.0).clamp(20.0, 2000.0) / 1000.0);
+
+    let (ducked_clips, voice_ranges_len) = s.edit("Auto-Duck Background Music", |proj, _| {
+        let seq = proj.sequence_mut(seq_id).ok_or(EngineError::NoSequence)?;
+        if seq.audio_tracks.is_empty() {
+            return Err(bad(CMD, "sequence has no audio tracks"));
+        }
+        let voice_ranges: Vec<(Tick, Tick)> = seq
+            .audio_tracks
+            .first()
+            .map(|a1| a1.items.iter().map(|it| (it.start, it.end())).collect())
+            .unwrap_or_default();
+        if voice_ranges.is_empty() {
+            return Ok((0usize, 0usize));
+        }
+
+        let target_track_start = if seq.audio_tracks.len() >= 2 { 1 } else { 0 };
+        let mut updated = 0usize;
+        for tr in seq.audio_tracks.iter_mut().skip(target_track_start) {
+            for clip in &mut tr.items {
+                let mut kfs = vec![Keyframe::new(Tick::ZERO, ParamValue::Float(0.0))];
+                for &(vs, ve) in &voice_ranges {
+                    if ve <= clip.start || vs >= clip.end() {
+                        continue;
+                    }
+                    let rel_s = (vs - clip.start).max(Tick::ZERO);
+                    let rel_e = (ve - clip.start).min(clip.duration);
+                    kfs.push(Keyframe::new((rel_s - fade_ticks).max(Tick::ZERO), ParamValue::Float(0.0)));
+                    kfs.push(Keyframe::new(rel_s, ParamValue::Float(duck_db)));
+                    kfs.push(Keyframe::new(rel_e, ParamValue::Float(duck_db)));
+                    kfs.push(Keyframe::new((rel_e + fade_ticks).min(clip.duration), ParamValue::Float(0.0)));
+                }
+                kfs.sort_by_key(|k| k.time);
+                kfs.dedup_by_key(|k| k.time);
+                if let Some(vol) = clip.effect_mut("volume") {
+                    vol.params.insert("level".into(), Param { value: ParamValue::Float(0.0), keyframes: kfs });
+                    updated += 1;
+                }
+            }
+        }
+        Ok((updated, voice_ranges.len()))
+    })?;
+
+    Ok(json!({
+        "duckedClips": ducked_clips,
+        "dialogueSegments": voice_ranges_len,
+        "duckDb": duck_db,
+    }))
+}
+
+fn cmd_export_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.exportPack";
+    let pack_id = str_p(p, "packId").filter(|v| !v.trim().is_empty()).unwrap_or("com.artcraft.user_collection");
+    let title = str_p(p, "title").filter(|v| !v.trim().is_empty()).unwrap_or("ArtCraft Movavi User Collection");
+    let mut items_json = Vec::new();
+    let mut payload_files: Vec<(String, Vec<u8>)> = Vec::new();
+
+    if let Some(seq) = s.active_sequence() {
+        for tr in &seq.video_tracks {
+            for ti in &tr.items {
+                for fx in &ti.effects {
+                    if fx.def().is_some_and(|d| d.intrinsic) || filmcraft_project::graphic::is_layer(fx) {
+                        continue;
+                    }
+                    let idx = items_json.len() + 1;
+                    let rel = format!("effects/{idx:02}_{}.json", fx.effect);
+                    let bytes = serde_json::to_vec_pretty(fx).unwrap_or_default();
+                    items_json.push(json!({
+                        "id": format!("{pack_id}.fx.{idx}"),
+                        "title": format!("{} ({})", fx.effect, ti.name),
+                        "category": "effects",
+                        "resource": rel,
+                    }));
+                    payload_files.push((rel, bytes));
+                }
+            }
+        }
+    }
+    if items_json.is_empty() {
+        let rel = "titles/01_opener_title.json".to_string();
+        let sample = serde_json::to_vec_pretty(&json!({ "text": title, "style": "Movavi2027" })).unwrap_or_default();
+        items_json.push(json!({
+            "id": format!("{pack_id}.title.1"),
+            "title": title,
+            "category": "titles",
+            "resource": rel,
+        }));
+        payload_files.push((rel, sample));
+    }
+
+    let manifest = json!({
+        "id": pack_id,
+        "title": title,
+        "vendor": "ArtCraft Studio",
+        "version": "4.0",
+        "packageType": "Package::InApp",
+        "items": items_json,
+    });
+    let cfg_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| EngineError::Other(e.to_string()))?;
+    let mut entries_ref: Vec<(&str, &[u8])> = Vec::with_capacity(payload_files.len() + 1);
+    entries_ref.push(("config_V4/config.json", cfg_bytes.as_slice()));
+    for (name, data) in &payload_files {
+        entries_ref.push((name.as_str(), data.as_slice()));
+    }
+    let zip_bytes = filmcraft_interchange::movavi::build_stored_zip_bytes(&entries_ref);
+    if let Some(out_path) = str_p(p, "outPath").filter(|v| !v.trim().is_empty()) {
+        s.services.write_file(out_path, &zip_bytes).map_err(|e| bad(CMD, format!("write .mpack failed: {e}")))?;
+    }
+
+    Ok(json!({
+        "packId": pack_id,
+        "title": title,
+        "itemCount": payload_files.len(),
+        "byteLen": zip_bytes.len(),
+        "base64": filmcraft_project::encode_base64(&zip_bytes),
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stabilize_overlay_panzoom_freeze_magnetic_gaps_autoduck_and_export_pack_work() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).expect("open demo");
+
+        // 1. Video Stabilization (`VideoAnalyzer.dll`)
+        let mut f0 = vec![18u8; 12 * 12 * 4];
+        let mut f1 = vec![18u8; 12 * 12 * 4];
+        f0[(6 * 12 + 4) * 4..(6 * 12 + 4) * 4 + 4].copy_from_slice(&[250, 240, 220, 255]);
+        f1[(6 * 12 + 8) * 4..(6 * 12 + 8) * 4 + 4].copy_from_slice(&[250, 240, 220, 255]);
+        let stab = s
+            .execute(
+                "movavi.stabilizeClip",
+                json!({
+                    "smoothness": 75.0,
+                    "framesRgba": [
+                        { "width": 12, "height": 12, "pixels": f0 },
+                        { "width": 12, "height": 12, "pixels": f1 }
+                    ]
+                }),
+            )
+            .expect("stabilizeClip");
+        assert_eq!(stab["effect"], "movavi_stabilize");
+        assert_eq!(stab["keyframesWritten"], 2);
+
+        // 2. Overlay Layouts (`EditorOverlays.dll`) & Pan & Zoom (`PanZoomAdaptor`)
+        let ov = s.execute("movavi.applyOverlayLayout", json!({ "layout": "sideBySide" })).expect("overlay");
+        assert_eq!(ov["layout"], "sideBySide");
+        assert!(ov["clipsArranged"].as_u64().unwrap() >= 1);
+
+        let pz = s.execute("movavi.applyPanZoom", json!({ "preset": "kenBurnsDiagonal", "zoomPct": 130.0 })).expect("panZoom");
+        assert_eq!(pz["preset"], "kenBurnsDiagonal");
+        assert_eq!(pz["keyframesWritten"], 2);
+
+        // 3. Freeze Frame (`FreezeFrame::Controller`)
+        let count_before = s.active_sequence().unwrap().video_tracks[0].items.len();
+        let frz = s.execute("movavi.insertFreezeFrame", json!({ "durationSec": 1.5 })).expect("freezeFrame");
+        assert_eq!(frz["durationSec"], 1.5);
+        assert_eq!(s.active_sequence().unwrap().video_tracks[0].items.len(), count_before + 1);
+
+        // 4. Magnetic Gap Closer (`MagnetizeTools.dll`)
+        let gaps = s.execute("movavi.closeTimelineGaps", json!({})).expect("closeTimelineGaps");
+        assert!(gaps["gapsClosed"].is_u64());
+
+        // 5. Auto-Ducking (`Synchronizer@Connection`)
+        let duck = s.execute("movavi.autoDuckAudio", json!({ "duckDb": -14.0 })).expect("autoDuckAudio");
+        assert_eq!(duck["duckDb"], -14.0);
+
+        // 6. Export User Collection `.mpack` (`EditorUserCollection.dll`) & verify round-trip inspection
+        let exported = s.execute("movavi.exportPack", json!({ "packId": "com.artcraft.test_pack", "title": "Test Collection" })).expect("exportPack");
+        assert!(exported["itemCount"].as_u64().unwrap() >= 1);
+        let inspected = s.execute("movavi.inspectPack", json!({ "base64": exported["base64"] })).expect("inspect exported .mpack");
+        assert_eq!(inspected["packId"], "com.artcraft.test_pack");
+    }
 
     #[test]
     fn modular_blocks_auto_subtitles_srt_auto_crop_tracking_and_effect_paste_work_and_undo() {

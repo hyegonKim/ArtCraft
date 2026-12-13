@@ -406,10 +406,11 @@ const USAGE: &str = "\
 wordcraft — the WordCraft desktop app
 
 USAGE:
-  wordcraft [--sample] [--control PORT] [FILE…]
+  wordcraft [--sample] [--workflow SLUG] [--control PORT] [FILE…]
 
 OPTIONS:
   --sample            open the sample document
+  --workflow SLUG     launch a Craft-Launcher workflow (`pdfchef-docx`, `pdfchef-convert`, …)
   --control PORT      start the localhost control server on PORT, for agents and scripts
                       (or set WORDCRAFT_CONTROL_PORT); see docs/control-protocol.md
   --version           print the version
@@ -419,6 +420,14 @@ OPTIONS:
 /// The commit the build came from (short), or `dev`.
 fn build_sha() -> &'static str {
     option_env!("WORDCRAFT_BUILD_SHA").map(|s| s.get(..8).unwrap_or(s)).unwrap_or("dev")
+}
+
+/// Applies a Craft-Launcher `--workflow` preset (`pdfchef-*`, `movavi-*`) on startup.
+fn apply_startup_workflow(app: &mut WordApp, slug: &str, opened_any_file: bool) {
+    let norm = slug.trim().to_ascii_lowercase();
+    if !opened_any_file && (norm.contains("pdfchef") || norm.contains("pdf")) {
+        let _ = app.run("file.pdfchefImport", serde_json::json!({}));
+    }
 }
 
 /// The arguments as text, and apart the files whose names aren't valid Unicode, such as a Latin-1
@@ -510,6 +519,7 @@ fn main() -> eframe::Result {
     let mut control_port: Option<u16> = std::env::var("WORDCRAFT_CONTROL_PORT").ok().and_then(|p| p.parse().ok());
     let mut files = Vec::new();
     let mut sample = false;
+    let mut workflow: Option<String> = None;
     let (args, other_files) = text_args();
     // Only macOS (Finder / LaunchServices) adds these; elsewhere `-NS…` could be a real file name.
     let args = if cfg!(target_os = "macos") { without_launch_args(args) } else { args };
@@ -523,6 +533,18 @@ fn main() -> eframe::Result {
                 match port.as_deref().and_then(|p| p.parse::<std::num::NonZeroU16>().ok()) {
                     Some(p) => control_port = Some(p.get()),
                     None => bad_control = Some(port),
+                }
+            }
+            "--workflow" => {
+                if let Some(slug) = args.next_if(|s| !s.starts_with('-')) {
+                    workflow = Some(slug);
+                }
+            }
+            s if s.starts_with("--workflow=") => {
+                if let Some((_, slug)) = s.split_once('=')
+                    && !slug.is_empty()
+                {
+                    workflow = Some(slug.to_string());
                 }
             }
             "--sample" => sample = true,
@@ -659,10 +681,11 @@ fn main() -> eframe::Result {
                 app = app.with_control(rx);
                 key_file = file;
             }
-            // Nothing to open (no files, no sample, no control channel driving the editor): start
+            let has_files = !files.is_empty() || !other_files.is_empty();
+            // Nothing to open (no files, no sample, no workflow, no control channel driving the editor): start
             // on File › Home, as Word does (#766), unless the Start screen option is off. Files
             // macOS hands over later open on top of it and close it (`apple_events`).
-            if files.is_empty() && other_files.is_empty() && !sample && control_port.is_none() {
+            if !has_files && !sample && workflow.is_none() && control_port.is_none() {
                 app.start_screen();
             }
             // A Word template named here starts a new document based on it (#3433).
@@ -673,6 +696,9 @@ fn main() -> eframe::Result {
             }
             for f in other_files {
                 open_non_unicode(&mut app, &f);
+            }
+            if let Some(slug) = workflow.as_deref() {
+                apply_startup_workflow(&mut app, slug, has_files);
             }
             Ok(Box::new(App(
                 app,

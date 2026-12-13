@@ -71,6 +71,7 @@ pub(super) fn body(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
         "smartResize" => smart_resize_dialog(app, ui, d),
         "bulkCsv" => bulk_csv_dialog(app, ui, d),
         "qrCode" => qr_code_dialog(app, ui, d),
+        "movaviSlideshow" => dlg_movavi_slideshow(app, ui, d),
         _ => {
             ui.label(format!("“{}” is not available yet.", d.id));
             let (ok, cancel) = buttons(ui, "OK");
@@ -81,6 +82,67 @@ pub(super) fn body(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
 
 fn run(app: &mut SlideApp, id: &str, p: Value) {
     let _ = app.run(id, p);
+}
+
+fn dlg_movavi_slideshow(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {
+    const THEMES: &[(&str, &str)] = &[
+        ("travel", "Travel (120 BPM)"),
+        ("family", "Family (96 BPM)"),
+        ("wedding", "Wedding (84 BPM)"),
+        ("cinematic", "Cinematic (110 BPM)"),
+        ("birthday", "Birthday (128 BPM)"),
+        ("corporate", "Corporate (116 BPM)"),
+    ];
+    const TRANS: &[(&str, &str)] = &[
+        ("fade", "Fade"),
+        ("morph", "Morph"),
+        ("push", "Push"),
+        ("wipe", "Wipe"),
+        ("split", "Split"),
+        ("zoom", "Zoom"),
+    ];
+    super::seed_once(d, "theme", "travel".into());
+    super::seed_once(d, "transition", "fade".into());
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(120.0, 20.0), egui::Label::new("Theme:"));
+        super::choice(ui, d, "movavi-ss-theme", "Theme", "theme", THEMES);
+    });
+    field(ui, d, "Title:", "title", "Movavi Slideshow 2027");
+    field(ui, d, "Subtitle:", "subtitle", "Beat-synced photo & chapter presentation");
+    field(ui, d, "Music BPM:", "bpm", "120");
+    field(ui, d, "Beats per slide:", "beats", "8");
+    ui.horizontal(|ui| {
+        ui.add_sized(vec2(120.0, 20.0), egui::Label::new("Transition:"));
+        super::choice(ui, d, "movavi-ss-trans", "Transition", "transition", TRANS);
+    });
+    ui.separator();
+    field(ui, d, "Movavi .mpack:", "mpackPath", "");
+    let mpack_path = field_of(d, "mpackPath").trim().to_string();
+    if ui.add_enabled(!mpack_path.is_empty(), egui::Button::new("Import .mpack Pack")).clicked() {
+        run(app, "movavi.importPack", json!({ "path": mpack_path }));
+    }
+    let (ok, cancel) = buttons(ui, "Build Slideshow");
+    if ok {
+        let theme_id = d.get("theme", "travel");
+        let title = d.get("title", "Movavi Slideshow 2027");
+        let subtitle = d.get("subtitle", "Beat-synced photo & chapter presentation");
+        let bpm = num(d, "bpm", 120.0).clamp(30.0, 300.0);
+        let beats = num(d, "beats", 8.0).clamp(1.0, 64.0);
+        let trans = d.get("transition", "fade");
+        run(
+            app,
+            "movavi.buildSlideshow",
+            json!({
+                "theme": theme_id,
+                "title": title,
+                "subtitle": subtitle,
+                "bpm": bpm,
+                "beatsPerSlide": beats,
+                "transition": trans,
+            }),
+        );
+    }
+    ok || cancel
 }
 
 fn dlg_table(app: &mut SlideApp, ui: &mut Ui, d: &mut Dialog) -> bool {

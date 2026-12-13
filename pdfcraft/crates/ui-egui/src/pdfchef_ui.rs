@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use egui::{RichText, vec2};
 use pdfcraft_engine::pdfchef::{
-    PdfChefOp, build_edit_for_op, execute_pdfchef_command, inspect_pdfchef_module, pdfchef_extract_pages, pdfchef_images_to_pdf, pdfchef_merge,
-    pdfchef_pdf_to_images,
+    PdfChefOp, build_edit_for_op, execute_pdfchef_command, inspect_pdfchef_module, pdfchef_create_from_text, pdfchef_export_text,
+    pdfchef_extract_pages, pdfchef_images_to_pdf, pdfchef_merge, pdfchef_pdf_to_images, pdfchef_search_text,
 };
 use serde_json::{Value, json};
 
@@ -33,12 +33,17 @@ pub struct PdfChefStudioState {
     pub watermark_opacity: f64,
     pub watermark_angle: f64,
     pub signer_name: String,
+    pub doc_title: String,
+    pub doc_author: String,
+    pub doc_keywords: String,
     pub transition_style: String,
     pub auto_advance_on: bool,
     pub auto_advance_sec: f32,
+    pub search_query: String,
     pub export_dpi: f64,
     pub module_path: String,
     pub last_rendered_png: Option<Vec<u8>>,
+    pub last_exported_markdown: Option<String>,
     pub status: String,
 }
 
@@ -57,12 +62,17 @@ impl Default for PdfChefStudioState {
             watermark_opacity: 0.35,
             watermark_angle: 45.0,
             signer_name: "Approved".to_string(),
+            doc_title: String::new(),
+            doc_author: String::new(),
+            doc_keywords: String::new(),
             transition_style: "Fade".to_string(),
             auto_advance_on: true,
             auto_advance_sec: 5.0,
+            search_query: String::new(),
             export_dpi: 144.0,
             module_path: String::new(),
             last_rendered_png: None,
+            last_exported_markdown: None,
             status: String::new(),
         }
     }
@@ -106,7 +116,7 @@ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
 }
 
 /// Dispatches a `pdfchef.*` RPC command from the UI control channel, keeping open tab views in sync
-/// when new documents (`pdfchef.createBlank`, `pdfchef.merge`) are created.
+/// when new documents (`pdfchef.createBlank`, `pdfchef.createFromText`, `pdfchef.merge`) are created.
 pub fn execute_control_rpc(app: &mut PdfCraftApp, method: &str, params: &Value) -> Result<Value, String> {
     if method == "pdfchef.studio" {
         if let Some(open) = params.get("open").and_then(Value::as_bool) {
@@ -128,6 +138,27 @@ pub fn execute_control_rpc(app: &mut PdfCraftApp, method: &str, params: &Value) 
         let bytes = app.session.create_blank(width, height, pages).map_err(|e| e.to_string())?;
         app.open_bytes(name, None, (*bytes).clone())?;
         let doc_id = app.active.and_then(|i| app.views.get(i)).map(|v| v.id.0);
+        return Ok(json!({
+            "docId": doc_id,
+            "pages": pages,
+            "bytes": bytes.len(),
+        }));
+    }
+
+    if method == "pdfchef.createFromText" {
+        let text = params.get("text").and_then(Value::as_str).ok_or_else(|| "`pdfchef.createFromText` requires `text`".to_string())?;
+        let title = params.get("title").and_then(Value::as_str).unwrap_or("PDFChef Document");
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("PDFChef Text.pdf");
+        let bytes = pdfchef_create_from_text(&app.session, title, text).map_err(|e| e.to_string())?;
+        let open_after = params.get("openInSession").and_then(Value::as_bool).unwrap_or(true);
+        let (doc_id, pages) = if open_after {
+            app.open_bytes(name, None, (*bytes).clone())?;
+            let id = app.active.and_then(|i| app.views.get(i)).map(|v| v.id);
+            let count = id.and_then(|d| app.session.get(d)).map_or(1, |doc| doc.info.pages.len());
+            (id.map(|d| d.0), count)
+        } else {
+            (None, pdfcraft_engine::source_page_count(&bytes, None).unwrap_or(1))
+        };
         return Ok(json!({
             "docId": doc_id,
             "pages": pages,
@@ -241,6 +272,27 @@ fn show_pages_edit_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 apply_op_to_active(app, op, format!("Added text `{text}` on page #{}.", cur + 1));
             }
         }
+        if ui.button(tl!("Number All Pages")).clicked() {
+            let op = PdfChefOp::NumberPages {
+                pages: Vec::new(),
+                template: "<<Page 1 of n>>".to_string(),
+                start_number: 1,
+                font_size: 9.0,
+            };
+            apply_op_to_active(app, op, "Added `<<Page 1 of n>>` footer numbering across all pages.".to_string());
+        }
+        if ui.button(tl!("Highlight Area")).clicked()
+            && let Some((_, cur, _)) = active_doc_page_info(app)
+        {
+            let note = app.pdfchef.add_text.trim().to_string();
+            let op = PdfChefOp::HighlightRect {
+                page: cur,
+                rect: [72.0, 96.0, 360.0, 132.0],
+                note,
+                author: "PDFChef".to_string(),
+            };
+            apply_op_to_active(app, op, format!("Added highlight markup on page #{}.", cur + 1));
+        }
         if ui.button(tl!("Undo")).clicked() {
             let _ = app.execute("edit.undo");
         }
@@ -260,6 +312,15 @@ fn show_watermark_sign_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         ui.end_row();
         ui.label(tl!("Signer Name:"));
         ui.text_edit_singleline(&mut app.pdfchef.signer_name);
+        ui.end_row();
+        ui.label(tl!("Document Title:"));
+        ui.text_edit_singleline(&mut app.pdfchef.doc_title);
+        ui.end_row();
+        ui.label(tl!("Author / Keywords:"));
+        ui.horizontal(|ui| {
+            ui.add_sized(vec2(120.0, 22.0), egui::TextEdit::singleline(&mut app.pdfchef.doc_author));
+            ui.add_sized(vec2(150.0, 22.0), egui::TextEdit::singleline(&mut app.pdfchef.doc_keywords));
+        });
         ui.end_row();
     });
 
@@ -287,6 +348,27 @@ fn show_watermark_sign_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 image_bytes: Arc::new(badge_png),
             };
             apply_op_to_active(app, op, format!("Stamped signature on page #{}.", cur + 1));
+        }
+        if ui.button(tl!("Load Metadata")).clicked() {
+            if let Some((doc_id, _, _)) = active_doc_page_info(app)
+                && let Some(doc) = app.session.get(doc_id)
+            {
+                app.pdfchef.doc_title = doc.info.title.clone().unwrap_or_default();
+                app.pdfchef.doc_author = doc.info.author.clone().unwrap_or_default();
+                app.pdfchef.doc_keywords = doc.info.keywords.clone().unwrap_or_default();
+                app.pdfchef.status = "Loaded PDFFileInfo metadata from active PDF.".to_string();
+            } else {
+                app.pdfchef.status = "Open a PDF tab first.".to_string();
+            }
+        }
+        if ui.button(tl!("Apply Metadata")).clicked() {
+            let op = PdfChefOp::SetFileInfo {
+                title: Some(app.pdfchef.doc_title.trim().to_string()),
+                author: Some(app.pdfchef.doc_author.trim().to_string()),
+                subject: None,
+                keywords: Some(app.pdfchef.doc_keywords.trim().to_string()),
+            };
+            apply_op_to_active(app, op, "Updated PDFFileInfo Title, Author & Keywords.".to_string());
         }
     });
 }
@@ -366,6 +448,37 @@ fn show_merge_convert_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             }
         }
     });
+
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("Export PDF -> Markdown")).clicked() {
+            if let Some((doc_id, _, _)) = active_doc_page_info(app) {
+                match pdfchef_export_text(&app.session, doc_id, &[], true) {
+                    Ok((md, pages)) => {
+                        let chars = md.chars().count();
+                        app.pdfchef.last_exported_markdown = Some(md);
+                        app.pdfchef.status = format!("Exported {} page(s) to Markdown ({chars} chars).", pages.len());
+                    }
+                    Err(e) => app.pdfchef.status = e,
+                }
+            } else {
+                app.pdfchef.status = "Open a PDF tab first.".to_string();
+            }
+        }
+        let has_md = app.pdfchef.last_exported_markdown.is_some();
+        if ui.add_enabled(has_md, egui::Button::new(tl!("Convert Markdown -> New PDF Tab"))).clicked()
+            && let Some(md) = app.pdfchef.last_exported_markdown.clone()
+        {
+            let title = if app.pdfchef.doc_title.trim().is_empty() { "PDFChef Converted" } else { app.pdfchef.doc_title.trim() };
+            match pdfchef_create_from_text(&app.session, title, &md) {
+                Ok(pdf_bytes) => match app.open_bytes("PDFChef Converted.pdf", None, (*pdf_bytes).clone()) {
+                    Ok(()) => app.pdfchef.status = "Converted Markdown text into `PDFChef Converted.pdf`.".to_string(),
+                    Err(e) => app.pdfchef.status = e,
+                },
+                Err(e) => app.pdfchef.status = e.to_string(),
+            }
+        }
+    });
 }
 
 fn show_present_module_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
@@ -388,6 +501,9 @@ fn show_present_module_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             ui.add_enabled(app.pdfchef.auto_advance_on, egui::Slider::new(&mut app.pdfchef.auto_advance_sec, 1.0..=60.0).suffix(" s"));
         });
         ui.end_row();
+        ui.label(tl!("Search Text:"));
+        ui.add_sized(vec2(260.0, 22.0), egui::TextEdit::singleline(&mut app.pdfchef.search_query));
+        ui.end_row();
         ui.label(tl!("PDFChef C++ Binary Path:"));
         ui.add_sized(vec2(260.0, 22.0), egui::TextEdit::singleline(&mut app.pdfchef.module_path));
         ui.end_row();
@@ -402,6 +518,20 @@ fn show_present_module_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             };
             let tr_name = app.pdfchef.transition_style.clone();
             apply_op_to_active(app, op, format!("Applied PresentationMode (`{tr_name}` transitions + FullScreen initial view)."));
+        }
+        if ui.button(tl!("Search PDF Text")).clicked() {
+            if let Some((doc_id, _, _)) = active_doc_page_info(app) {
+                let q = app.pdfchef.search_query.trim().to_string();
+                match pdfchef_search_text(&app.session, doc_id, &q, false) {
+                    Ok((total, hits)) => {
+                        let first = hits.first().map(|(p, _, _)| format!(" (first on page #{})", p + 1)).unwrap_or_default();
+                        app.pdfchef.status = format!("Found {total} match(es) across {} page(s){first}.", hits.len());
+                    }
+                    Err(e) => app.pdfchef.status = e,
+                }
+            } else {
+                app.pdfchef.status = "Open a PDF tab first.".to_string();
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         if ui.button(tl!("Inspect C++ Module (Zero-JIT)")).clicked() {
@@ -535,6 +665,25 @@ mod tests {
         )
         .unwrap();
         assert_eq!(rotated["pages"], 2);
+
+        let txt_doc = execute_control_rpc(
+            &mut app,
+            "pdfchef.createFromText",
+            &json!({ "title": "PDFChef Notes", "text": "Movavi PDFChef Studio live tab", "name": "Notes.pdf" }),
+        )
+        .unwrap();
+        let txt_id = txt_doc["docId"].as_u64().unwrap();
+        assert_eq!(app.views.len(), 2);
+        execute_control_rpc(
+            &mut app,
+            "pdfchef.applyOp",
+            &json!({ "docId": txt_id, "op": "setFileInfo", "title": "PDFChef Notes 2027", "author": "ArtCraft" }),
+        )
+        .unwrap();
+        let md = execute_control_rpc(&mut app, "pdfchef.exportText", &json!({ "docId": txt_id, "format": "markdown" })).unwrap();
+        assert!(md["text"].as_str().unwrap().contains("Movavi PDFChef Studio"));
+        let hits = execute_control_rpc(&mut app, "pdfchef.searchText", &json!({ "docId": txt_id, "query": "Studio" })).unwrap();
+        assert_eq!(hits["totalMatches"], 1);
 
         // 4. Headless egui pass across all 4 PDFChef Studio tabs + signature PNG validation.
         let sig_png = build_signature_badge_png();

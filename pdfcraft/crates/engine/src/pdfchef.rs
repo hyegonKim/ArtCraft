@@ -2,24 +2,31 @@
 //!
 //! Mirrors the binary architecture recovered via static REA (`ghidra-hopper-rs` v0.3.1) from:
 //! - `PDFCore.dll` (`UndoRedo::NewPageOperation`, `DeletePageOperation`, `MovePagesOperation`,
-//!   `RotationOperation`, `AddTextOperation`, `AddImageOperation`, `IWatermarkAnnotation`)
+//!   `RotationOperation`, `AddTextOperation`, `AddImageOperation`, `IWatermarkAnnotation`,
+//!   `IDocumentSearchObserver`)
+//! - `PDFApplication.dll` (`MetadataWindow`, `ConvertWindow`, `MergeWindow`, `SignatureWindow`,
+//!   `HighlightTextPageObject`)
+//! - `PDFFileInfo.dll` (`PDF::FileInfo` document metadata dictionary reader/writer)
+//! - `PDFFonts.dll` (`PDF::FontRegistry` embedded font & glyph handling)
 //! - `PDFMerger.dll` (`PDFMerger` multi-document & page-range combiner)
 //! - `ImageConverter.dll` (`ImageConverter` bidirectional `PDF <-> PNG/JPEG` pipeline)
 //! - `PresentationMode.dll` (`PresentationController` full-screen view + ISO 32000-2 `/Trans` & `/Dur`)
 
 use std::sync::Arc;
 
+use pdfcraft_render::{PageRenderer, text::TextFilter};
 use serde_json::{Value, json};
 
 use crate::export::{Exporter, ImageFormat};
 use crate::native_vm::{Limits, VideoExtDllHost, VideoExtDllSummary};
 use crate::{
-    AddedText, CombineSource, DocId, Edit, EditError, FontFamily, ImageResolution, InitialLayout, InitialView, Magnification, MarkFile, Navigation,
-    Session, TextAlign, Transition, TransitionSpec, Watermark, source_page_count,
+    AddedText, CombineSource, DocId, Edit, EditError, FontFamily, HeaderFooter, ImageResolution, InitialLayout, InitialView, Magnification, MarkFile,
+    Markup, Navigation, NewAnnotation, Session, Shape, Style, TextAlign, Transition, TransitionSpec, Watermark, rect_quad, source_page_count,
 };
 
 /// Undoable document operation corresponding to `PDFCore.dll` (`Movavi::UndoRedo::*Operation`),
-/// `IWatermarkAnnotation`, `SignatureWindow`, and `PresentationMode.dll` (`PresentationController`).
+/// `PDFApplication.dll` (`MetadataWindow`, `SignatureWindow`, `HighlightTextPageObject`),
+/// `PDFFileInfo.dll` (`PDF::FileInfo`), and `PresentationMode.dll` (`PresentationController`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum PdfChefOp {
     /// `UndoRedo::NewPageOperation`: inserts a blank page (`width_pt` x `height_pt`) at 0-based `at`.
@@ -40,6 +47,12 @@ pub enum PdfChefOp {
     StampSignature { page: usize, rect: [f64; 4], signer: String, image_bytes: Arc<Vec<u8>> },
     /// `PresentationController` (`PresentationMode.dll`): configures full-screen initial view and page transitions.
     PresentationMode { transition_style: String, auto_advance_sec: Option<f32> },
+    /// `PDFFileInfo.dll` / `MetadataWindow`: updates document `/Info` fields (`Title`, `Author`, `Subject`, `Keywords`).
+    SetFileInfo { title: Option<String>, author: Option<String>, subject: Option<String>, keywords: Option<String> },
+    /// `AddHeaderFooter` pagination stamp (`<<Page 1 of n>>` by default) across `pages` (or all pages when empty).
+    NumberPages { pages: Vec<usize>, template: String, start_number: u32, font_size: f64 },
+    /// `HighlightTextPageObject` (`PDFApplication.dll`): adds an undoable highlight markup annotation over `rect` on `page`.
+    HighlightRect { page: usize, rect: [f64; 4], note: String, author: String },
 }
 
 /// Inspects a compiled `PDFChef by Movavi` C++ module (`PDFCore.dll`, `PDFMerger.dll`,
@@ -109,7 +122,48 @@ pub fn build_edit_for_op(session: &Session, page_count: usize, op: PdfChefOp) ->
             }
         }
         PdfChefOp::PresentationMode { transition_style, auto_advance_sec } => build_presentation_batch(page_count, &transition_style, auto_advance_sec),
+        PdfChefOp::SetFileInfo { title, author, subject, keywords } => build_file_info_batch(title, author, subject, keywords),
+        PdfChefOp::NumberPages { pages, template, start_number, font_size } => {
+            let target_pages = if pages.is_empty() { (0..page_count).collect() } else { pages };
+            let tpl = if template.trim().is_empty() { "<<Page 1 of n>>".to_string() } else { template };
+            let mut settings = HeaderFooter {
+                font_size: font_size.clamp(6.0, 48.0),
+                start_number: start_number.max(1),
+                ..HeaderFooter::default()
+            };
+            settings.text[4] = tpl;
+            Edit::AddHeaderFooter { pages: target_pages, settings, replace: true }
+        }
+        PdfChefOp::HighlightRect { page, rect, note, author } => {
+            let shape = Shape::TextMarkup {
+                kind: Markup::Highlight,
+                quads: vec![rect_quad(rect)],
+            };
+            let style = Style::default_for(&shape);
+            Edit::AddAnnotation(NewAnnotation {
+                page,
+                shape,
+                style,
+                contents: note,
+                author: if author.trim().is_empty() { "PDFChef".into() } else { author },
+            })
+        }
     }
+}
+
+fn build_file_info_batch(title: Option<String>, author: Option<String>, subject: Option<String>, keywords: Option<String>) -> Edit {
+    let mut edits = Vec::new();
+    for (key, val) in [("Title", title), ("Author", author), ("Subject", subject), ("Keywords", keywords)] {
+        if let Some(value) = val {
+            edits.push(Edit::SetInfo { key: key.into(), value });
+        }
+    }
+    if edits.len() == 1
+        && let Some(single) = edits.pop()
+    {
+        return single;
+    }
+    Edit::Batch { label: "PDFChef File Info".into(), edits }
 }
 
 fn build_presentation_batch(page_count: usize, transition_style: &str, auto_advance_sec: Option<f32>) -> Edit {
@@ -209,21 +263,132 @@ pub fn pdfchef_pdf_to_images(
     Ok(rendered)
 }
 
+/// `PDFFileInfo.dll` parity: reads `/Info` document metadata (`Title`, `Author`, `Subject`,
+/// `Keywords`, `Creator`, `Producer`) and page count for `id`.
+pub fn pdfchef_get_file_info(session: &Session, id: DocId) -> std::result::Result<Value, String> {
+    let doc = session.get(id).ok_or_else(|| "document is not open".to_string())?;
+    Ok(json!({
+        "docId": id.0,
+        "name": doc.name,
+        "pages": doc.info.pages.len(),
+        "title": doc.info.title,
+        "author": doc.info.author,
+        "subject": doc.info.subject,
+        "keywords": doc.info.keywords,
+        "creator": doc.info.creator,
+        "producer": doc.info.producer,
+    }))
+}
+
+/// `PDFApplication.dll` (`ConvertWindow` `PDF -> TXT / Markdown`): extracts reading-order text per
+/// page across `pages` (or all pages when `pages` is empty) without rasterization.
+pub fn pdfchef_export_text(
+    session: &Session,
+    id: DocId,
+    pages: &[usize],
+    markdown: bool,
+) -> std::result::Result<(String, Vec<(usize, String)>), String> {
+    let doc = session.get(id).ok_or_else(|| "document is not open".to_string())?;
+    let src = doc.export_source();
+    let title = doc.info.title.clone().unwrap_or_else(|| doc.name.clone());
+    let wanted: Vec<usize> = if pages.is_empty() { (0..src.pages).collect() } else { pages.to_vec() };
+    let mut renderer = PageRenderer::new(src.bytes, src.config);
+    let mut per_page = Vec::with_capacity(wanted.len());
+    for &p in &wanted {
+        if p >= src.pages {
+            return Err(format!("page {} does not exist", p + 1));
+        }
+        let txt = renderer.filtered_text(p, TextFilter::default()).map_err(|e| format!("page {}: {e}", p + 1))?.plain_text();
+        per_page.push((p, txt));
+    }
+    let mut combined = String::new();
+    if markdown {
+        combined.push_str("# ");
+        combined.push_str(title.trim());
+        combined.push_str("\n\n");
+        for (idx, (p, txt)) in per_page.iter().enumerate() {
+            if idx > 0 {
+                combined.push_str("\n\n---\n\n");
+            }
+            combined.push_str(&format!("## Page {}\n\n{}", p + 1, txt.trim()));
+        }
+    } else {
+        for (idx, (_, txt)) in per_page.iter().enumerate() {
+            if idx > 0 {
+                combined.push_str("\n\n");
+            }
+            combined.push_str(txt.trim());
+        }
+    }
+    Ok((combined, per_page))
+}
+
+/// `PDFApplication.dll` (`ConvertWindow` `TXT / Markdown -> PDF`): generates a multi-page PDF document
+/// from `title` and `text`.
+pub fn pdfchef_create_from_text(session: &Session, title: &str, text: &str) -> std::result::Result<Arc<Vec<u8>>, EditError> {
+    session.create_from_text(title, text)
+}
+
+/// `PDFCore.dll` (`IDocumentSearchObserver`): searches extracted page text for `query`, returning
+/// `(total_matches, Vec<(page, count, snippet)>)`.
+pub fn pdfchef_search_text(
+    session: &Session,
+    id: DocId,
+    query: &str,
+    case_sensitive: bool,
+) -> std::result::Result<(usize, Vec<(usize, usize, String)>), String> {
+    let needle = query.trim();
+    if needle.is_empty() {
+        return Err("search `query` must not be empty".to_string());
+    }
+    let (_, pages) = pdfchef_export_text(session, id, &[], false)?;
+    let needle_cmp = if case_sensitive { needle.to_string() } else { needle.to_lowercase() };
+    let mut total = 0usize;
+    let mut hits = Vec::new();
+    for (page, text) in pages {
+        let hay = if case_sensitive { text.clone() } else { text.to_lowercase() };
+        let count = hay.matches(&needle_cmp).count();
+        if count > 0 {
+            total = total.saturating_add(count);
+            let snippet = build_search_snippet(&text, &hay, &needle_cmp);
+            hits.push((page, count, snippet));
+        }
+    }
+    Ok((total, hits))
+}
+
+fn build_search_snippet(original: &str, hay: &str, needle_cmp: &str) -> String {
+    let Some(byte_pos) = hay.find(needle_cmp) else {
+        return original.chars().take(120).collect();
+    };
+    let char_pos = hay[..byte_pos].chars().count();
+    let start = char_pos.saturating_sub(32);
+    original.chars().skip(start).take(96).collect::<String>().replace('\n', " ").trim().to_string()
+}
+
 /// Dispatches JSON-parameterized **PDFChef by Movavi** workflow commands over [`Session`]:
 /// - `"pdfchef.inspectBinary"`
 /// - `"pdfchef.createBlank"`
+/// - `"pdfchef.createFromText"`
 /// - `"pdfchef.merge"`
 /// - `"pdfchef.extractPages"`
 /// - `"pdfchef.applyOp"`
+/// - `"pdfchef.getFileInfo"`
+/// - `"pdfchef.exportText"`
+/// - `"pdfchef.searchText"`
 /// - `"pdfchef.imagesToPdf"`
 /// - `"pdfchef.pdfToImages"`
 pub fn execute_pdfchef_command(session: &mut Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
     match cmd_id {
         "pdfchef.inspectBinary" => cmd_inspect_binary(cmd_id, params),
         "pdfchef.createBlank" => cmd_create_blank(session, params),
+        "pdfchef.createFromText" => cmd_create_from_text(session, cmd_id, params),
         "pdfchef.merge" => cmd_merge(session, cmd_id, params),
         "pdfchef.extractPages" => cmd_extract_pages(session, cmd_id, params),
         "pdfchef.applyOp" => cmd_apply_op(session, cmd_id, params),
+        "pdfchef.getFileInfo" => cmd_get_file_info(session, cmd_id, params),
+        "pdfchef.exportText" => cmd_export_text(session, cmd_id, params),
+        "pdfchef.searchText" => cmd_search_text(session, cmd_id, params),
         "pdfchef.imagesToPdf" => cmd_images_to_pdf(session, cmd_id, params),
         "pdfchef.pdfToImages" => cmd_pdf_to_images(session, cmd_id, params),
         other => Err(format!("unknown PDFChef command `{other}`")),
@@ -367,8 +532,86 @@ fn parse_pdfchef_op(cmd_id: &str, params: &Value) -> std::result::Result<PdfChef
             transition_style: params.get("transition").and_then(Value::as_str).unwrap_or("Fade").to_string(),
             auto_advance_sec: params.get("autoAdvanceSec").and_then(Value::as_f64).map(|v| v as f32),
         }),
+        "setFileInfo" => Ok(PdfChefOp::SetFileInfo {
+            title: params.get("title").and_then(Value::as_str).map(str::to_string),
+            author: params.get("author").and_then(Value::as_str).map(str::to_string),
+            subject: params.get("subject").and_then(Value::as_str).map(str::to_string),
+            keywords: params.get("keywords").and_then(Value::as_str).map(str::to_string),
+        }),
+        "numberPages" => Ok(PdfChefOp::NumberPages {
+            pages: parse_usize_list(params.get("pages")),
+            template: params.get("template").and_then(Value::as_str).unwrap_or("<<Page 1 of n>>").to_string(),
+            start_number: params.get("startNumber").and_then(Value::as_u64).unwrap_or(1).clamp(1, 999_999) as u32,
+            font_size: params.get("fontSize").and_then(Value::as_f64).unwrap_or(9.0),
+        }),
+        "highlight" => Ok(PdfChefOp::HighlightRect {
+            page: params.get("page").and_then(Value::as_u64).unwrap_or(0) as usize,
+            rect: parse_rect(params.get("rect")).unwrap_or([72.0, 96.0, 320.0, 128.0]),
+            note: params.get("note").and_then(Value::as_str).unwrap_or_default().to_string(),
+            author: params.get("author").and_then(Value::as_str).unwrap_or("PDFChef").to_string(),
+        }),
         other => Err(format!("unknown PDFChef operation `{other}`")),
     }
+}
+
+fn cmd_create_from_text(session: &mut Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
+    let text = params.get("text").and_then(Value::as_str).ok_or_else(|| format!("`{cmd_id}` requires `text`"))?;
+    let title = params.get("title").and_then(Value::as_str).unwrap_or("PDFChef Document");
+    let name = params.get("name").and_then(Value::as_str).unwrap_or("PDFChef Text.pdf");
+    let bytes = pdfchef_create_from_text(session, title, text).map_err(|e| e.to_string())?;
+    let pages = source_page_count(&bytes, None).unwrap_or(1);
+    let open_after = params.get("openInSession").and_then(Value::as_bool).unwrap_or(true);
+    let doc_id = if open_after {
+        Some(session.open(name, None, bytes.clone(), None).map_err(|e| e.to_string())?.0)
+    } else {
+        None
+    };
+    Ok(json!({
+        "docId": doc_id,
+        "pages": pages,
+        "bytes": bytes.len(),
+        "pdfHex": encode_hex(&bytes),
+    }))
+}
+
+fn cmd_get_file_info(session: &Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
+    let id = parse_doc_id(cmd_id, params)?;
+    pdfchef_get_file_info(session, id)
+}
+
+fn cmd_export_text(session: &Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
+    let id = parse_doc_id(cmd_id, params)?;
+    let pages = parse_usize_list(params.get("pages"));
+    let fmt = params.get("format").and_then(Value::as_str).unwrap_or("text");
+    let markdown = fmt.eq_ignore_ascii_case("md") || fmt.eq_ignore_ascii_case("markdown");
+    let (combined, per_page) = pdfchef_export_text(session, id, &pages, markdown)?;
+    let page_items: Vec<Value> = per_page
+        .into_iter()
+        .map(|(page, text)| json!({ "page": page, "text": text }))
+        .collect();
+    Ok(json!({
+        "docId": id.0,
+        "format": if markdown { "markdown" } else { "text" },
+        "text": combined,
+        "pages": page_items,
+    }))
+}
+
+fn cmd_search_text(session: &Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
+    let id = parse_doc_id(cmd_id, params)?;
+    let query = params.get("query").and_then(Value::as_str).ok_or_else(|| format!("`{cmd_id}` requires `query`"))?;
+    let case_sensitive = params.get("caseSensitive").and_then(Value::as_bool).unwrap_or(false);
+    let (total, hits) = pdfchef_search_text(session, id, query, case_sensitive)?;
+    let matches: Vec<Value> = hits
+        .into_iter()
+        .map(|(page, count, snippet)| json!({ "page": page, "count": count, "snippet": snippet }))
+        .collect();
+    Ok(json!({
+        "docId": id.0,
+        "query": query,
+        "totalMatches": total,
+        "matches": matches,
+    }))
 }
 
 fn cmd_images_to_pdf(session: &Session, cmd_id: &str, params: &Value) -> std::result::Result<Value, String> {
@@ -650,5 +893,70 @@ mod tests {
         // 6. Split / Extract (`pdfchef.extractPages`)
         let split = execute_pdfchef_command(&mut session, "pdfchef.extractPages", &json!({ "docId": mid.0, "pages": [0, 1] })).unwrap();
         assert_eq!(split["pages"], json!(2));
+    }
+
+    #[test]
+    fn pdfchef_file_info_page_numbering_highlight_text_export_create_and_search_work() {
+        let mut session = Session::new().with_clock(|| 1_765_000_000);
+
+        // 1. `ConvertWindow` (`TXT -> PDF`): create a 2-page PDF from text (`\u{c}` form-feed splits pages)
+        let created = execute_pdfchef_command(
+            &mut session,
+            "pdfchef.createFromText",
+            &json!({
+                "title": "Movavi Suite Manual",
+                "name": "Manual.pdf",
+                "text": "Chapter One covers AI Background Removal and Motion Tracking.\u{c}Chapter Two covers PDFChef FileInfo Metadata and Page Numbering.",
+                "openInSession": true
+            }),
+        )
+        .unwrap();
+        assert_eq!(created["pages"], json!(2));
+        let doc_id = crate::DocId(created["docId"].as_u64().unwrap());
+
+        // 2. `PDFFileInfo.dll` / `MetadataWindow`: set Title, Author, Subject, Keywords & verify undoable roundtrip
+        execute_pdfchef_command(
+            &mut session,
+            "pdfchef.applyOp",
+            &json!({
+                "docId": doc_id.0,
+                "op": "setFileInfo",
+                "title": "PDFChef 2027 Guide",
+                "author": "ArtCraft Studio",
+                "subject": "ISO 32000-2 Workflows",
+                "keywords": "pdfchef, movavi, artcraft"
+            }),
+        )
+        .unwrap();
+        let info = execute_pdfchef_command(&mut session, "pdfchef.getFileInfo", &json!({ "docId": doc_id.0 })).unwrap();
+        assert_eq!(info["title"], json!("PDFChef 2027 Guide"));
+        assert_eq!(info["author"], json!("ArtCraft Studio"));
+        assert_eq!(info["keywords"], json!("pdfchef, movavi, artcraft"));
+
+        // 3. `AddHeaderFooter` page numbering & `HighlightTextPageObject` highlight markup
+        execute_pdfchef_command(
+            &mut session,
+            "pdfchef.applyOp",
+            &json!({ "docId": doc_id.0, "op": "numberPages", "template": "<<Page 1 of n>>", "fontSize": 9.0 }),
+        )
+        .unwrap();
+        execute_pdfchef_command(
+            &mut session,
+            "pdfchef.applyOp",
+            &json!({ "docId": doc_id.0, "op": "highlight", "page": 0, "rect": [72.0, 680.0, 320.0, 710.0], "note": "Key AI feature", "author": "Reviewer" }),
+        )
+        .unwrap();
+        assert_eq!(session.get(doc_id).unwrap().info.annotations.len(), 1);
+
+        // 4. `ConvertWindow` (`PDF -> Markdown`) & `IDocumentSearchObserver` (`pdfchef.searchText`)
+        let md = execute_pdfchef_command(&mut session, "pdfchef.exportText", &json!({ "docId": doc_id.0, "format": "markdown" })).unwrap();
+        let md_str = md["text"].as_str().unwrap();
+        assert!(md_str.contains("# PDFChef 2027 Guide"), "{md_str}");
+        assert!(md_str.contains("Motion Tracking"), "{md_str}");
+        assert!(md_str.contains("Page 1 of 2"), "pagination footer extracted: {md_str}");
+
+        let search = execute_pdfchef_command(&mut session, "pdfchef.searchText", &json!({ "docId": doc_id.0, "query": "FileInfo" })).unwrap();
+        assert_eq!(search["totalMatches"], json!(1));
+        assert_eq!(search["matches"][0]["page"], json!(1));
     }
 }

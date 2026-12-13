@@ -51,6 +51,10 @@ pub fn apply(img: &mut Image, e: &EffectInstance, cx: &FxCtx) -> bool {
             apply_tilt_shift(img, e, cx);
             true
         }
+        "movavi_stabilize" => {
+            apply_video_stabilize(img, e, cx);
+            true
+        }
         _ => false,
     }
 }
@@ -585,6 +589,40 @@ fn apply_tilt_shift(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
     }
 }
 
+fn apply_video_stabilize(img: &mut Image, e: &EffectInstance, cx: &FxCtx) {
+    let (w, h) = (img.w, img.h);
+    if w < 2 || h < 2 {
+        return;
+    }
+    let smooth = (f(e, "smoothness", cx) / 100.0).clamp(0.0, 1.0);
+    let max_crop = (f(e, "max_crop", cx) / 100.0).clamp(0.01, 0.25);
+    let off_x_pct = (f(e, "offset_x", cx) / 100.0).clamp(-0.25, 0.25);
+    let off_y_pct = (f(e, "offset_y", cx) / 100.0).clamp(-0.25, 0.25);
+    let roll_comp = (f(e, "roll_comp", cx) / 100.0).clamp(0.0, 1.0);
+
+    // Edge-safe crop zoom guarantees zero black borders for the applied translation & tilt compensation.
+    let needed_zoom = 1.0 + 2.0 * (off_x_pct.abs().max(off_y_pct.abs())) + 0.02 * smooth;
+    let zoom = needed_zoom.max(1.0 + max_crop * (0.35 + 0.65 * smooth)).clamp(1.0, 1.45);
+    let inv_zoom = 1.0 / zoom;
+    let dx = off_x_pct * (w as f32) * smooth;
+    let dy = off_y_pct * (h as f32) * smooth;
+    let tilt = -off_x_pct * 0.08 * roll_comp * smooth;
+    let (ca, sa) = (tilt.cos() * inv_zoom, tilt.sin() * inv_zoom);
+    let (cx_f, cy_f) = (w as f32 * 0.5, h as f32 * 0.5);
+
+    let src = img.clone();
+    for y in 0..h {
+        let ry = (y as f32 + 0.5) - cy_f + dy;
+        let row_shear = ((y as f32 / (h as f32)) - 0.5) * off_x_pct * (w as f32) * 0.12 * roll_comp;
+        for x in 0..w {
+            let rx = (x as f32 + 0.5) - cx_f + dx - row_shear;
+            let sx = cx_f + rx * ca - ry * sa;
+            let sy = cy_f + rx * sa + ry * ca;
+            set_px(img, x, y, src.sample_bilinear_clamped(sx, sy));
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Screen Capture Overlays + Gecata Game HUD + Live Drawing + `EffectPIPShape`
 // ---------------------------------------------------------------------------------------------
@@ -1078,10 +1116,14 @@ mod tests {
         assert!(portrait.get(1, 1)[3] < 0.15, "border background became transparent");
         assert!(portrait.get(16, 16)[3] > 0.85, "center subject kept opaque");
 
-        // Camera shake & Tilt-shift
+        // Camera shake, Tilt-shift & Movavi Video Stabilization (`VideoAnalyzer.dll`)
         let shake = find_effect("camera_shake").unwrap().instance();
         assert!(apply(&mut portrait, &shake, &test_ctx(0.35)));
         let tilt = find_effect("tilt_shift").unwrap().instance();
         assert!(apply(&mut portrait, &tilt, &test_ctx(0.35)));
+        let mut stab = find_effect("movavi_stabilize").unwrap().instance();
+        stab.params.insert("offset_x".into(), Param::new(ParamValue::Float(4.5)));
+        stab.params.insert("offset_y".into(), Param::new(ParamValue::Float(-3.0)));
+        assert!(apply(&mut portrait, &stab, &test_ctx(0.35)));
     }
 }

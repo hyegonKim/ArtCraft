@@ -70,6 +70,33 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             cmd_import_movavi_pack
         ),
+        cmd!(
+            "audio.movaviAutoDuck",
+            "Movavi Auto-Duck Music",
+            ["Clip"],
+            None,
+            "{duckDb?: -12.0, thresholdDb?: -40.0, fadeMs?: 160.0, voiceClip?: id, musicClips?: [id, …]}",
+            always,
+            cmd_movavi_auto_duck
+        ),
+        cmd!(
+            "audio.movaviSyncTracks",
+            "Movavi Sync Audio by Waveform",
+            ["Clip"],
+            None,
+            "{referenceClip?: id, targetClip?: id, maxLagSec?: 10.0}",
+            always,
+            cmd_movavi_sync_tracks
+        ),
+        cmd!(
+            "audio.movaviEqReverb",
+            "Movavi EQ & Reverb Preset",
+            ["Clip"],
+            None,
+            "{preset?: 'voice_presence'|'podcast_warmth'|'bass_boost'|'de_muffle'|'treble_air'|'studio_room_reverb'|'concert_hall_reverb', mix?: 0.0..=1.0, clips?: [id, …], channels?: [[f32, …], …], sampleRate?: number}",
+            always,
+            cmd_movavi_eq_reverb
+        ),
     ]
 }
 
@@ -570,6 +597,274 @@ fn collect_query_audio_clips(e: &Engine, p: &Value) -> Vec<(TrackId, Clip)> {
     all
 }
 
+fn selected_or_all_audio_clips(e: &Engine, p: &Value) -> Vec<(TrackId, Clip)> {
+    let mut out = Vec::new();
+    for id in clip_ids_param(e, p) {
+        if let Some((track, clip)) = e.session().find_clip(id)
+            && clip.is_audio()
+        {
+            out.push((track, clip.clone()));
+        }
+    }
+    if !out.is_empty() {
+        return out;
+    }
+    for tr in &e.session().tracks {
+        if let Some(pl) = tr.playlist() {
+            for clip in &pl.clips {
+                if clip.is_audio() {
+                    out.push((tr.id, clip.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn cmd_movavi_auto_duck(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.movaviAutoDuck";
+    let duck_db = (f64_or(p, "duckDb", -12.0) as f32).clamp(-40.0, -1.0);
+    let threshold_db = f64_or(p, "thresholdDb", -40.0).clamp(-80.0, -6.0) as f32;
+    let fade_ms = f64_or(p, "fadeMs", 160.0).clamp(10.0, 2_000.0);
+    let sr = e.session().sample_rate.as_f64();
+    let fade_samples = ((fade_ms / 1_000.0) * sr).round().max(1.0) as i64;
+    let thresh_lin = 10.0_f32.powf(threshold_db / 20.0);
+
+    let all_clips = selected_or_all_audio_clips(e, p);
+    if all_clips.len() < 2 {
+        return Err(bad(CMD_ID, "need at least a voice clip and a background music clip"));
+    }
+    let voice_id = p.get("voiceClip").and_then(Value::as_u64).map(ClipId).unwrap_or(all_clips[0].1.id);
+    let (v_tid, v_clip) = e.session().find_clip(voice_id).map(|(t, c)| (t, c.clone())).ok_or_else(|| bad(CMD_ID, "voice clip not found"))?;
+    let v_audio = render_raw_clip_audio(e, v_tid, v_clip.id, &v_clip);
+    let win = ((0.030 * sr).round() as usize).max(32);
+
+    let mut active_ranges: Vec<(i64, i64)> = Vec::new();
+    if let Some(ch0) = v_audio.first() {
+        let mut idx = 0usize;
+        while idx < ch0.len() {
+            let end = (idx + win).min(ch0.len());
+            let mut sum_sq = 0.0_f32;
+            for &s_val in &ch0[idx..end] {
+                sum_sq += s_val * s_val;
+            }
+            let rms = (sum_sq / (end - idx).max(1) as f32).sqrt();
+            if rms >= thresh_lin {
+                let abs_s = v_clip.start + idx as i64;
+                let abs_e = v_clip.start + end as i64;
+                if let Some(last) = active_ranges.last_mut()
+                    && abs_s <= last.1 + fade_samples * 2
+                {
+                    last.1 = last.1.max(abs_e);
+                } else {
+                    active_ranges.push((abs_s, abs_e));
+                }
+            }
+            idx = end;
+        }
+    }
+
+    let explicit_music: Vec<ClipId> = p
+        .get("musicClips")
+        .and_then(Value::as_array)
+        .map(|arr| arr.iter().filter_map(Value::as_u64).map(ClipId).collect())
+        .unwrap_or_default();
+
+    let mut ducked = 0usize;
+    for (_, mc) in all_clips {
+        if mc.id == voice_id {
+            continue;
+        }
+        if !explicit_music.is_empty() && !explicit_music.contains(&mc.id) {
+            continue;
+        }
+        let mut env: Vec<(i64, f32)> = vec![(0, 0.0)];
+        for &(vs, ve) in &active_ranges {
+            if ve <= mc.start || vs >= mc.end() {
+                continue;
+            }
+            let rel_s = (vs - mc.start).clamp(0, mc.length);
+            let rel_e = (ve - mc.start).clamp(0, mc.length);
+            env.push(((rel_s - fade_samples).max(0), 0.0));
+            env.push((rel_s, duck_db));
+            env.push((rel_e, duck_db));
+            env.push(((rel_e + fade_samples).min(mc.length), 0.0));
+        }
+        env.push((mc.length, 0.0));
+        env.sort_by_key(|&(t, _)| t);
+        env.dedup_by_key(|(t, _)| *t);
+        if let Some(c_mut) = e.session_mut().find_clip_mut(mc.id) {
+            c_mut.gain_env = env;
+            ducked += 1;
+        }
+    }
+
+    Ok(json!({
+        "voiceClip": voice_id.0,
+        "duckedClips": ducked,
+        "speechRegions": active_ranges.len(),
+        "duckDb": duck_db,
+    }))
+}
+
+fn rms_envelope_10ms(samples: &[f32], sr: f64) -> (Vec<f32>, usize) {
+    let step = ((0.010 * sr).round() as usize).max(16);
+    let mut env = Vec::with_capacity(samples.len() / step + 1);
+    for chunk in samples.chunks(step) {
+        let mut sq = 0.0_f32;
+        for &v in chunk {
+            sq += v * v;
+        }
+        env.push((sq / chunk.len().max(1) as f32).sqrt());
+    }
+    let mean = if env.is_empty() { 0.0 } else { env.iter().sum::<f32>() / env.len() as f32 };
+    for v in &mut env {
+        *v = (*v - mean).max(0.0);
+    }
+    (env, step)
+}
+
+fn cmd_movavi_sync_tracks(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.movaviSyncTracks";
+    let all_clips = selected_or_all_audio_clips(e, p);
+    if all_clips.len() < 2 {
+        return Err(bad(CMD_ID, "select or pass at least two audio clips (`referenceClip` and `targetClip`)"));
+    }
+    let ref_id = p.get("referenceClip").and_then(Value::as_u64).map(ClipId).unwrap_or(all_clips[0].1.id);
+    let tgt_id = p
+        .get("targetClip")
+        .and_then(Value::as_u64)
+        .map(ClipId)
+        .or_else(|| all_clips.iter().find(|(_, c)| c.id != ref_id).map(|(_, c)| c.id))
+        .ok_or_else(|| bad(CMD_ID, "need distinct `referenceClip` and `targetClip`"))?;
+
+    let (r_tid, r_clip) = e.session().find_clip(ref_id).map(|(t, c)| (t, c.clone())).ok_or_else(|| bad(CMD_ID, "referenceClip not found"))?;
+    let (t_tid, t_clip) = e.session().find_clip(tgt_id).map(|(t, c)| (t, c.clone())).ok_or_else(|| bad(CMD_ID, "targetClip not found"))?;
+
+    let sr = e.session().sample_rate.as_f64();
+    let r_audio = render_raw_clip_audio(e, r_tid, r_clip.id, &r_clip);
+    let t_audio = render_raw_clip_audio(e, t_tid, t_clip.id, &t_clip);
+    let (r_env, step) = rms_envelope_10ms(r_audio.first().map_or(&[], Vec::as_slice), sr);
+    let (t_env, _) = rms_envelope_10ms(t_audio.first().map_or(&[], Vec::as_slice), sr);
+
+    let max_lag_sec = f64_or(p, "maxLagSec", 10.0).clamp(0.1, 120.0);
+    let max_lag_bins = ((max_lag_sec * sr) / step as f64).round() as isize;
+    let mut best_lag_bins = 0isize;
+    let mut best_corr = -1.0_f32;
+
+    for lag in -max_lag_bins..=max_lag_bins {
+        let mut dot = 0.0_f32;
+        for (ti, &tv) in t_env.iter().enumerate() {
+            let ri = ti as isize + lag;
+            if ri >= 0 && (ri as usize) < r_env.len() {
+                dot += tv * r_env[ri as usize];
+            }
+        }
+        if dot > best_corr {
+            best_corr = dot;
+            best_lag_bins = lag;
+        }
+    }
+
+    let offset_samples = (best_lag_bins as i64) * (step as i64);
+    let new_start = (r_clip.start + offset_samples).max(0);
+    let delta_samples = new_start - t_clip.start;
+    if let Some(c_mut) = e.session_mut().find_clip_mut(tgt_id) {
+        c_mut.start = new_start;
+    }
+
+    Ok(json!({
+        "referenceClip": ref_id.0,
+        "targetClip": tgt_id.0,
+        "newStartSamples": new_start,
+        "shiftSamples": delta_samples,
+        "shiftMs": (delta_samples as f64 / sr) * 1_000.0,
+    }))
+}
+
+fn apply_eq_reverb_channels(channels: &mut [Vec<f32>], sr: f32, preset: &str, mix: f32) {
+    let norm = preset.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    let alpha_lp = (2.0 * std::f32::consts::PI * 220.0 / sr.max(8_000.0)).clamp(0.005, 0.45);
+    let alpha_hp = (2.0 * std::f32::consts::PI * 2_400.0 / sr.max(8_000.0)).clamp(0.02, 0.75);
+    let (low_gain, mid_gain, high_gain, rev_delay_ms, rev_fb) = match norm.as_str() {
+        "podcast_warmth" => (1.30_f32, 1.05, 0.95, 0.0, 0.0),
+        "bass_boost" => (1.65, 1.00, 0.96, 0.0, 0.0),
+        "de_muffle" => (0.72, 1.08, 1.42, 0.0, 0.0),
+        "treble_air" => (0.95, 1.02, 1.50, 0.0, 0.0),
+        "studio_room_reverb" => (0.96, 1.02, 1.05, 34.0_f32, 0.30_f32),
+        "concert_hall_reverb" => (0.94, 1.00, 1.08, 78.0, 0.48),
+        _ => (0.85, 1.22, 1.25, 0.0, 0.0), // voice_presence
+    };
+    let delay_len = ((rev_delay_ms / 1_000.0) * sr).round() as usize;
+
+    for ch in channels.iter_mut() {
+        let mut lp = 0.0_f32;
+        let mut hp_prev = 0.0_f32;
+        let mut delay_buf = if delay_len > 0 { vec![0.0_f32; delay_len] } else { Vec::new() };
+        let mut d_idx = 0usize;
+
+        for s_mut in ch.iter_mut() {
+            let dry = *s_mut;
+            lp += alpha_lp * (dry - lp);
+            hp_prev += alpha_hp * (dry - hp_prev);
+            let high = dry - hp_prev;
+            let mid = dry - lp - high;
+            let mut wet = lp * low_gain + mid * mid_gain + high * high_gain;
+            if delay_len > 0 {
+                let delayed = delay_buf[d_idx];
+                delay_buf[d_idx] = (wet + delayed * rev_fb).clamp(-1.5, 1.5);
+                d_idx = (d_idx + 1) % delay_len;
+                wet = wet * 0.78 + delayed * 0.38;
+            }
+            *s_mut = (dry * (1.0 - mix) + wet * mix).clamp(-1.0, 1.0);
+        }
+    }
+}
+
+fn cmd_movavi_eq_reverb(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.movaviEqReverb";
+    let preset = str_param(p, "preset").unwrap_or("voice_presence");
+    let norm = preset.trim().to_ascii_lowercase().replace(['-', ' '], "_");
+    if !matches!(
+        norm.as_str(),
+        "voice_presence" | "podcast_warmth" | "bass_boost" | "de_muffle" | "treble_air" | "studio_room_reverb" | "concert_hall_reverb"
+    ) {
+        return Err(bad(CMD_ID, format!("unknown EQ/Reverb preset `{preset}`")));
+    }
+    let mix = (f64_or(p, "mix", 1.0) as f32).clamp(0.0, 1.0);
+
+    if let Some(mut channels) = parse_optional_channels(CMD_ID, p)? {
+        let sr = sample_rate_or_session(CMD_ID, e, p)?;
+        apply_eq_reverb_channels(&mut channels, sr, &norm, mix);
+        return Ok(json!({
+            "preset": norm,
+            "mix": mix,
+            "sampleRate": sr,
+            "channels": channels,
+        }));
+    }
+
+    let targets = selected_audio_clips(e, p, CMD_ID)?;
+    let sr = e.session().sample_rate.as_f64() as f32;
+    let mut processed = 0usize;
+    for (track, clip) in targets {
+        let nch = e.session().track(track).map_or(1, |t| t.channels()).clamp(1, 8);
+        crate::io::refuse_longer(e.session(), CMD_ID, &clip.name, "eq_reverb", clip.length, crate::io::render_limit(nch))?;
+        let mut audio = render_raw_clip_audio(e, track, clip.id, &clip);
+        apply_eq_reverb_channels(&mut audio, sr, &norm, mix);
+        if replace_clip_audio(e, track, clip.id, &clip, &norm, audio) {
+            processed += 1;
+        }
+    }
+
+    Ok(json!({
+        "processed": processed,
+        "processedClips": processed,
+        "preset": norm,
+        "mix": mix,
+    }))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -739,5 +1034,62 @@ mod tests {
         let imp = e.execute("audio.importMovaviPack", &json!({ "hex": hex })).unwrap();
         assert_eq!(imp["packTitle"], "Movavi Cinematic Whooshes");
         assert_eq!(imp["importedSounds"], 1);
+    }
+
+    #[test]
+    fn auto_duck_waveform_sync_and_eq_reverb_presets_work() {
+        let mut e = Engine::default();
+        let sr = 48_000_u32;
+        let t_vox = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Dialogue"));
+        let t_mus = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Music"));
+
+        // Dialogue burst at 1.0..2.0s; Music continuous 0.0..3.0s, initially misaligned by +0.5s for sync test
+        let mut vox_buf = vec![0.0_f32; (sr * 3) as usize];
+        for k in 48_000..96_000 {
+            vox_buf[k] = 0.65 * (TAU * 220.0 * k as f32 / sr as f32).sin();
+        }
+        let mus_buf: Vec<f32> = (0..(sr * 3) as usize).map(|k| 0.30 * (TAU * 110.0 * k as f32 / sr as f32).sin()).collect();
+
+        let (vox_id, mus_id) = {
+            let s = e.session_mut();
+            let s_vox = crate::io::add_source(s, "vox", AudioBuffer { sample_rate: sr, channels: vec![vox_buf.clone()] }, None, FileFormat::Wav);
+            let s_mus = crate::io::add_source(s, "mus", AudioBuffer { sample_rate: sr, channels: vec![mus_buf] }, None, FileFormat::Wav);
+            let c_vox = s.new_clip_id();
+            let c_mus = s.new_clip_id();
+            crate::edit::place_clip(s, t_vox, Clip::audio(c_vox, "vox", s_vox, 0, 0, i64::from(sr * 3)));
+            crate::edit::place_clip(s, t_mus, Clip::audio(c_mus, "mus", s_mus, 0, 0, i64::from(sr * 3)));
+            (c_vox, c_mus)
+        };
+
+        // 1. Auto-Ducking writes ducked gain envelope on music clip
+        let duck = e
+            .execute("audio.movaviAutoDuck", &json!({ "voiceClip": vox_id.0, "musicClips": [mus_id.0], "duckDb": -14.0 }))
+            .unwrap();
+        assert_eq!(duck["duckedClips"], 1);
+        assert!(e.session().find_clip(mus_id).unwrap().1.gain_env.iter().any(|&(_, db)| (db + 14.0).abs() < 0.01));
+
+        // 2. Waveform Track Sync aligns shifted duplicate clip (placed at +0.5s = 24_000 samples) back to 0
+        let t_ext = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("External Mic"));
+        let ext_id = {
+            let s = e.session_mut();
+            let s_ext = crate::io::add_source(s, "ext_mic", AudioBuffer { sample_rate: sr, channels: vec![vox_buf.clone()] }, None, FileFormat::Wav);
+            let cid = s.new_clip_id();
+            crate::edit::place_clip(s, t_ext, Clip::audio(cid, "ext_mic", s_ext, 0, 24_000, i64::from(sr * 3)));
+            cid
+        };
+        let sync = e
+            .execute("audio.movaviSyncTracks", &json!({ "referenceClip": vox_id.0, "targetClip": ext_id.0, "maxLagSec": 2.0 }))
+            .unwrap();
+        assert!(sync["newStartSamples"].as_i64().unwrap().abs() <= 960, "expected sync within 20ms, got {sync}");
+        assert!((sync["shiftSamples"].as_i64().unwrap() + 24_000).abs() <= 960, "expected -24000 shift, got {sync}");
+
+        // 3. Movavi EQ & Reverb preset
+        let eq = e
+            .execute(
+                "audio.movaviEqReverb",
+                &json!({ "preset": "studio_room_reverb", "mix": 0.75, "sampleRate": 48_000.0, "channels": [vox_buf[48_000..52_000].to_vec()] }),
+            )
+            .unwrap();
+        assert_eq!(eq["preset"], "studio_room_reverb");
     }
 }

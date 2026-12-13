@@ -127,6 +127,12 @@ pub struct MovaviUi {
     pub schedule_duration_min: u32,
     /// Gecata deferred replay buffer duration in tenths of a second (`10` = `1.0s`, `300` = `30.0s`).
     pub deferred_replay_tenths: u32,
+    /// Selected Movavi Overlay Layout (`"pictureInPicture"`, `"sideBySide"`, `"splitScreen"`, `"trioCollage"`, `"quadCollage"`, `"logoCorner"`).
+    pub overlay_layout: String,
+    /// Selected Movavi Pan & Zoom preset (`"zoomIn"`, `"zoomOut"`, `"panLeftToRight"`, `"panRightToLeft"`, `"kenBurnsDiagonal"`).
+    pub pan_zoom_preset: String,
+    /// Optional RTMP streaming endpoint for `SCProjectStreams` simultaneous stream + local record.
+    pub rtmp_url: String,
     /// Cross-platform Mac / iPad (`iPadOS`) / Galaxy Tab (`Android`) touch density preference.
     pub tablet_mode: crate::tablet_host::TabletModePref,
 }
@@ -176,6 +182,9 @@ impl Default for MovaviUi {
             ai_upscale_factor: 2,
             schedule_duration_min: 30,
             deferred_replay_tenths: 30,
+            overlay_layout: "pictureInPicture".into(),
+            pan_zoom_preset: "zoomIn".into(),
+            rtmp_url: String::new(),
             tablet_mode: crate::tablet_host::TabletModePref::Auto,
         }
     }
@@ -728,13 +737,27 @@ fn show_montage_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 }
 
 fn show_montage_pack_export_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         if ui.button(tl!("Import .mpack Pack")).clicked() {
             let path = app.ui.movavi.pack_or_project_path.trim().to_string();
             match app.session.execute("movavi.importPack", json!({ "path": path })) {
                 Ok(v) => {
                     let count = v["itemsImported"].as_u64().unwrap_or(0);
                     let msg = format!("Imported {count} item(s) from .mpack");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Export .mpack Pack")).clicked() {
+            let path = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let params = if path.to_ascii_lowercase().ends_with(".mpack") { json!({ "outPath": path }) } else { json!({}) };
+            match app.session.execute("movavi.exportPack", params) {
+                Ok(v) => {
+                    let items = v["itemCount"].as_u64().unwrap_or(0);
+                    let bytes = v["byteLen"].as_u64().unwrap_or(0);
+                    let msg = format!("Exported User Collection .mpack ({items} items, {bytes} bytes)");
                     app.ui.movavi.last_action_summary = msg.clone();
                     app.ui.status = msg;
                 }
@@ -755,12 +778,36 @@ fn show_montage_pack_export_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 Err(e) => app.ui.status = e.to_string(),
             }
         }
+        if ui.button(tl!("Close Track Gaps")).clicked() {
+            match app.session.execute("movavi.closeTimelineGaps", json!({})) {
+                Ok(v) => {
+                    let g = v["gapsClosed"].as_u64().unwrap_or(0);
+                    let msg = format!("Magnetic Timeline closed {g} track gap(s)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Auto-Duck Music")).clicked() {
+            match app.session.execute("movavi.autoDuckAudio", json!({ "duckDb": -12.0 })) {
+                Ok(v) => {
+                    let n = v["duckedClips"].as_u64().unwrap_or(0);
+                    let msg = format!("Auto-Ducked {n} music clip(s) (-12 dB under dialogue)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
     });
 }
 
 fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     const STYLES: [&str; 5] = ["BloggerPop", "NeonKaraoke", "MinimalClean", "CinemaYellow", "BoldBox"];
     const ASPECTS: [&str; 3] = ["9:16", "1:1", "4:5"];
+    const OVERLAYS: [&str; 6] = ["pictureInPicture", "sideBySide", "splitScreen", "trioCollage", "quadCollage", "logoCorner"];
+    const PAN_ZOOMS: [&str; 5] = ["zoomIn", "zoomOut", "panLeftToRight", "panRightToLeft", "kenBurnsDiagonal"];
     egui::Grid::new("movavi-ai2027-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tl!("Karaoke Style:"));
         craft_ui::ComboBox::from_id_salt("movavi-karaoke-style").selected_text(&app.ui.movavi.subtitle_style).width(220.0).show_ui(ui, |ui| {
@@ -781,6 +828,24 @@ fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                     app.ui.movavi.auto_crop_aspect = asp.to_string();
                 }
             }
+        });
+        ui.end_row();
+        ui.label(tl!("Overlay & Pan/Zoom:"));
+        ui.horizontal(|ui| {
+            craft_ui::ComboBox::from_id_salt("movavi-overlay-layout").selected_text(&app.ui.movavi.overlay_layout).width(145.0).show_ui(ui, |ui| {
+                for ov in OVERLAYS {
+                    if ui.selectable_label(app.ui.movavi.overlay_layout == ov, ov).clicked() {
+                        app.ui.movavi.overlay_layout = ov.to_string();
+                    }
+                }
+            });
+            craft_ui::ComboBox::from_id_salt("movavi-panzoom-preset").selected_text(&app.ui.movavi.pan_zoom_preset).width(145.0).show_ui(ui, |ui| {
+                for pz in PAN_ZOOMS {
+                    if ui.selectable_label(app.ui.movavi.pan_zoom_preset == pz, pz).clicked() {
+                        app.ui.movavi.pan_zoom_preset = pz.to_string();
+                    }
+                }
+            });
         });
         ui.end_row();
         ui.label(tl!("Blade Trim Range:"));
@@ -832,6 +897,69 @@ fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     });
     ui.add_space(4.0);
     show_ai_effects_and_blade_row(app, ui);
+    ui.add_space(4.0);
+    show_ai_stabilize_overlay_row(app, ui);
+}
+
+fn show_ai_stabilize_overlay_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("Stabilize Video")).clicked() {
+            match app.session.execute("movavi.stabilizeClip", json!({ "smoothness": 70.0 })) {
+                Ok(v) => {
+                    let crop = v["recommendedCropPct"].as_f64().unwrap_or(4.0);
+                    let msg = format!("Stabilized clip (recommended edge crop {crop:.1}%)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Detect Scene Cuts")).clicked() {
+            match app.session.execute("clip.detectScenes", json!({ "addMarkers": true, "splitClips": true })) {
+                Ok(v) => {
+                    let cuts = v["cuts"].as_array().map_or(0, Vec::len);
+                    let msg = format!("VideoAnalyzer detected {cuts} scene cut(s)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Apply Overlay Layout")).clicked() {
+            let layout = app.ui.movavi.overlay_layout.clone();
+            match app.session.execute("movavi.applyOverlayLayout", json!({ "layout": layout })) {
+                Ok(v) => {
+                    let n = v["clipsArranged"].as_u64().unwrap_or(0);
+                    let msg = format!("Applied `{layout}` overlay geometry to {n} clip(s)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Apply Pan & Zoom")).clicked() {
+            let preset = app.ui.movavi.pan_zoom_preset.clone();
+            match app.session.execute("movavi.applyPanZoom", json!({ "preset": preset })) {
+                Ok(_) => {
+                    let msg = format!("Applied `{preset}` Pan & Zoom keyframes");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Insert Freeze Frame")).clicked() {
+            match app.session.execute("movavi.insertFreezeFrame", json!({ "durationSec": 2.0 })) {
+                Ok(v) => {
+                    let at = v["insertedAtSec"].as_f64().unwrap_or(0.0);
+                    let msg = format!("Inserted 2.0s Freeze Frame at {at:.2}s");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    });
 }
 
 fn show_ai_effects_and_blade_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -1115,6 +1243,9 @@ fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         });
         ui.end_row();
+        ui.label(tl!("RTMP Stream URL:"));
+        ui.text_edit_singleline(&mut app.ui.movavi.rtmp_url);
+        ui.end_row();
     });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -1200,6 +1331,44 @@ fn show_capture_secondary_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 Ok(v) => {
                     let n = v["framesEncoded"].as_u64().unwrap_or(0);
                     app.ui.movavi.last_action_summary = format!("Gecata FolderProject encoded ({n} frames + dual Game/Mic WAV)");
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Take Screenshot (.png)")).clicked() {
+            let wm = app.ui.movavi.capture_keystroke.trim().to_string();
+            let out_p = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let mut params = json!({ "watermark": wm });
+            if out_p.to_ascii_lowercase().ends_with(".png") {
+                params["outPath"] = json!(out_p);
+            }
+            match app.session.execute("recorder.takeScreenshot", params) {
+                Ok(v) => {
+                    let bytes = v["pngBytes"].as_u64().unwrap_or(0);
+                    app.ui.movavi.last_action_summary = format!("SCScreenshotTaker captured PNG ({}x{}, {bytes} bytes)", v["width"], v["height"]);
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("AVCHD / VHS Ingest")).clicked() {
+            match app.session.execute("recorder.ingestAvchdVhs", json!({ "standard": "VHS_NTSC_480i", "deinterlace": true })) {
+                Ok(v) => {
+                    app.ui.movavi.last_action_summary =
+                        format!("CaptureAVCHD/VHS ready ({} spans, {}x{} deinterlaced)", v["stitchedSpans"], v["outputWidth"], v["outputHeight"]);
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("RTMP + Hotkey Limits")).clicked() {
+            let dur_sec = u64::from(app.ui.movavi.schedule_duration_min.clamp(1, 240)) * 60;
+            let rtmp = app.ui.movavi.rtmp_url.trim().to_string();
+            match app.session.execute(
+                "recorder.configureLimitsAndHotkeys",
+                json!({ "maxDurationSec": dur_sec, "rtmpUrl": rtmp, "simultaneousLocalRecord": true }),
+            ) {
+                Ok(v) => {
+                    let mode = v["projectStreams"]["mode"].as_str().unwrap_or("LocalRecordOnly");
+                    app.ui.movavi.last_action_summary = format!("SCProjectStreams `{mode}` + F9/F10/F11/F12 hotkeys active");
                 }
                 Err(e) => app.ui.status = e.to_string(),
             }
