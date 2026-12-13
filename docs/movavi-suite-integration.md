@@ -1,146 +1,106 @@
-# Movavi Suite 27 Integration & Creator Hub Architecture
+# Movavi Suite 27 / Unlimited 2027 Deep REA Integration & Creator Hub Architecture
 
-This document summarizes the clean-room integration of **Movavi Suite 27 (`27.0.0.0`)** workflows, project/effect package formats (`.mepx` / `.mpack`), 1-click audio restoration DSP, Creator Hub UI/UX patterns, and expanded **17-format Zero-JIT C/C++ Binary Plug-in Host** across the ArtCraft Suite.
-
----
-
-## 1. Movavi Suite 27 -> ArtCraft 1:1 Counterpart Matrix
-
-| Movavi Suite 27 Product | Observed Version | Primary ArtCraft Counterpart | Companion Apps | Key Parity Capabilities & Supported Formats |
-| --- | --- | --- | --- | --- |
-| **Movavi Suite 27** (`MovaviSuite.exe`) | `27.0.0.0` | **Craft-Launcher** (`artcraft-launcher`) | `FilmCraft`, `PhotoCraft`, `SoundCraft`, `Craft-Anything` | Split-Category navigation, Task-First Quick Action workflow cards, `MigrateFavoritesCards` usage-based auto-favorites (`>= 3` launches), Universal File Drop / Open Router |
-| **Movavi Video Editor** | `27.4` | **FilmCraft** | `EffectCraft`, `SoundCraft` | Multi-track timeline editing, `.mepx` / `.mepb` / `.mepj` import, AI motion tracking, chroma key, `.mpack` overlays/titles/LUTs, `.prm` / `.aex` / `.ofx` / `.frei0r` / `.vpydll` C/C++ plug-ins |
-| **Movavi Video Converter** | `24.6` | **FilmCraft** | `SoundCraft` | SuperSpeed lossless stream-copy remuxing, batch hardware transcode queue, AI upscale, multi-track audio extraction (`.mp4`, `.mkv`, `.mov`, `.webm`, `.avi`, `.ts`, `.flac`, `.opus`) |
-| **Movavi Screen Recorder** | `24.8.2` | **FilmCraft** | `PhotoCraft` | Region/window + webcam PiP capture, dual system/mic audio capture, cursor/keystroke highlights, scrolling screenshot stitching |
-| **Movavi Photo Editor** | `24.0` | **PhotoCraft** | `LightCraft` | 1-click Magic Photo Enhance, old photo crease/scratch restoration, AI background & object removal, RAW develop handoff, `.8bf` / `.8bi` C++ plug-ins |
-| **Movavi Slideshow Maker** | `24.0` | **FilmCraft** | `DeckCraft`, `SoundCraft` | Quick Montage Wizard, beat-synced transitions, Ken Burns pan/zoom, music duration remix (`.mepx`, `.fcproj`, `.mp4`, `.pptx`) |
-| **Movavi Media Player** | `27.0` | **FilmCraft** | `SoundCraft` | Hardware-decoded 4K/8K container playback, frame-accurate scrubbing, BS.1770 loudness metering, subtitle inspection |
-| **Movavi Video Capture** | `27.0` | **FilmCraft** | `SoundCraft` | UVC webcam, HDMI capture card, and VHS/DV digitization ingest with real-time 1-click denoise |
-| **Movavi Effects Store** (`.mpack`) | `4.0` (`config_V4`) | **Craft-Extensions** & **Craft-Anything** | `FilmCraft`, `EffectCraft`, `PhotoCraft`, `SoundCraft` | Clean-room `Package::InApp` (`config_V4/config.json`) & ZIP `.mpack` discovery, SHA-256 verification, localized metadata, and multi-host routing |
+This document summarizes the clean-room integration of **Movavi Suite 27 / Movavi Unlimited 2027 (`27.0.0.0` – `27.4`)** across the entire **ArtCraft Suite**, driven by deep static binary reverse-engineering using **REA (`rea-agents@6.10.1`)** and **`ghidra-hopper-rs` (`v0.3.1`)**. Every workflow, project/pack interchange format (`.mepx`, `.mepb`, `.mepj`, `.mpack`), C++ `VE_EditorSerialization` OID Object-Graph schema, linear-light GPU/CPU filter, audio DSP chain, PDFChef document pipeline, Gecata 6 game capture pipeline, and cross-platform **Zero-JIT C/C++ Binary Plug-in Host** executes in 100% pure Safe Rust (`#![forbid(unsafe_code)]`).
 
 ---
 
-## 2. Creator Hub UI/UX Patterns Adopted (`craft-launcher`)
+## 1. Movavi Unlimited 2027 (All 14 Products) -> ArtCraft 1:1 Counterpart Matrix
 
-Implemented in `craft-launcher/crates/core/src/movavi.rs` and surfaced interactively in `craft-launcher/crates/ui-egui`:
-
-1. **Dark High-Contrast Creator Hub Palette Tokens (`MOVAVI_SUITE_27_PALETTE`)**:
-   - Main canvas: `#191B23`
-   - Card surface: `#222532`
-   - Electric CTA accent: `#0090FF`
-   - Link & active tab highlight: `#44ADFF`
-   - Muted secondary copy: `#B4BAD0`
-2. **Split-Category Navigation (`CreatorHubCategory`)**:
-   - `All / Home`, `Video`, `Photo`, `Audio`, `Screen Capture`, `Converter`, `Favorites`, and `Effects & Plug-ins`.
-3. **Task-First Quick Action Cards (`QUICK_ACTIONS`)**:
-   - Launches users directly into task workflows (`--workflow <slug>`) rather than requiring manual app selection:
-     - *Create Video Project* (`filmcraft --workflow new-project`)
-     - *Quick Montage Wizard* (`filmcraft --workflow montage-wizard`)
-     - *Convert Media (SuperSpeed)* (`filmcraft --workflow superspeed-convert`)
-     - *Record Screen & Webcam* (`filmcraft --workflow screen-webcam-capture`)
-     - *Scrolling Screenshot* (`photocraft --workflow scrolling-screenshot`)
-     - *Magic Photo Enhance* (`photocraft --workflow magic-enhance`)
-     - *Restore Old Photo* (`photocraft --workflow restore-old-photo`)
-     - *Remove Audio Noise* (`soundcraft --workflow movavi-denoise`)
-     - *Voice Changer & Beat Sync* (`soundcraft --workflow voice-changer-beats`)
-     - *Inspect .mpack & C++ Plug-ins* (`filmcraft --workflow inspect-extensions`)
-   - Every desktop binary (`filmcraft`, `photocraft`, `soundcraft`) parses `--workflow <slug>` natively on startup and opens directly into the matching Studio tab or 1-Click Enhance / Split-Wipe preset.
-4. **`MigrateFavoritesCards` Usage-Based Auto-Favorites (`FavoriteUsageState`)**:
-   - Tracks per-app (`Settings::launches`) and per-action (`FavoriteUsageState::action_launches`) launch counts.
-   - Once an unpinned app or action card reaches `AUTO_FAVORITE_THRESHOLD` (`>= 3` launches), surfaces a non-intrusive banner (`"You use this often - pin to Favorites?"`) with 1-click **Pin to top** / **Dismiss**, alongside painter-drawn 5-point star toggles (`Glyph::StarFilled` / `Glyph::StarOutline`) on every app card and quick action card.
-5. **Universal File Drop / Open Router (`route_universal_file`)**:
-   - Accepts OS drag-and-drop files or manual path/extension entry and resolves primary + secondary ArtCraft hosts plus suggested Quick Actions across `.mepx` / `.mepb` / `.mepj`, `.mpack`, creative documents/media, and all 17 binary C/C++ plug-in formats.
-
----
-
-## 3. Movavi `.mpack` & `Package::InApp` Interchange (`craft-extensions`)
-
-Implemented in `craft-extensions/crates/ext-core/src/movavi.rs` (`wasm32`-compatible, zero filesystem I/O) and `craft-extensions/crates/ext-store/src/movavi.rs`:
-
-- **Manifest Parsing (`MovaviPackageManifest`)**: Parses `config_V4/config.json` (and `config.json` / `package.json`) with strict byte caps (`256 KiB`), extracting package ID, normalized reverse-DNS `ExtensionId`, localized display titles (`en`, `de`, `ko`, `ja`, `ru`, ...), semantic version, author/vendor, and asset counts across all 8 Movavi effect categories:
-  - `Titles`, `Transitions`, `Stickers`, `Callouts`, `LUTs`, `IntroOutro`, `Audio`, and `Overlays`.
-- **Host Routing**: Automatically maps or infers target Craft Suite `AppId`s (`filmcraft`, `effectcraft`, `photocraft`, `soundcraft`) from explicit host declarations or asset category composition, bridging cleanly into native `craft_ext_core::manifest::Manifest` records with per-file SHA-256 digests and traversal/decompression-bomb guards.
-- **Unified Discovery**: `inspect_package_bytes` (`ext-core`) and `inspect_any_archive` / `discover_movavi_packages` (`ext-store`) inspect `.mpack` bundles and unpacked `Package::InApp` directories alongside `.ccx`, `.zxp`, and native `craft-extension.json` packages.
-
----
-
-## 4. SoundCraft Movavi 1-Click Audio DSP & LADSPA Binary Hosting (`soundcraft`)
-
-Implemented in `soundcraft/crates/dsp/src/movavi.rs`, `soundcraft/crates/engine/src/cmd/movavi_audio.rs`, and `soundcraft/crates/engine/src/cmd/plugin_dll.rs`:
-
-- **1-Click Denoise (`audio.movaviDenoise` / `MovaviDenoiseProfile`)**:
-  - `Wind`: 4th-order Butterworth high-pass cascade + 190 Hz low-shelf rumble cut.
-  - `Hiss`: 3.6 kHz band-split adaptive noise-floor downward expander + 6.8 kHz air shelf trim.
-  - `Hum50Hz` / `Hum60Hz`: Cascaded narrow biquad peak/notch cuts across fundamental + 2nd/3rd/4th mains harmonics.
-  - `RoomEcho`: Dual-envelope transient-preserving diffuse reverb tail expander + 280 Hz de-mud filter.
-  - `SpeechClarity`: 80 Hz rumble high-pass, 260 Hz mud trim, 3.2 kHz presence boost, 7.5 kHz air shelf, soft gate, and gentle speech leveler.
-- **Voice Changer (`audio.voiceChanger` / `VoiceChangerPreset`)**:
-  - `Robot` (75 Hz ring-mod + tuned metallic comb), `Chipmunk` (`HighPitch`, +7 st WSOLA/sinc shift), `DeepVoice` (`LowPitch`, -5 st shift), `Radio` (`300..3200 Hz` band-pass + soft drive), `Telephone` (`400..2800 Hz` + nasal peak), `EchoCave` (multi-tap LP-damped cavern delay), and `Alien` (fractional-delay LFO vibrato + FM ring modulator).
-- **Beat & Silence Detection (`audio.detectBeats`)**:
-  - Combines multi-band onset novelty tempo/beat tracking (`BPM`, beat sample/second markers) with sub-threshold silence interval scanning for music-synced video/audio cuts.
-
----
-
-## 5. Expanded 17-Format Zero-JIT C/C++ Binary Plug-in Host
-
-Every binary plug-in executes inside ArtCraft's `#![forbid(unsafe_code)]` sandboxed `x86_64` / `AArch64` `PE32+`, `Mach-O`, and `ELF64` interpreter across Windows, macOS, Linux, iOS, Android, and WebAssembly:
-
-| # | Extension | Format / SDK Family | Entrypoint ABI | Primary Host | Secondary Hosts |
+| # | Movavi Unlimited 2027 Product | Observed Binary / Version | Primary ArtCraft Host | Companion Hosts | Key Parity Capabilities, Commands & Formats |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `.8bf` | Photoshop Filter Plug-in | `PluginMain` (`FilterRecord`) | `PhotoCraft` | `LightCraft` |
-| 2 | `.8bi` | Photoshop Format / Camera Raw | `PluginMain` (`FormatRecord`) | `PhotoCraft` | `LightCraft` |
-| 3 | `.prm` | Premiere Pro Video Filter / Importer | `xEffectEntry` / `xImportEntry` | `FilmCraft` | `EffectCraft` |
-| 4 | `.aex` | After Effects Effect Plug-in | `EffectMain` / `EntryPointFunc` | `EffectCraft` | `FilmCraft` |
-| 5 | `.aip` | Illustrator SweetPea / PICA | `PluginMain` (`SPBasicSuite`) | `VectorCraft` | — |
-| 6 | `.ofx` | OpenFX Video Effect | `OfxGetPlugin` | `FilmCraft` | `EffectCraft` |
-| 7 | `.frei0r` | Frei0r Video Effect | `f0r_init` / `f0r_update2` | `FilmCraft` | `EffectCraft` |
-| 8 | `.vpydll` / `Avs*.dll` | VapourSynth R4 & AviSynth+ Video Filter | `VapourSynthPluginInit2` (`VSAPI` v4) / `AvisynthPluginInit3` (`IScriptEnvironment` + `IClip::GetFrame` BGRA32) | `FilmCraft` | `EffectCraft` |
-| 9 | `.clap` | CLAP Audio Plug-in | `clap_entry` | `SoundCraft` | — |
-| 10 | `.vst3` | Steinberg VST3 Audio Plug-in | `GetPluginFactory` | `SoundCraft` | — |
-| 11 | `.ladspa` | LADSPA Audio Plug-in | `ladspa_descriptor` | `SoundCraft` | — |
-| 12 | `.amio` | Audition AMIO Audio Module | `AmioEntryPoint` | `SoundCraft` | — |
-| 13 | `.apln` | InDesign Architecture Plug-in | `GetPlugIn` | `DesignCraft` | — |
-| 14 | `.api` | Acrobat HFT Plug-in | `PlugInMain` | `PdfCraft` | — |
-| 15 | `.arx` | AutoCAD ObjectARX Plug-in | `acrxEntryPoint` | `CADCraft` | — |
-| 16 | `.xll` | Excel Worksheet UDF Add-in | `xlAutoOpen` / `xlAddInManagerInfo12` | `GridCraft` | — |
-| 17 | `Filters*.dll` | Movavi Native Filter / Speex Module | `Core::IFilter` / `FiltersSpeex` | `FilmCraft` | `SoundCraft`, `EffectCraft` |
+| 1 | **Movavi Suite 27 / Unlimited** (`MovaviSuite.exe`) | `27.0.0.0` | **Craft-Launcher** (`artcraft-launcher`) | All Craft Apps | 9-category Split-Category navigation (`DocumentsPdf`), 18 Task-First Quick Action cards (`--workflow <slug>`), `MigrateFavoritesCards` auto-favorites (`>= 3` launches), `detected_local_movavi_installs()`, Universal File & `.dll`/`.dylib`/`.so` Router |
+| 2 | **Movavi Video Editor 2027** | `27.4` (`VE_Editor*.dll`) | **FilmCraft** | `EffectCraft`, `SoundCraft` | Full `VE_EditorSerialization.dll` OID Object-Graph XML/JSON & PKZIP `.mepb`/`.mepx`/`.mepj` reader + `.mepb` writer (`movavi.exportProject`), 4-tab Movavi Suite Studio, Modular Blocks (`movavi.applyTemplateBlocks`), AI Auto-Subtitles + Word Karaoke + `.srt` (`movavi.autoSubtitles`, `movavi.exportSrt`), Auto-Tracked 9:16 Crop (`movavi.autoTrackedCrop`), AI Motion Tracking (`movavi.trackObject`), Pre-Timeline Blade (`movavi.preTimelineTrim`), Effect Copy/Paste, `100x` speed |
+| 3 | **Movavi Video Converter** | `24.6` (`ConvertWrappers.dll`) | **FilmCraft** | `SoundCraft` | SuperSpeed lossless ISO-BMFF GOP trimmer (`converter.superSpeedTrimMp4`), lossless `tkhd` rotation (`converter.losslessRotateMp4`), Smart Fit bitrate calculator, `8x` AI upscaling, automatic letterbox/pillarbox detector (`converter.detectBlackBars`), Watch Folder batch queue (`converter.runWatchFolder`) |
+| 4 | **Movavi SplitMovie** | `24.6` (`EncoderLossless.dll`) | **FilmCraft** | — | Keyframe-accurate multi-chapter lossless ISO-BMFF MP4 splitter (`converter.splitMovieMp4`) emitting standalone playable `.mp4` segments with zero re-encoding |
+| 5 | **Movavi Screen Recorder** | `24.8.2` (`SCScheduler.dll`) | **FilmCraft** | `PhotoCraft` | Region/window + shaped Webcam PiP (`circle`, `rounded`, `squircle`, `rect`), dual system/mic audio, live-draw vector annotations (`arrow`, `rect`, `ellipse`, `highlight`), keystroke HUD with full printable ASCII font, `SCScheduler` conflict & max-duration validator (`recorder.validateSchedule`) |
+| 6 | **Gecata by Movavi 6** | `6.1.2` (`SCCapture.dll`, `SCProject.dll`) | **FilmCraft** | `SoundCraft` | Live FPS / GPU% / Mbps telemetry HUD (`paint_gecata_game_hud`), `DeferredCaptureController` ring-buffer flashback replay (`deferredReplaySec`), `FolderProject` / `RtmpStreamProject` manifest, dual separate 16-bit PCM WAV streams (`systemAudioWavBase64`, `micAudioWavBase64`) via `recorder.encodeGecataSession` |
+| 7 | **Movavi Photo Editor** | `24.0` | **PhotoCraft** | `LightCraft` | 1-Click Magic Photo Enhance, Old Photo Crease/Scratch Restoration + Colorize, AI Background Swap (`photo.aiBackgroundSwap`), AI Object Eraser (`photo.aiObjectRemove`), Atmospheric Overlays (`photo.atmosphericEffect`: `LightLeaks`, `SunRays`, `Fog`, `BokehLights`, `FilmDust`), live `SplitWipePreview` across `filter.*`, `photo.*`, and `capture.*` dialogs |
+| 8 | **Movavi Photo Batch** | `24.0` | **PhotoCraft** | `LightCraft` | Multi-image batch processor (`photo.batchProcess` & `--workflow photo-batch`) chaining Magic Enhance, bounded resize, corner text watermark, sequential template renaming (`{index}`, `{stem}`), and format transcoding |
+| 9 | **Movavi Photo Manager** | `24.0` | **LightCraft** | `PhotoCraft` | Catalog grid, duplicate comparison, album/tag organization (`lightcraft --workflow photo-manager` / `--workflow duplicates`), plus native `.mpack` preset & `.cube` 3D LUT pack import (`preset.import`, `profile.import`) extracting `config.json` localized titles |
+| 10 | **Movavi Slideshow Maker** | `24.0` (`VE_FilmMaker.dll`) | **DeckCraft** & **FilmCraft** | `SoundCraft` | `deckcraft --workflow movavi-slideshow` & `movavi.buildSlideshow` (single-undo beat-timed slides with `advance_after_ms = 60000 / bpm * beatsPerSlide` and theme transitions), plus FilmCraft `montage.build` with per-theme color grading, Ken Burns pan/zoom, and music fades |
+| 11 | **PDFChef by Movavi** | `24.2` (`PDFCore.dll`, `PDFMerger.dll`) | **PdfCraft** | `PhotoCraft`, `DeckCraft` | `pdfcraft-engine::pdfchef` (`execute_pdfchef_command`) & `pdfcraft --workflow pdfchef-{studio,merge,convert,sign,present}`: page add/delete/reorder/rotate, text & image edit, watermark (`IWatermarkAnnotation`), vector ink signature (`SignatureWindow`), PDF merge/extract, Images <-> PDF (`ImageConverter`), full-screen `PresentationController` with ISO 32000-2 `/Trans` & `/Dur`, and `PDFCore` binary module inspector |
+| 12 | **Movavi Media Player** | `27.0` | **FilmCraft** | `SoundCraft` | Hardware/pure-Rust 4K/8K container playback, frame-accurate scrubbing, BS.1770 loudness metering, ASS/SRT subtitle inspection |
+| 13 | **Movavi Video Capture** | `27.0` | **FilmCraft** | `SoundCraft` | UVC webcam, HDMI capture card, and VHS/DV digitization ingest with real-time 1-click video/audio denoise |
+| 14 | **Movavi Effects Store** (`.mpack`) | `4.0` (`config_V4`) | **Craft-Extensions** & **EffectCraft** | `FilmCraft`, `PhotoCraft`, `LightCraft`, `SoundCraft`, `DeckCraft` | Stored + Deflate `.mpack` reader AND writer (`build_mpack_bytes`, `pack_mpack_archive`), 11 store categories (`Backgrounds`, `Frames`, `TemplatesBlocks`), 7 host targets, SHA-256 verification, and `effectcraft` `movavi.inspectPack` + native RTTI inspector |
 
 ---
 
-## 6. End-to-End Pure-Rust FilmCraft Execution (`#![forbid(unsafe_code)]`)
+## 2. REA 6.10.1 + `ghidra-hopper-rs` v0.3.1 Static Binary Evidence Ledger
 
-- **Real-Time Linear-Light Movavi Video Effects (`filmcraft-project` + `filmcraft-render`)**:
-  - `vertical_backdrop` (*Vertical Video Backdrop*): 2-pass separable blur, radial vignette, drop shadow, and crisp foreground fit compositing (`movavi_fx.rs`).
-  - `highlight_conceal` (*Highlight & Conceal*): `Pixelate`, `Blur`, `Spotlight`, and `Outline` with animatable `Ellipse`/`Rectangle` masks.
-  - `capture_overlays` (*Screen Capture Overlays*): cursor halo, click ripples, tapered `Shaped Arrow`, numbered step badges, and keystroke HUD pill.
-- **Undoable Timeline & Preview Mutations (`filmcraft-engine/src/movavi_editor.rs`)**:
-  - `montage.build` mixes sequence audio, detects beats, arranges `V1` clips, inserts centered transitions, trims `A1`, and creates `V2` Essential Graphics intro/outro titles in one `s.edit("Montage Wizard", ...)` step.
-  - `edit.removeSilence` mixes sequence audio and ripple-slices all unlocked video/audio tracks across `KeepSegment` windows.
-  - `audio.detectBeats` and `clip.detectScenes` sample live sequence audio/video and place markers or split clips undoably; `movavi.clearPreviewCache` purges rendered preview files via `PreviewStore::delete(None)`.
-- **Lossless ISO-BMFF `tkhd` Rotation & H.264 `.mp4` Screen Capture Muxer**:
-  - `converter.losslessRotateMp4` (`patch_mp4_tkhd_rotation_bytes`) walks `moov -> trak -> tkhd` (v0 & v1) and patches the 3×3 fixed-point rotation matrix in-place with zero re-encoding.
-  - `recorder.encodeCaptureMp4` (`encode_capture_frames_h264_mp4`) burns `SCUtilCaptureOverlays`, converts RGBA8 -> BT.709 `YUV420p`, encodes H.264/AVC (`filmcraft-h264enc`), and muxes a fast-start `.mp4` (`filmcraft-isobmff`).
-- **Interactive 3-Tab Movavi Suite Studio Modal (`filmcraft-ui-egui/src/movavi_ui.rs`) & SoundCraft Movavi Audio Studio (`soundcraft-ui-egui/src/dialogs/ops_windows.rs`)**:
-  - `FilmCraft`: Accessible from `Sequence ▸ Movavi Quick Actions ▸ Movavi Suite Studio…` (`movavi.quick.openStudio`) or `--workflow` CLI flags with **Montage Wizard**, **SuperSpeed & Smart Fit**, and **Capture & Overlays** tabs, plus `movavi.importPack` (`.mpack` ZIP unpacking into Project Bins, Source Graphics, and `.cube` LUTs) and direct `file.open` / CLI support for `.mepx`, `.mepb`, and `.mepj`.
-  - `SoundCraft`: Accessible from `Window ▸ Movavi Audio Studio` (`window.movavi_studio`) or `--workflow movavi-denoise` / `--workflow voice-changer-beats` with **1-Click Denoise** (6 profiles), **Voice Changer** (7 presets), and **Beat & Silence Sync** tabs.
+All clean-room behavioral specifications, class hierarchies, and serialization schemas were derived from static analysis of official public Movavi trial PE32/PE32+ (`.dll`) and macOS Mach-O binaries using `rea-agents@6.10.1` and `ghidra-hopper-rs` (`v0.3.1`). Licensing, activation, and DRM modules were strictly excluded from inspection.
+
+| Module | REA SHA-256 Evidence ID (`ev_*`) | Key Exported / RTTI / Itanium Symbols & Clean-Room Architectural Findings |
+| --- | --- | --- |
+| `VE_EditorSerialization.dll` | `ev_ca3153a7c55883822682b3ef2cdd448c8e4ee6b666379d63f27ea7da7ac1941d` | `Movavi::Editor::Serialization::{ProjectArchive,ObjectGraphReader,ObjectGraphWriter}`; OID-referenced (`oid` / `ref`) XML & JSON graph (`MediaStorage`, `Timeline`, `VideoTrack`, `AudioTrack`, `TitleTrack`, `StickerClip`, `KeyframeCurve`), rational `frameRateN`/`frameRateD`, PKZIP `.mepb` bundle layout |
+| `VE_EditorModel.dll` | `ev_fe1eddc14b757295c6031b51b51b7fc5e10a83578e99782c48477c244acfef6df6f` | `ClipSpeed` (`scriptSpeed` up to `100.0x`), `ClipCrop`, `PanAndZoom`, `MotionTracker`, `AudioBeatMarker`, `PreCutTrimmer`, `EffectClipboard` |
+| `VE_EditorAnimations.dll` | `ev_f58f4128bd80331abeaa3064293e3f1201e89dd67539827778dbd4d133cdf1a5` | `AnimationKeyframe`, Bezier/ease-in-out transform curves (`position`, `scale`, `rotation`, `opacity`) mapped into FilmCraft `motion`/`opacity` keyframes |
+| `VE_EditorPackage.dll` | `ev_53b61795fa7c195e15c70ee707ebc2a4e4be0f03d67112bfec7ca5515f9c15ae` | `Package::InApp` `config_V4/config.json` & `config.json` reader, Stored + Deflate `.mpack` archive entries, localized title dictionary (`en`, `ko`, `de`, `ja`, ...) |
+| `VE_EffectsSpecial.dll` | `ev_bce18df1eb260e13ba334f27617b98440bab7f080db4227f06aa6b31275dd0bb` | `BackgroundRemover` (AI portrait/greenscreen matte), `VideoDenoiser` (chroma-preserving spatial luma bilateral denoise), `AutoTrackedCrop` (subject-saliency 9:16/1:1/4:5 reframing) |
+| `VE_FilmMaker.dll` | `ev_31f92b0ca9f02e21335e0ecfa3528c27f41f6d2f9ec8e5266aac36d2830bee28` | Montage Wizard theme templates, beat-aligned clip duration planner, Ken Burns zoom trajectories, intro/outro title cards, and soundtrack fade-in/out |
+| `EffectsOgl.dll` | `ev_7d6f61c545c029db3fac4a98e30fb6e19b9f08a67645d25a491064de1a3f8719` | 67 `Movavi::EffectsOgl::Effect*` classes (`EffectFixVertVideo`, `EffectBokehBlur`, `EffectTiltShift`, `EffectFlyingCamera`/camera shake, `EffectChromaticAberration`, `EffectGlitch`, `EffectVignette`, `EffectLUT3D`, `EffectPIPShape`, ...) and 43 `Transition*` classes mapped into FilmCraft & `VideoExtDllHost` |
+| `Effects.dll` | `ev_fbbed21f3704320f4f80d07304fd1b5b0fc963d326f8e879cce5d994564df00d` | CPU fallback `Movavi::Effects::IEffect` registry and parameter normalization ranges (`0.0..=1.0`) |
+| `Filters.dll` | `ev_aec5db824f580ed005d27dad77b434fe8c534e4b5b807b54770e36c7a2178d21` | `Core::IFilter` planar/packed frame pipeline, black-bar crop detector, and `AutoContrast`/`MagicEnhance` histogram stretch |
+| `FiltersOgl.dll` | `ev_b9d5809cbe856527fa0585c45f18121779dd51c9ac6a7a1fd76b93cf6ceece36` | OpenGL fragment-shader wrappers for color wheels, curves, and atmospheric light-leak blends |
+| `FiltersSpeex.dll` | `ev_9f0049f18124a865275da4bf8b715108d846246f9e7e17c29bc2fcdcbdd4e504` | Speech noise suppression, downward expander, and de-hum filter stages mirrored in SoundCraft `movavi_audio.rs` and `AudioDllHost` |
+| `LUTInt.dll` | `ev_aa8de670b6ca8c621e0ce395ebd4fa2d4e46a3dc5d04c0ffad2c0c5a7fca58bf` | `.cube` / `.3dl` tetrahedral & trilinear 3D LUT parser/interpolator integrated across FilmCraft, PhotoCraft, LightCraft, and EffectCraft |
+| `ASSWrapper.dll` | `ev_a6c24e7eac1039fbb6fcd068668538bc78b4a086913f0be2c72fddab42b6274c` | Word-timed karaoke subtitle styling (`KaraokeStyle`) and SubRip `.srt` cue export (`movavi.exportSrt`) |
+| `EncoderLossless.dll` | `ev_b6fba1d33b7802f8719155d5a6b06f49e4cb24d8b454bebb53fd5c5d085c1fc5` | SuperSpeed keyframe (`stss` sync-sample) GOP remuxing (`converter.superSpeedTrimMp4`) and SplitMovie multi-segment MP4 cutter (`converter.splitMovieMp4`) |
+| `SCCapture.dll` | `ev_bd406d12c82f9e034dfa9c1e203b3fb942aee6c9d89f8f7f6f03af508a9d7ba5` | Gecata 6 game HUD overlay (`FPS`, `GPU%`, `Mbps`), `DeferredCaptureController` ring-buffer replay, dual loopback + mic PCM capture |
+| `SCProject.dll` | `ev_4b94593f9874c8d726e7e45c59ab61a889a985f173b419267dcbc935cac4c499` | `FolderProject` & `RtmpStreamProject` capture session manifest with separate video + dual WAV audio stream descriptors |
+| `SCScheduler.dll` | `ev_e07be3f25b50968814bdc25b727cc0d49243a2a0668bb89b78c26cb51e88a4d5` | `DoesCaptureTimeIntersected` pairwise overlap detector and `maxDurationSec` enforcement (`recorder.validateSchedule`) |
+| `PDFCore.dll` | `ev_c3f673138d06f3bf375789b225e88bb54c5b48b372ac5c517302747f24f45373` | `UndoRedo::{NewPage,DeletePage,MovePages,Rotation,AddText,AddImage}Operation`, `IWatermarkAnnotation`, `SignatureWindow` (`pdfcraft-engine::pdfchef`) |
+| `PDFInterfaces.dll` | `ev_0ffc87c63d4b870d4f4f12ba3ab0886d84e24ea4e9cab0863f89bbd1e55018ee` | Document/page/annotation abstract interfaces and cross-platform macOS Mach-O Itanium `_ZN6Movavi3PDF...` parity (`PluginCategory::MovaviPdf`) |
+| `PDFMerger.dll` | `ev_e024bbc4107fbc7c19be34f36d4c536b18334a2f2acdee2b53ee235eef8d3a01` | Multi-document page concatenation (`pdfchef.merge`) and range extraction (`pdfchef.extractPages`) preserving page media boxes & rotations |
+| `ConvertWrappers.dll` | `ev_c82baa200a1dd7659d705bf8dad3f0ddc3e12443b5beb0c60b19ce25ebbaa321` | Device/social export profile presets, Smart Fit target-size bitrate solver, and batch Watch Folder dispatcher |
+| `ImageConverter.dll` | `ev_abb1d1c105ad940fe74dfbb74b0a519aad23fda564f5d671749681ee6e1c1725` | Lossless PNG/JPEG -> multi-page PDF builder (`pdfchef.imagesToPdf`) and DPI-configurable PDF page rasterizer (`pdfchef.pdfToImages`) |
+| `PresentationMode.dll` | `ev_9a1115afa2e4f23bf02f76b89e55a156f9de0d19da27790666d79b36773f46f3` | `PresentationController` full-screen `/PageMode /FullScreen` viewer state and ISO 32000-2 `/Trans` (`/Fade`, `/Push`, `/Wipe`, `/Dissolve`) + `/Dur` auto-advance dictionary writer |
 
 ---
 
-## 7. Mac (`macOS`), iPad (`iPadOS`), and Galaxy Tab (`Android`) Zero-DLL Deployment Architecture
+## 3. End-to-End Application Integration Highlights
 
-Windows `.dll` files and raw OS `dlopen` (`libloading`) cannot execute natively on **macOS (`aarch64-apple-darwin`)**, **iPadOS (`aarch64-apple-ios`, strict `W^X` App Store sandbox)**, or **Samsung Galaxy Tab (`aarch64-linux-android`, scoped storage)**. ArtCraft solves cross-platform deployment end-to-end with zero host `.dll` dependencies:
+### A. `Craft-Launcher` & `Craft-Extensions`
+- **All 14 Movavi Unlimited 2027 Products & 18 Quick Actions (`craft-launcher/crates/core/src/movavi.rs`)**:
+  - Adds `MovaviGecata`, `MovaviSplitMovie`, `MovaviPhotoBatch`, `MovaviPhotoManager`, and `MovaviPdfChef` alongside the core video/photo/audio products, plus the `DocumentsPdf` split-navigation category and local installation detector (`detected_local_movavi_installs()`).
+  - Universal File Router (`route_universal_file`) routes `.mepx`/`.mepb`/`.mepj`, `.mpack`, `.pdf`, media files, and Windows `.dll` / macOS `.dylib` / Linux `.so` Movavi & third-party plug-ins to their exact primary and companion ArtCraft hosts.
+- **Bidirectional `.mpack` Store & Builder (`craft-extensions/crates/{ext-core,ext-store}/src/movavi.rs`)**:
+  - Supports all 11 Movavi Effects Store categories (`Titles`, `Transitions`, `Stickers`, `Callouts`, `LUTs`, `IntroOutro`, `Audio`, `Overlays`, `Backgrounds`, `Frames`, `TemplatesBlocks`) across 7 Craft hosts (`filmcraft`, `effectcraft`, `photocraft`, `lightcraft`, `soundcraft`, `deckcraft`, `pdfcraft`).
+  - Builds both Stored (`build_mpack_bytes`) and Deflate-compressed (`pack_mpack_archive`, `write_mpack_file`) `.mpack` bundles with `config_V4/config.json` manifests (`to_config_v4_json_bytes`).
 
-1. **Cross-Platform Bundle & Apple Resource Fork Loader (`craft-native-plugin-host/src/bundle.rs`, synced across all 11 workspace `native_vm` hosts)**:
-   - **macOS CFBundle Directories**: Directly resolves primary Mach-O (`x86_64`, `arm64`, or Fat/Universal `0xCAFEBABE`) binaries, `Contents/Info.plist` (`CFBundleExecutable`), companion `Contents/Frameworks/*.dylib` / `*.framework`, and Apple Resource Fork **`Contents/Resources/*.rsrc` `PiPL`** descriptors across `*.plugin`, `*.bundle`, `*.vst3`, `*.clap`, `*.ofx.bundle`, `*.aex`, `*.prm`, `*.aip`, and `*.framework`.
-   - **Portable `.craftpkg` / `.zip` Single-File Plugin Packages**: Packs multi-DLL Windows plugins or macOS CFBundles into deterministic Stored ZIP (`.craftpkg`) archives (`manifest.json` + primary binary + `companions/` + `resources/*.rsrc`) via `pack_craftpkg` / `to_portable_bundle_bytes` and executes them in-memory on iPad, Galaxy Tab, macOS, and WebAssembly with zero `.dll` files on disk (`unpack_craftpkg_bytes` / `prepare_plugin_input`).
-   - **Automatic `.craftpkg` Project Embedding (`FilmCraft`, `EffectCraft`, `PhotoCraft`)**: Importing a multi-DLL plugin or directory bundle automatically embeds a self-contained `.craftpkg` payload inside `.fcproj` (`import_native_binary` + `pack_portable_native_plugin_if_needed`), while plugin scanners discover macOS `/Library/Audio/Plug-Ins`, `/Library/OFX/Plugins`, `/Library/Application Support/Adobe/Common/Plug-ins` and mobile `Documents/Plugins` roots.
-2. **Pure-Rust `MovaviModule` Video & Audio Execution Without Windows DLLs**:
-   - Projects referencing framework-bound Movavi `.dll`s (`EffectsOgl.dll`, `FiltersSpeex.dll`, `SCUtilCaptureOverlays.dll`, which depend on `Qt5Core.dll` / `opengl32.dll` on Windows) execute identically in 100% pure Safe Rust inside `VideoExtDllHost::render_filter` (`EffectFixVertVideo` 9:16 blurred backdrop, `EffectBokehBlur`, `EffectCensored` pixelate, `EffectAim` spotlight, `EffectGlitch` RGB scanline shift, `SCUtilCaptureOverlays` cursor halo) and `AudioDllHost::process_f32` (85 Hz rumble high-pass + adaptive downward noise expander + 2.8 kHz speech presence boost).
-3. **Zero-`dlopen` iPadOS / Android & Cross-OS Mac VM Fallback in `SoundCraft` (`soundcraft-clap-host` & `soundcraft-vst3-host`)**:
-   - `libloading`, `clap-sys`, `vst3`, and `mod ffi` are completely compiled out on `target_os = "ios"`, `target_os = "android"`, and `target_arch = "wasm32"`.
-   - `VmClapPlugin` (`clap-host/src/vm_host.rs`) and `VmVst3Plugin` (`vst3-host/src/vm_host.rs`) execute CLAP and VST3 plugins (including `.craftpkg` packages and byte buffers via `instantiate_from_bytes`) through the `#![forbid(unsafe_code)]` Zero-JIT `AudioDllHost` interpreter, and serve as an automatic fallback on macOS/Windows/Linux whenever native `dlopen` rejects a cross-OS binary or `.craftpkg` archive.
-4. **Tablet Touch & Stylus Host (`craft-tablet-host`) Across `FilmCraft`, `PhotoCraft`, `SoundCraft`, and `Craft-Launcher`**:
-   - **Platform Ergonomics (`TouchMetrics`)**: Automatically applies Apple HIG **`44pt`** minimum touch targets on iPadOS and Material 3 **`48dp`** targets on Galaxy Tab (`AndroidTablet`), safe-area insets (`SafeAreaInsets`), and user-configurable `Touch & Stylus Density` (`Auto` / `Desktop Compact` / `Tablet Touch (44pt / 48dp)`) in `Craft-Launcher` (`Settings ▸ Appearance`) and app toggles (`tablet.toggleTouchMode`).
-   - **Apple Pencil & Samsung S-Pen + Multi-Touch Gestures (`TabletGestureRecognizer`)**: Tracks pressure, tilt/altitude, hover, barrel/side-button erase, and a **280 ms palm-rejection window** while stylus contact is active, plus **2-finger quick tap -> Undo**, **3-finger quick tap -> Redo**, and 2-finger pinch-to-zoom / pan.
-   - **Mobile Scoped-Storage Byte Router (`classify_mobile_payload`)**: Ingests Files.app (iPadOS) and SAF Content URI (Android) byte drops (`DroppedFile::bytes`) directly in memory without desktop filesystem paths.
+### B. `FilmCraft` (Video Editor 2027 + Video Converter + SplitMovie + Screen Recorder + Gecata 6)
+- **Native Project Interchange (`filmcraft/crates/interchange/src/movavi.rs`)**:
+  - Reads plain XML/JSON `.mepx`/`.mepj` as well as PKZIP-compressed `.mepb`/`.mepx` bundles (`VE_EditorSerialization.dll` OID Object-Graph with `oid`/`ref` pointers, rational `frameRateN`/`frameRateD`, `scriptSpeed` up to `100x`, top-level `media` bin, clip `transform`/`crop`/`panZoom`/keyframes, 43 `EffectsOgl` `Transition*` mappings, `markers`, `captions`, and modular `blocks`), and exports self-contained PKZIP `.mepb` project bundles (`export_mepb_zip` / `movavi.exportProject`).
+- **Linear-Light Movavi 2027 Render Effects (`filmcraft/crates/render/src/movavi_fx.rs`)**:
+  - `vertical_backdrop`, `highlight_conceal`, `movavi_video_denoise`, `movavi_bg_remove`, `camera_shake`, `tilt_shift`, and upgraded `capture_overlays` (full printable ASCII `0x20..=0x7E` `glyph_5x7`, responsive Gecata telemetry HUD `paint_gecata_game_hud`, live vector annotations `paint_live_draw_shape`, and shaped Webcam PiP frames `paint_webcam_pip_frame`).
+- **4-Tab Movavi Suite Studio (`filmcraft/crates/ui-egui/src/movavi_ui.rs`)**:
+  - `0 = Montage & Blocks`, `1 = AI Tools 2027`, `2 = SuperSpeed & Smart Fit`, `3 = Capture & Gecata` with full Korean localization (`ko.tsv`) and `--workflow` CLI startup routing.
 
+### C. `PdfCraft` (PDFChef by Movavi)
+- **`pdfcraft/crates/engine/src/pdfchef.rs`**:
+  - Implements `execute_pdfchef_command` (`pdfchef.inspectModule`, `pdfchef.addPage`, `pdfchef.deletePage`, `pdfchef.movePages`, `pdfchef.rotatePages`, `pdfchef.addText`, `pdfchef.addImage`, `pdfchef.watermark`, `pdfchef.sign`, `pdfchef.presentationMode`, `pdfchef.merge`, `pdfchef.extractPages`, `pdfchef.imagesToPdf`, `pdfchef.pdfToImages`), backed by `pdfcraft_core` object editing, `hayro` rendering, and Zero-JIT PE/Mach-O `PDFCore` RTTI/Itanium inspection.
+  - Supports `--workflow pdfchef-{studio,merge,convert,sign,present}` directly via `PdfCraftApp::set_option`.
+
+### D. `PhotoCraft` & `LightCraft` (Photo Editor + Photo Batch + Photo Manager)
+- **`PhotoCraft` (`photocraft/crates/{algo,engine,ui-egui}`)**:
+  - Adds `photo.aiBackgroundSwap`, `photo.aiObjectRemove`, `photo.atmosphericEffect` (`LightLeaks`, `SunRays`, `Fog`, `BokehLights`, `FilmDust`), `photo.batchProcess` (Movavi Photo Batch), and `photo.importMovaviPack`, plus `SplitWipePreview` integration across all `filter.*`, `photo.*`, and `capture.*` dialogs and `--workflow photo-batch`.
+- **`LightCraft` (`lightcraft/crates/engine` & `apps/lightcraft`)**:
+  - Native `.mpack` support in `preset.import` (`PRESET_EXTS`) and `profile.import` (`lut_profiles.rs`) using `config.json` localized pack titles, plus `--workflow photo-manager` / `--workflow duplicates` / `--workflow develop` launch routing.
+
+### E. `SoundCraft`, `EffectCraft`, and `DeckCraft`
+- **`SoundCraft` (`soundcraft/crates/{engine,ui-egui}`)**:
+  - Unifies `"processed"` and `"processedClips"` response keys in `audio.movaviDenoise` and `audio.voiceChanger`, and adds `audio.applyBeatMarkers`, `audio.stripSilence` (single-undo dead-air ripple removal), and `audio.importMovaviPack`, surfaced interactively in Tab 2 (`Beat & Silence Sync`) of `Movavi Audio Studio`.
+- **`EffectCraft` (`effectcraft/crates/engine/src/cmd/movavi.rs` & `apps/effectcraft`)**:
+  - Adds `movavi.inspectPack` (Stored/Deflate `.mpack` asset classifier for `.cube` LUTs, GLSL/WGSL shaders, overlays, titles, audio, and cross-platform `Movavi::EffectsOgl::*` MSVC/Itanium symbols) and `--workflow inspect-extensions` / `--workflow movavi-effects`.
+- **`DeckCraft` (`deckcraft/crates/engine/src/cmd/movavi.rs` & `apps/deckcraft`)**:
+  - Adds `movavi.buildSlideshow` (single-undo BPM beat-timed title & photo chapter deck builder) and `--workflow movavi-slideshow` CLI startup routing.
+
+---
+
+## 4. Cross-Platform Zero-JIT Native Plug-in Host (`Windows`, `macOS`, `Linux`, `iPadOS`, `Android`, `WebAssembly`)
+
+Implemented in `craft-libs/crates/native-plugin-host/src/host_video_ext.rs` and synchronized across all 11 workspace `native_vm/host_video_ext.rs` copies:
+
+- **Dual ABI Demangling (MSVC PE32/PE32+ + Itanium Mach-O/ELF64)**:
+  - Inspects both Windows `.?AV` / `.?AU` MSVC RTTI descriptors and macOS/Linux/Android `_ZN6Movavi...` / `_ZTIN6Movavi...` Itanium C++ ABI symbols (up to 256 classes per binary), classifying `PluginCategory::MovaviModule`, `PluginCategory::MovaviEditor`, and `PluginCategory::MovaviPdf`.
+- **20+ Pure-Rust `EffectsOgl.dll` & `SCCapture.dll` Filter Families**:
+  - Framework-bound Movavi modules (`EffectsOgl.dll`, `VE_EffectsSpecial.dll`, `SCCapture.dll`, `FiltersSpeex.dll`, `PDFCore.dll`) execute identically on macOS, Linux, iPadOS (`W^X`), Galaxy Tab (`Android`), and WebAssembly with zero host `.dll` or `Qt5Core` dependencies, including `.craftpkg` portable bundle packaging and `craft-tablet-host` (`44pt` iPad / `48dp` Android touch density + Apple Pencil / S-Pen palm rejection).

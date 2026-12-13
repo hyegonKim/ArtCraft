@@ -16,6 +16,16 @@ fn desktop_clear_color_stays_opaque_with_a_modal_open() {
     }
 }
 
+#[test]
+fn photo_manager_workflow_maps_to_library_views() {
+    use lightcraft_ui_egui::state::ViewMode;
+    assert_eq!(launch::workflow_view("photo-manager"), Some(ViewMode::PhotoGrid));
+    assert_eq!(launch::workflow_view("movavi-photo-manager"), Some(ViewMode::PhotoGrid));
+    assert_eq!(launch::workflow_view("duplicates"), Some(ViewMode::Compare));
+    assert_eq!(launch::workflow_view("develop"), Some(ViewMode::Detail));
+    assert_eq!(launch::workflow_view("unknown-workflow"), None);
+}
+
 fn dir(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("lc-app-prefs-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);

@@ -36,6 +36,7 @@ pub mod media_pool;
 mod media_queue;
 pub mod media_watch;
 pub mod mixer;
+pub mod movavi_2027;
 pub mod movavi_converter;
 pub mod movavi_editor;
 pub mod movavi_recorder;

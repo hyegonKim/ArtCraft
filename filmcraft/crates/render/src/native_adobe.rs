@@ -156,15 +156,21 @@ pub fn is_frei0r_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     })
 }
 
-/// Whether `bytes` (or `file_hint`) identifies a VapourSynth R4 (`VapourSynthPluginInit2`) C/C++ video filter DLL.
+/// Whether `bytes` (or `file_hint`) identifies a VapourSynth R4 (`VapourSynthPluginInit2`),
+/// AviSynth+ (`AvisynthPluginInit3`), or Movavi C++ (`Movavi::*` / `EffectsOgl` / `Filters*`) video module.
 pub fn is_vapoursynth_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
     if let Ok(desc) = inspect_plugin_binary(bytes, file_hint) {
-        return desc.plugin_format == PluginFormat::VapourSynth
-            || desc.exported_symbols.iter().any(|s| s == "VapourSynthPluginInit2" || s == "_VapourSynthPluginInit2");
+        return matches!(desc.plugin_format, PluginFormat::VapourSynth | PluginFormat::MovaviModule)
+            || desc.exported_symbols.iter().any(|s| {
+                matches!(
+                    s.as_str(),
+                    "VapourSynthPluginInit2" | "_VapourSynthPluginInit2" | "AvisynthPluginInit3" | "_AvisynthPluginInit3"
+                )
+            });
     }
     file_hint.is_some_and(|h| {
         let lower = h.trim().to_ascii_lowercase();
-        lower.ends_with(".vpydll") || lower.contains("vapoursynth")
+        lower.ends_with(".vpydll") || lower.contains("vapoursynth") || lower.contains("effectsogl") || lower.contains("movavi")
     })
 }
 
@@ -351,14 +357,21 @@ fn inspect_vapoursynth_plugin(bytes: &[u8], file_hint: Option<&str>) -> Result<N
             }
         }
     }
+    let (category, ep_sym) = if sum.plugin_format == PluginFormat::MovaviModule {
+        ("Movavi C++ Plug-ins".to_string(), "Movavi::Core::IFilter".to_string())
+    } else if sum.module_category == "AviSynthPlus" {
+        ("AviSynth+ Plug-ins".to_string(), "AvisynthPluginInit3".to_string())
+    } else {
+        ("VapourSynth Plug-ins".to_string(), "VapourSynthPluginInit2".to_string())
+    };
     Ok(NativeAdobePluginSummary {
         name,
-        category: "VapourSynth Plug-ins".to_string(),
+        category,
         match_name: sum.identifier.clone(),
         kind: PluginKind::OpenFxVideo,
         arch: sum.arch,
         guest_os: sum.guest_os,
-        entrypoint_symbol: "VapourSynthPluginInit2".to_string(),
+        entrypoint_symbol: ep_sym,
         ui_params,
         ae_params: Vec::new(),
     })

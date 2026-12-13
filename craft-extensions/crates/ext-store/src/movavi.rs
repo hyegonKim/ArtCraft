@@ -10,12 +10,13 @@ use std::path::{Path, PathBuf};
 use craft_ext_core::cep::{CepError, ZxpInspection, inspect_zxp_bytes};
 use craft_ext_core::manifest::{FileEntry, Kind, MANIFEST_NAME, MAX_MANIFEST_BYTES, Manifest, ManifestError};
 use craft_ext_core::movavi::{
-    MAX_MOVAVI_MANIFEST_BYTES, MOVAVI_CONFIG_CANDIDATES, MovaviCategoryCounts, MovaviError, MovaviHostApp, MovaviPackageManifest,
-    infer_category_from_asset_path,
+    MAX_MOVAVI_MANIFEST_BYTES, MOVAVI_CONFIG_CANDIDATES, MOVAVI_CONFIG_V4_PATH, MovaviCategoryCounts, MovaviError, MovaviHostApp,
+    MovaviPackAssetItem, MovaviPackageManifest, infer_category_from_asset_path,
 };
 use craft_ext_core::path::{PathError, validate_all, validate_path};
 use sha2::{Digest, Sha256};
-use zip::ZipArchive;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::unpack::{Caps, MAX_ENTRIES};
 use crate::uxp::{CcxError, CcxPackage, inspect_ccx_archive};
@@ -279,9 +280,21 @@ fn refresh_inferred_hosts(manifest: &mut MovaviPackageManifest) {
     }
     let mut hosts = std::collections::BTreeSet::new();
     let c = &manifest.categories;
-    if c.titles > 0 || c.transitions > 0 || c.stickers > 0 || c.callouts > 0 || c.intro_outro > 0 || c.overlays > 0 {
+    if c.titles > 0
+        || c.transitions > 0
+        || c.stickers > 0
+        || c.callouts > 0
+        || c.intro_outro > 0
+        || c.overlays > 0
+        || c.backgrounds > 0
+        || c.frames > 0
+        || c.templates_blocks > 0
+    {
         hosts.insert(MovaviHostApp::FilmCraft);
         hosts.insert(MovaviHostApp::EffectCraft);
+    }
+    if c.templates_blocks > 0 {
+        hosts.insert(MovaviHostApp::DeckCraft);
     }
     if c.luts > 0 {
         hosts.insert(MovaviHostApp::FilmCraft);
@@ -295,6 +308,69 @@ fn refresh_inferred_hosts(manifest: &mut MovaviPackageManifest) {
     if !hosts.is_empty() {
         manifest.target_hosts = hosts.into_iter().collect();
     }
+}
+
+/// Pack a [`MovaviPackageManifest`], optional item descriptors, and payload files into a Deflate-compressed `.mpack` archive.
+pub fn pack_mpack_archive(
+    manifest: &MovaviPackageManifest,
+    items: &[MovaviPackAssetItem],
+    payload_files: &[(&str, &[u8])],
+    caps: Caps,
+) -> Result<Vec<u8>, MpackError> {
+    if payload_files.is_empty() {
+        return Err(MpackError::EmptyPayload);
+    }
+    if payload_files.len().saturating_add(1) > MAX_ENTRIES {
+        return Err(MpackError::TooManyEntries);
+    }
+    validate_all(payload_files.iter().map(|(p, _)| *p)).map_err(MpackError::BadPath)?;
+    let cfg_bytes = manifest.to_config_v4_json_bytes(items).map_err(MpackError::Manifest)?;
+
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    writer.start_file(MOVAVI_CONFIG_V4_PATH, opts).map_err(|_| MpackError::Write)?;
+    writer.write_all(&cfg_bytes).map_err(|_| MpackError::Write)?;
+
+    let limits = Kind::Resource.limits();
+    let mut total: u64 = 0;
+    for &(rel_path, data) in payload_files {
+        if rel_path.eq_ignore_ascii_case(MOVAVI_CONFIG_V4_PATH) {
+            continue;
+        }
+        let len = data.len() as u64;
+        if len > limits.max_file {
+            return Err(MpackError::FileTooBig);
+        }
+        total = total.saturating_add(len);
+        if total > limits.max_total {
+            return Err(MpackError::TotalTooBig);
+        }
+        writer.start_file(rel_path, opts).map_err(|_| MpackError::Write)?;
+        writer.write_all(data).map_err(|_| MpackError::Write)?;
+    }
+
+    let bytes = writer.finish().map_err(|_| MpackError::Write)?.into_inner();
+    let _ = inspect_mpack_archive(&bytes, caps)?;
+    Ok(bytes)
+}
+
+/// Pack and atomically write a validated `.mpack` archive to `dest`.
+pub fn write_mpack_file(
+    dest: &Path,
+    manifest: &MovaviPackageManifest,
+    items: &[MovaviPackAssetItem],
+    payload_files: &[(&str, &[u8])],
+    caps: Caps,
+) -> Result<MpackPackage, MpackError> {
+    let bytes = pack_mpack_archive(manifest, items, payload_files, caps)?;
+    let inspected = inspect_mpack_archive(&bytes, caps)?;
+    if let Some(parent) = dest.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|_| MpackError::Write)?;
+    }
+    fs::write(dest, &bytes).map_err(|_| MpackError::Write)?;
+    Ok(inspected)
 }
 
 /// Discover Movavi `.mpack` archives and unpacked `Package::InApp` (`config_V4/config.json`)
@@ -520,5 +596,50 @@ mod tests {
 
         let no_cfg = zip_of(&[("luts/only.cube", b"LUT")]);
         assert_eq!(inspect_mpack_archive(&no_cfg, Caps::default()), Err(MpackError::MissingConfig));
+    }
+
+    #[test]
+    fn writes_and_discovers_authored_deflated_mpack_archive() {
+        use craft_ext_core::movavi::MovaviEffectCategory;
+        use craft_ext_core::version::Version;
+        use std::collections::BTreeMap;
+
+        let mut categories = MovaviCategoryCounts::default();
+        categories.templates_blocks = 1;
+        categories.luts = 1;
+        let manifest = MovaviPackageManifest {
+            id: "com.movavi.store.authored_2027".to_string(),
+            title: "Authored 2027 Blocks Pack".to_string(),
+            localized_names: BTreeMap::from([("ko".to_string(), "2027 제작 블록 팩".to_string())]),
+            version: Version::new(27, 1, 0),
+            author: "ArtCraft Creator".to_string(),
+            description: "Exported from ArtCraft.".to_string(),
+            categories,
+            target_hosts: vec![MovaviHostApp::FilmCraft, MovaviHostApp::DeckCraft, MovaviHostApp::LightCraft],
+        };
+        let items = vec![MovaviPackAssetItem {
+            id: "block_intro".to_string(),
+            title: "Intro Block".to_string(),
+            category: MovaviEffectCategory::TemplatesBlocks,
+            asset_path: Some("blocks/intro.json".to_string()),
+            preview_path: None,
+            duration_ms: Some(3000),
+        }];
+        let temp = tempfile::tempdir().unwrap();
+        let out_file = temp.path().join("authored_2027.mpack");
+        let pkg = write_mpack_file(
+            &out_file,
+            &manifest,
+            &items,
+            &[("blocks/intro.json", br#"{"type":"Intro"}"#), ("luts/grade.cube", b"LUT_3D_SIZE 2\n")],
+            Caps::default(),
+        )
+        .unwrap();
+        assert_eq!(pkg.files.len(), 2);
+        assert_eq!(pkg.movavi_manifest.categories.templates_blocks, 1);
+
+        let discovered = discover_movavi_packages(temp.path(), Caps::default());
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].manifest.localized_title("ko"), "2027 제작 블록 팩");
     }
 }

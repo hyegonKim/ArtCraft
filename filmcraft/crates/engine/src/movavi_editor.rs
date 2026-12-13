@@ -36,7 +36,7 @@ fn query(id: &'static str, label: &'static str, params: &'static str, run: Run) 
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {
-    vec![
+    let mut cmds = vec![
         query("movavi.inspectPack", "Inspect Movavi Effect Pack", r#"{"json":str?,"path":str?,"base64":str?}"#, cmd_inspect_pack),
         spec("movavi.importPack", "Import Movavi Effect Pack (.mpack)…", &["File"], r#"{"path":str?,"base64":str?}"#, always, cmd_import_pack),
         spec("movavi.importProject", "Import Movavi Project (.mepx)…", &["File"], r#"{"path":str?,"data":str?}"#, always, cmd_import_project),
@@ -82,7 +82,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"clipWidth":n,"clipHeight":n,"seqWidth":n?,"seqHeight":n?}"#,
             cmd_aspect_mismatch,
         ),
-    ]
+    ];
+    cmds.extend(crate::movavi_2027::commands());
+    cmds
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1203,15 +1205,28 @@ fn cmd_import_pack(s: &mut Session, p: &Value) -> Result<Value> {
     let (manifest, entries) = extract_mpack_manifest_and_entries(s, p, CMD)?;
 
     let mut lut_files = Vec::new();
-    let luts_dir = s.prefs_path.as_ref().and_then(|pp| pp.parent()).map(|d| d.join("LUTs"));
+    let mut extracted_assets = Vec::new();
+    let base_dir = s.prefs_path.as_ref().and_then(|pp| pp.parent());
+    let luts_dir = base_dir.map(|d| d.join("LUTs"));
+    let pack_assets_dir = base_dir.map(|d| d.join("MovaviPacks").join(&manifest.pack_id));
     for ent in &entries {
-        if ent.name.to_ascii_lowercase().ends_with(".cube") {
-            let fname = ent.name.rsplit('/').next().unwrap_or(&ent.name).to_string();
+        let low = ent.name.to_ascii_lowercase();
+        let fname = ent.name.rsplit('/').next().unwrap_or(&ent.name).to_string();
+        if low.ends_with(".cube") || low.ends_with(".3dl") {
             if let Some(dir) = &luts_dir {
                 let dst = dir.join(&fname).to_string_lossy().into_owned();
                 let _ = s.services.write_file(&dst, &ent.data);
             }
             lut_files.push(fname);
+        } else if matches!(
+            std::path::Path::new(&low).extension().and_then(|e| e.to_str()),
+            Some("png" | "jpg" | "jpeg" | "webp" | "mp4" | "webm" | "mov" | "wav" | "mp3" | "ogg" | "flac")
+        ) {
+            if let Some(dir) = &pack_assets_dir {
+                let dst = dir.join(&fname).to_string_lossy().into_owned();
+                let _ = s.services.write_file(&dst, &ent.data);
+            }
+            extracted_assets.push(fname);
         }
     }
 
@@ -1225,7 +1240,12 @@ fn cmd_import_pack(s: &mut Session, p: &Value) -> Result<Value> {
         for item in &manifest.items {
             if matches!(
                 item.category,
-                MovaviStoreCategory::Titles | MovaviStoreCategory::Callouts | MovaviStoreCategory::Stickers | MovaviStoreCategory::IntroOutro
+                MovaviStoreCategory::Titles
+                    | MovaviStoreCategory::Callouts
+                    | MovaviStoreCategory::Stickers
+                    | MovaviStoreCategory::IntroOutro
+                    | MovaviStoreCategory::Frames
+                    | MovaviStoreCategory::TemplatesBlocks
             ) {
                 let mut layers =
                     vec![new_text_layer(&item.title, Vec2::new(f64::from(w) * 0.5, f64::from(h) * 0.5), (f64::from(h) * 0.065).clamp(24.0, 120.0))];
@@ -1257,6 +1277,8 @@ fn cmd_import_pack(s: &mut Session, p: &Value) -> Result<Value> {
         "graphicItems": created_ids.iter().map(|i| i.0).collect::<Vec<_>>(),
         "lutsFound": lut_files.len(),
         "lutFiles": lut_files,
+        "assetsExtracted": extracted_assets.len(),
+        "assetFiles": extracted_assets,
     }))
 }
 
@@ -1336,10 +1358,19 @@ fn cmd_export_project(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "movavi.exportProject";
     let seq_id: ItemId = s.state.active_sequence.ok_or(EngineError::NoSequence)?;
     let opts = ExportOptions { name: s.project.item(seq_id).map(|i| i.name.clone()), ..Default::default() };
-    let (bytes, _) = movavi::export(&s.project, Some(seq_id), &opts).map_err(|e| bad(CMD, e.to_string()))?;
+    let is_mepb = str_p(p, "format").is_some_and(|f| f.eq_ignore_ascii_case("mepb"))
+        || str_p(p, "path").is_some_and(|pt| pt.to_ascii_lowercase().ends_with(".mepb"));
+    let (bytes, _) = if is_mepb {
+        movavi::export_mepb_zip(&s.project, Some(seq_id), &opts).map_err(|e| bad(CMD, e.to_string()))?
+    } else {
+        movavi::export(&s.project, Some(seq_id), &opts).map_err(|e| bad(CMD, e.to_string()))?
+    };
     if let Some(path) = str_p(p, "path") {
         s.services.write_file(path, &bytes).map_err(|e| bad(CMD, format!("cannot write `{path}`: {e}")))?;
-        return Ok(json!({ "path": path, "bytes": bytes.len() }));
+        return Ok(json!({ "path": path, "bytes": bytes.len(), "bundledZip": is_mepb }));
+    }
+    if is_mepb {
+        return Ok(json!({ "bytes": bytes.len(), "bundledZip": true }));
     }
     let text = String::from_utf8_lossy(&bytes).into_owned();
     Ok(json!({ "bytes": bytes.len(), "mepx": text }))
@@ -1349,7 +1380,7 @@ fn cmd_montage_themes(_: &mut Session, _: &Value) -> Result<Value> {
     serde_json::to_value(montage_themes()).map_err(|e| EngineError::Other(e.to_string()))
 }
 
-fn extract_sequence_mono_pcm(s: &Session) -> (Vec<f32>, u32) {
+pub(crate) fn extract_sequence_mono_pcm(s: &Session) -> (Vec<f32>, u32) {
     let Some(seq) = s.active_sequence() else {
         return (Vec::new(), 48_000);
     };
@@ -1436,6 +1467,66 @@ fn cmd_montage_build(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(out)
 }
 
+fn apply_montage_theme_grade_and_pan(it: &mut TrackItem, theme: MontageTheme) {
+    use filmcraft_project::{Keyframe, Param, ParamValue};
+    let (look_idx, contrast, sat) = match theme {
+        MontageTheme::Travel => (1u32, 12.0, 112.0),
+        MontageTheme::Family => (2, 6.0, 108.0),
+        MontageTheme::Action => (4, 24.0, 116.0),
+        MontageTheme::Vlog => (0, 8.0, 106.0),
+        MontageTheme::Cinematic => (1, 18.0, 96.0),
+        MontageTheme::Minimal => (5, 4.0, 94.0),
+        MontageTheme::Retro => (5, 10.0, 92.0),
+        MontageTheme::Birthday => (7, 12.0, 120.0),
+        MontageTheme::Corporate => (3, 10.0, 100.0),
+        MontageTheme::MusicBeat => (8, 20.0, 118.0),
+    };
+    if it.effect("lumetri").is_none()
+        && let Some(def) = filmcraft_project::find_effect("lumetri")
+    {
+        let mut lum = def.instance();
+        lum.params.insert("look".into(), Param::new(ParamValue::Choice(look_idx)));
+        lum.params.insert("contrast".into(), Param::new(ParamValue::Float(contrast)));
+        lum.params.insert("saturation".into(), Param::new(ParamValue::Float(sat)));
+        let pos = it.effects.iter().position(|e| e.def().is_some_and(|d| d.intrinsic)).unwrap_or(it.effects.len());
+        it.effects.insert(pos, lum);
+    }
+    let dur = it.duration;
+    if let Some(mot) = it.effect_mut("motion") {
+        let kfs = vec![Keyframe::new(Tick::ZERO, ParamValue::Float(100.0)), Keyframe::new(dur, ParamValue::Float(107.0))];
+        mot.params.insert("scale".into(), Param { value: ParamValue::Float(100.0), keyframes: kfs });
+    }
+}
+
+fn apply_montage_music_fades(a1: &mut Track, plan: &MontagePlan, rate: FrameRate) {
+    use filmcraft_project::{Keyframe, Param, ParamValue};
+    let fd = rate.frame_duration();
+    let fade_in = rate.snap_nearest(Tick::from_seconds_f64(plan.music_fade_in_sec)).max(Tick::ZERO);
+    let fade_out = rate.snap_nearest(Tick::from_seconds_f64(plan.music_fade_out_sec)).max(Tick::ZERO);
+    for it in &mut a1.items {
+        let dur = it.duration;
+        if dur <= Tick(fd.0.saturating_mul(2)) {
+            continue;
+        }
+        let mut kfs = Vec::new();
+        if fade_in > Tick::ZERO {
+            kfs.push(Keyframe::new(Tick::ZERO, ParamValue::Float(-48.0)));
+            kfs.push(Keyframe::new(fade_in.min(Tick(dur.0 / 2)), ParamValue::Float(0.0)));
+        }
+        if fade_out > Tick::ZERO && dur > fade_out {
+            kfs.push(Keyframe::new(dur - fade_out, ParamValue::Float(0.0)));
+            kfs.push(Keyframe::new(dur, ParamValue::Float(-48.0)));
+        }
+        if !kfs.is_empty()
+            && let Some(vol) = it.effect_mut("volume")
+        {
+            kfs.sort_by_key(|k| k.time);
+            kfs.dedup_by_key(|k| k.time);
+            vol.params.insert("level".into(), Param { value: ParamValue::Float(0.0), keyframes: kfs });
+        }
+    }
+}
+
 fn apply_montage_plan_to_sequence(s: &mut Session, seq_id: ItemId, plan: &MontagePlan) -> Result<(usize, usize)> {
     s.edit("Montage Wizard", |proj, _| {
         let (w, h, rate) = {
@@ -1482,6 +1573,7 @@ fn apply_montage_plan_to_sequence(s: &mut Session, seq_id: ItemId, plan: &Montag
                 it.start = rate.snap(Tick::from_seconds_f64(slot.timeline_start_sec));
                 it.duration = rate.snap_nearest(Tick::from_seconds_f64(slot.duration_sec)).max(fd);
                 it.source_in = rate.snap(Tick::from_seconds_f64(slot.source_in_sec)).max(Tick::ZERO);
+                apply_montage_theme_grade_and_pan(it, plan.theme.theme);
             }
             v1.sort();
             v1.transitions.clear();
@@ -1526,6 +1618,7 @@ fn apply_montage_plan_to_sequence(s: &mut Session, seq_id: ItemId, plan: &Montag
                 true
             });
             a1.transitions.clear();
+            apply_montage_music_fades(a1, plan, rate);
         }
 
         let titles_added = title_items.len();

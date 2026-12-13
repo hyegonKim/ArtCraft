@@ -21,7 +21,8 @@ use artcraft_launcher_core::creative_hub::{
 };
 use artcraft_launcher_core::mcp_config::{McpConfigFormat, mcp_config};
 use artcraft_launcher_core::movavi::{
-    AUTO_FAVORITE_PROMPT, CreatorHubCategory, MOVAVI_SUITE_27_PRODUCTS, QuickActionSpec, filter_quick_actions, route_universal_file,
+    AUTO_FAVORITE_PROMPT, CreatorHubCategory, MOVAVI_INSTALL_PROBES, MOVAVI_SUITE_27_PALETTE, MOVAVI_SUITE_27_PRODUCTS, MovaviProductSpec,
+    QuickActionSpec, filter_quick_actions, match_installed_movavi_paths, route_universal_file,
 };
 use egui::{Color32, CornerRadius, FontFamily, FontId, RichText, Sense, Stroke, Ui, vec2};
 
@@ -1021,11 +1022,45 @@ impl LauncherUi {
         close_dialog
     }
 
-    /// Tab 5 (`Quick Actions`): Movavi Suite 27 Split-Category Filter, Task-First Quick Action
-    /// Cards, `MigrateFavoritesCards` auto-favorites tracker, and 1:1 Counterpart Matrix.
+    /// Tab 5 (`Quick Actions`): Movavi Suite 27 / Unlimited 2027 Split-Category Filter,
+    /// `#191B23` / `#222532` / `#0090FF` Creator Hub Palette, OS Movavi Installation Scanner,
+    /// Task-First Quick Action Cards, `MigrateFavoritesCards` auto-favorites tracker, and 14-app Matrix.
     fn hub_quick_actions_tab(&mut self, ui: &mut Ui, state: &mut CreativeHubState) -> bool {
         let t = Tokens::get(ui.ctx());
         let mut close_dialog = false;
+
+        let pal = MOVAVI_SUITE_27_PALETTE;
+        let banner_bg = if t.dark { Color32::from_rgb(pal.main_canvas[0], pal.main_canvas[1], pal.main_canvas[2]) } else { t.sunken };
+        let accent_c = Color32::from_rgb(pal.electric_accent[0], pal.electric_accent[1], pal.electric_accent[2]);
+        let link_c = Color32::from_rgb(pal.link_highlight[0], pal.link_highlight[1], pal.link_highlight[2]);
+        let muted_c = if t.dark { Color32::from_rgb(pal.muted_text[0], pal.muted_text[1], pal.muted_text[2]) } else { t.muted };
+
+        egui::Frame::new()
+            .fill(banner_bg)
+            .stroke(Stroke::new(1.0, crate::theme::tint(accent_c, if t.dark { 0.48 } else { 0.30 })))
+            .inner_margin(egui::Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Movavi Suite 27 · Unlimited 2027 Creator Hub").size(13.0).family(theme::medium()).color(if t.dark {
+                        link_c
+                    } else {
+                        t.ink_strong
+                    }));
+                    widgets::badge(ui, "14 Apps", accent_c);
+                    widgets::badge(ui, "18 Workflows", accent_c);
+                    let detected = detected_local_movavi_installs();
+                    if !detected.is_empty() {
+                        widgets::badge(ui, &format!("{} Local Movavi Install(s) Detected", detected.len()), link_c);
+                    }
+                    ui.label(
+                        RichText::new("Templates & Blocks · Auto-Subtitles · Gecata Game Capture · SplitMovie · PDFChef · .mpack v4")
+                            .size(11.5)
+                            .color(muted_c),
+                    );
+                });
+            });
+        ui.add_space(8.0);
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
@@ -1052,7 +1087,7 @@ impl LauncherUi {
             }
         });
 
-        sheet::panel(ui, "Movavi Suite 27 Counterpart Matrix", |ui| {
+        sheet::panel(ui, "Movavi Suite 27 & Unlimited 2027 Counterpart Matrix (14 Products)", |ui| {
             for prod in &MOVAVI_SUITE_27_PRODUCTS {
                 close_dialog |= self.render_movavi_counterpart_row(ui, &t, prod);
                 ui.add_space(8.0);
@@ -1097,8 +1132,11 @@ impl LauncherUi {
         let installed = self.is_installed(app.id);
         let starred = self.settings.favorites_hub.is_favorite_action(spec.id);
         let launches = self.settings.favorites_hub.action_launch_count(spec.id);
+        let pal = MOVAVI_SUITE_27_PALETTE;
+        let card_fill = if t.dark { Color32::from_rgb(pal.card_surface[0], pal.card_surface[1], pal.card_surface[2]) } else { t.sunken };
+        let sub_color = if t.dark { Color32::from_rgb(pal.muted_text[0], pal.muted_text[1], pal.muted_text[2]) } else { t.muted };
 
-        egui::Frame::new().fill(t.sunken).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(card_fill).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 if let Some(icon) = crate::icons::app(app.id) {
@@ -1115,13 +1153,17 @@ impl LauncherUi {
                             widgets::badge(ui, &format!("{launches}x"), t.faint);
                         }
                     });
-                    ui.label(RichText::new(spec.subtitle).size(12.0).color(t.muted));
+                    ui.label(RichText::new(spec.subtitle).size(12.0).color(sub_color));
                     ui.label(RichText::new(spec.movavi_origin).size(11.0).color(t.faint));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let star_tip = format!("{}: {}", spec.title, if starred { tl!("Unpin") } else { tl!("Pin to top") });
                     let glyph = if starred { widgets::Glyph::StarFilled } else { widgets::Glyph::StarOutline };
-                    let star_c = if starred { t.accent_ink } else { t.faint };
+                    let star_c = if starred {
+                        Color32::from_rgb(pal.electric_accent[0], pal.electric_accent[1], pal.electric_accent[2])
+                    } else {
+                        t.faint
+                    };
                     if widgets::inline_colored_glyph_button(ui, glyph, star_c, &star_tip).clicked() {
                         self.settings.favorites_hub.toggle_favorite_action(spec.id);
                     }
@@ -1150,14 +1192,17 @@ impl LauncherUi {
         close_dialog
     }
 
-    fn render_movavi_counterpart_row(&mut self, ui: &mut Ui, t: &Tokens, prod: &artcraft_launcher_core::movavi::MovaviProductSpec) -> bool {
+    fn render_movavi_counterpart_row(&mut self, ui: &mut Ui, t: &Tokens, prod: &MovaviProductSpec) -> bool {
         let app_opt = artcraft_launcher_core::CraftApp::by_id(prod.primary_app_id);
         let is_launcher = prod.primary_app_id == artcraft_launcher_core::catalog::LAUNCHER_ID;
         if !is_launcher && app_opt.is_none() {
             return false;
         }
+        let pal = MOVAVI_SUITE_27_PALETTE;
+        let card_fill = if t.dark { Color32::from_rgb(pal.card_surface[0], pal.card_surface[1], pal.card_surface[2]) } else { t.sunken };
+        let local_hit = detected_local_movavi_installs().iter().any(|(id, _)| *id == prod.id);
         let mut close_dialog = false;
-        egui::Frame::new().fill(t.sunken).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+        egui::Frame::new().fill(card_fill).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let icon_src = app_opt.and_then(|a| crate::icons::app(a.id)).unwrap_or_else(crate::icons::artcraft_mark);
@@ -1174,6 +1219,13 @@ impl LauncherUi {
                         );
                         let badge_ink = app_opt.map_or(t.accent_ink, |a| t.app_ink(a));
                         widgets::badge(ui, prod.primary_artcraft_name, badge_ink);
+                        if local_hit {
+                            widgets::badge(
+                                ui,
+                                "Installed on Host",
+                                Color32::from_rgb(pal.link_highlight[0], pal.link_highlight[1], pal.link_highlight[2]),
+                            );
+                        }
                         for ext in prod.supported_extensions.iter().take(6) {
                             widgets::badge(ui, ext, t.muted);
                         }
@@ -1201,6 +1253,52 @@ impl LauncherUi {
             });
         });
         close_dialog
+    }
+}
+
+fn detected_local_movavi_installs() -> &'static [(artcraft_launcher_core::movavi::MovaviProductId, String)] {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static DETECTED: OnceLock<Vec<(artcraft_launcher_core::movavi::MovaviProductId, String)>> = OnceLock::new();
+        DETECTED.get_or_init(|| {
+            use std::path::PathBuf;
+            let mut roots: Vec<PathBuf> = Vec::new();
+            for var in ["APPDATA", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
+                if let Some(v) = std::env::var_os(var) {
+                    roots.push(PathBuf::from(v));
+                }
+            }
+            #[cfg(target_os = "macos")]
+            {
+                roots.push(PathBuf::from("/Applications"));
+                if let Some(home) = std::env::var_os("HOME") {
+                    roots.push(PathBuf::from(home).join("Applications"));
+                }
+            }
+            let mut found_paths = Vec::new();
+            for root in &roots {
+                for probe in &MOVAVI_INSTALL_PROBES {
+                    for rel in probe.windows_rel_exes {
+                        let candidate = root.join(rel.replace('\\', std::path::MAIN_SEPARATOR_STR));
+                        if candidate.is_file() {
+                            found_paths.push(candidate.to_string_lossy().into_owned());
+                        }
+                    }
+                    for bundle in probe.macos_bundles {
+                        let candidate = root.join(bundle);
+                        if candidate.exists() {
+                            found_paths.push(candidate.to_string_lossy().into_owned());
+                        }
+                    }
+                }
+            }
+            match_installed_movavi_paths(&found_paths)
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (&MOVAVI_INSTALL_PROBES, match_installed_movavi_paths);
+        &[]
     }
 }
 

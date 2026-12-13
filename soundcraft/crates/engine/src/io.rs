@@ -242,6 +242,12 @@ pub(crate) fn read_bounded_file(path: &Path, max_bytes: usize) -> Option<Vec<u8>
     Some(data)
 }
 
+/// Returns `true` when `dir` is inside the automation read root and is a directory on disk.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_checked_dir(dir: &Path) -> bool {
+    crate::file_access::check_read(dir).is_ok() && std::fs::metadata(dir).is_ok_and(|m| m.is_dir())
+}
+
 /// The file a path stored in the session file `session` refers to, or why it is not opened.
 ///
 /// Every path a session names (audio sources, movies) goes through here before it reaches the

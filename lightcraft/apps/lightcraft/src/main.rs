@@ -240,11 +240,13 @@ fn main() -> eframe::Result {
     let mut seed_demo = true;
     let mut in_memory = false;
     let mut library_dir: Option<std::path::PathBuf> = None;
+    let mut workflow: Option<String> = None;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => control_port = control_port_from("--control", Some(args.next().unwrap_or_default())),
             "--library" => library_dir = args.next().map(std::path::PathBuf::from),
+            "--workflow" => workflow = args.next(),
             "--no-demo" => seed_demo = false,
             "--memory" | "--demo" => in_memory = true,
             "--version" => {
@@ -254,6 +256,9 @@ fn main() -> eframe::Result {
             "-h" | "--help" => {
                 print!("{HELP}");
                 return Ok(());
+            }
+            o if o.starts_with("--workflow=") => {
+                workflow = o.strip_prefix("--workflow=").map(str::to_string);
             }
             o if o.starts_with("--") => {
                 eprintln!("lightcraft: unknown option `{o}`\n\n{HELP}");
@@ -428,6 +433,9 @@ fn main() -> eframe::Result {
                         log::warn!("import at launch: {e}");
                     }
                     app.ui.view = lightcraft_ui_egui::state::ViewMode::PhotoGrid;
+                }
+                if let Some(view) = workflow.as_deref().and_then(launch::workflow_view) {
+                    app.ui.view = view;
                 }
                 // native menu bar generated from the command registry (macOS; elsewhere the menus are
                 // drawn in the window's top bar). LIGHTCRAFT_NO_NATIVE_MENU=1 keeps the in-window menus.

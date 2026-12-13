@@ -201,7 +201,11 @@ pub(crate) fn reserved_height(f: &Map<String, Value>) -> f32 {
 /// checkbox, as in Photoshop. Image › Rotation › Arbitrary and the adjustment dialogs keep only
 /// the on-canvas preview, and Select and Mask has its own view.
 fn shows(f: &Map<String, Value>) -> bool {
-    f.contains_key("__preview") && !crate::select_mask_view::owns(f) && f.get("__command").and_then(Value::as_str).is_some_and(|c| c.starts_with("filter."))
+    f.contains_key("__preview")
+        && !crate::select_mask_view::owns(f)
+        && f.get("__command")
+            .and_then(Value::as_str)
+            .is_some_and(|c| c.starts_with("filter.") || c.starts_with("photo.") || c.starts_with("capture."))
 }
 
 /// The next zoom level up or down from `zoom`, clamped to [`ZOOM_STEPS`]' ends.

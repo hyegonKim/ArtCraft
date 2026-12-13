@@ -246,4 +246,19 @@ mod repeated_file_tests {
         assert!(app.view_defaults.continuous);
         std::fs::remove_file(path).unwrap();
     }
+
+    #[test]
+    fn pdfchef_workflow_flag_sets_workspace_mode() {
+        let args = Arguments::parse(["--workflow", "pdfchef-studio"].into_iter().map(str::to_owned));
+        assert!(!args.may_hand_off());
+        let mut app = PdfCraftApp::new();
+        for (k, v) in &args.options {
+            assert!(app.set_option(k, v).is_ok());
+        }
+        assert_eq!(app.mode, pdfcraft_ui_egui::Mode::Edit);
+        assert!(app.set_option("workflow", "pdfchef-sign").is_ok());
+        assert_eq!(app.mode, pdfcraft_ui_egui::Mode::Sign);
+        assert!(app.set_option("workflow", "pdfchef-convert").is_ok());
+        assert_eq!(app.mode, pdfcraft_ui_egui::Mode::Convert);
+    }
 }

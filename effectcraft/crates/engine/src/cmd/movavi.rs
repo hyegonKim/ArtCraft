@@ -1,0 +1,430 @@
+//! Movavi Effects Store `.mpack` archive & cross-platform `EffectsOgl` / `VE_Editor*` extension
+//! inspector commands for EffectCraft (`movavi.inspectPack`).
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+use super::{CommandSpec, bad, str_p};
+use crate::{Result, Session, query};
+
+const MAX_PACK_BYTES: u64 = 256 << 20;
+const MAX_ENTRY_BYTES: usize = 64 << 20;
+const MAX_TOTAL_UNPACKED: usize = 256 << 20;
+
+pub fn specs() -> Vec<CommandSpec> {
+    vec![query!(
+        "movavi.inspectPack",
+        "Inspect Movavi Pack",
+        "{path? | base64?, fileName?}",
+        inspect_pack
+    )]
+}
+
+fn inspect_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.inspectPack";
+    let (file_name, bytes) = if let Some(b64) = str_p(p, "base64").map(str::trim).filter(|v| !v.is_empty()) {
+        let data = decode_base64(b64).ok_or_else(|| bad(CMD, "invalid base64 payload"))?;
+        let name = str_p(p, "fileName").unwrap_or("bundle.mpack").to_string();
+        (name, data)
+    } else if let Some(path) = str_p(p, "path").map(str::trim).filter(|v| !v.is_empty()) {
+        let data = s.services.read_file_bounded(path, MAX_PACK_BYTES).map_err(|e| bad(CMD, format!("{path}: {e}")))?;
+        let name = str_p(p, "fileName")
+            .map(str::to_string)
+            .or_else(|| Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| path.to_string());
+        (name, data)
+    } else {
+        return Err(bad(CMD, "provide `path` or `base64`"));
+    };
+
+    if is_native_binary(&bytes) {
+        let symbols = scan_movavi_native_symbols(&bytes);
+        return Ok(json!({
+            "kind": "nativeModule",
+            "fileName": file_name,
+            "byteLen": bytes.len(),
+            "movaviSymbols": symbols,
+            "isMovaviPlugin": !symbols.is_empty(),
+        }));
+    }
+
+    let entries = read_pkzip(&bytes).map_err(|e| bad(CMD, e))?;
+    let mut config_val: Option<Value> = None;
+    let mut luts = Vec::new();
+    let mut shaders = Vec::new();
+    let mut overlays = Vec::new();
+    let mut titles = Vec::new();
+    let mut audio = Vec::new();
+    let mut native_symbols = Vec::new();
+
+    for (entry_path, data) in &entries {
+        let lower = entry_path.to_ascii_lowercase();
+        if (lower == "config.json" || lower.ends_with("/config.json")) && config_val.is_none() {
+            config_val = serde_json::from_slice(data).ok();
+            continue;
+        }
+        let ext = Path::new(&lower).extension().and_then(|e| e.to_str()).unwrap_or_default();
+        match ext {
+            "cube" | "3dl" => luts.push(entry_path.clone()),
+            "frag" | "vert" | "glsl" | "wgsl" => shaders.push(entry_path.clone()),
+            "png" | "webp" | "jpg" | "jpeg" | "gif" | "mp4" | "mov" | "webm" => overlays.push(entry_path.clone()),
+            "ass" | "srt" | "vtt" | "mepx" | "json" => titles.push(entry_path.clone()),
+            "wav" | "mp3" | "ogg" | "flac" | "m4a" => audio.push(entry_path.clone()),
+            "dll" | "dylib" | "so" => {
+                for sym in scan_movavi_native_symbols(data) {
+                    if !native_symbols.contains(&sym) {
+                        native_symbols.push(sym);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let pack_id = config_val
+        .as_ref()
+        .and_then(|c| c.get("id").or_else(|| c.get("packId")).and_then(Value::as_str))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            Path::new(&file_name).file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "movavi-pack".into())
+        });
+    let title = config_val
+        .as_ref()
+        .and_then(|c| c.get("title").or_else(|| c.get("name")))
+        .and_then(extract_localized_title)
+        .unwrap_or_else(|| pack_id.clone());
+    let category = config_val
+        .as_ref()
+        .and_then(|c| c.get("category").or_else(|| c.get("type")).and_then(Value::as_str))
+        .unwrap_or(if !luts.is_empty() {
+            "luts"
+        } else if !shaders.is_empty() {
+            "effects"
+        } else if !overlays.is_empty() {
+            "stickers"
+        } else {
+            "bundle"
+        });
+    let version = config_val.as_ref().and_then(|c| c.get("version").and_then(Value::as_u64)).unwrap_or(4);
+
+    Ok(json!({
+        "kind": "mpack",
+        "fileName": file_name,
+        "id": pack_id,
+        "title": title,
+        "category": category,
+        "version": version,
+        "entryCount": entries.len(),
+        "luts": luts,
+        "shaders": shaders,
+        "overlays": overlays,
+        "titles": titles,
+        "audio": audio,
+        "movaviSymbols": native_symbols,
+    }))
+}
+
+fn extract_localized_title(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(s.to_string());
+    }
+    let obj = v.as_object()?;
+    for key in ["en", "en_US", "ko", "default"] {
+        if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            return Some(s.to_string());
+        }
+    }
+    obj.values().find_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+}
+
+fn is_native_binary(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"MZ")
+        || bytes.starts_with(b"\x7fELF")
+        || matches!(
+            bytes.get(..4),
+            Some(
+                [0xfe, 0xed, 0xfa, 0xce]
+                    | [0xce, 0xfa, 0xed, 0xfe]
+                    | [0xfe, 0xed, 0xfa, 0xcf]
+                    | [0xcf, 0xfa, 0xed, 0xfe]
+                    | [0xca, 0xfe, 0xba, 0xbe]
+            )
+        )
+}
+
+fn scan_movavi_native_symbols(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() && out.len() < 128 {
+        if bytes[i..].starts_with(b".?AV") || bytes[i..].starts_with(b".?AU") {
+            let start = i + 4;
+            let end = bytes[start..]
+                .iter()
+                .position(|&b| b == 0 || !(0x20..=0x7e).contains(&b))
+                .map_or(bytes.len(), |p| start + p);
+            if let Ok(raw) = std::str::from_utf8(&bytes[start..end])
+                && raw.contains("Movavi")
+            {
+                let parts: Vec<&str> = raw.trim_end_matches('@').split('@').filter(|s| !s.is_empty()).collect();
+                if !parts.is_empty() {
+                    let demangled = parts.into_iter().rev().collect::<Vec<_>>().join("::");
+                    if !out.contains(&demangled) {
+                        out.push(demangled);
+                    }
+                }
+            }
+            i = end.saturating_add(1);
+            continue;
+        }
+        if bytes[i..].starts_with(b"_ZN6Movavi") || bytes[i..].starts_with(b"_ZTIN6Movavi") {
+            let end = bytes[i..]
+                .iter()
+                .position(|&b| b == 0 || !(b.is_ascii_alphanumeric() || b == b'_'))
+                .map_or(bytes.len(), |p| i + p);
+            if let Ok(sym) = std::str::from_utf8(&bytes[i..end])
+                && let Some(demangled) = demangle_itanium_movavi(sym)
+                && !out.contains(&demangled)
+            {
+                out.push(demangled);
+            }
+            i = end.saturating_add(1);
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn demangle_itanium_movavi(sym: &str) -> Option<String> {
+    let mut rest = sym.strip_prefix("_ZN").or_else(|| sym.strip_prefix("_ZTIN"))?;
+    let mut parts = Vec::new();
+    while !rest.is_empty() && !rest.starts_with('E') {
+        let digits_len = rest.bytes().take_while(u8::is_ascii_digit).count();
+        if digits_len == 0 {
+            break;
+        }
+        let seg_len: usize = rest.get(..digits_len)?.parse().ok()?;
+        let after = rest.get(digits_len..)?;
+        let seg = after.get(..seg_len)?;
+        parts.push(seg);
+        rest = after.get(seg_len..)?;
+    }
+    (!parts.is_empty()).then(|| parts.join("::"))
+}
+
+fn read_pkzip(bytes: &[u8]) -> std::result::Result<Vec<(String, Vec<u8>)>, String> {
+    let u16_at = |o: usize| bytes.get(o..o.checked_add(2)?).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
+    let u32_at = |o: usize| bytes.get(o..o.checked_add(4)?).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let tail = bytes.len().saturating_sub(65_557);
+    let eocd = (tail..=bytes.len().saturating_sub(22))
+        .rev()
+        .find(|&i| bytes.get(i..i + 4) == Some(b"PK\x05\x06"))
+        .ok_or_else(|| "not a PKZIP / .mpack archive".to_string())?;
+    let count = u16_at(eocd + 10).ok_or_else(|| "truncated central directory header".to_string())?;
+    let mut at = u32_at(eocd + 16).ok_or_else(|| "truncated central directory offset".to_string())?;
+    let mut total = 0usize;
+    let mut out = Vec::new();
+
+    for _ in 0..count {
+        if bytes.get(at..at.saturating_add(4)) != Some(b"PK\x01\x02") {
+            return Err("corrupt PKZIP central directory entry".into());
+        }
+        let method = u16_at(at + 10).ok_or_else(|| "truncated entry".to_string())?;
+        let comp_len = u32_at(at + 20).ok_or_else(|| "truncated entry".to_string())?;
+        let name_len = u16_at(at + 28).ok_or_else(|| "truncated entry".to_string())?;
+        let extra_len = u16_at(at + 30).ok_or_else(|| "truncated entry".to_string())?;
+        let comment_len = u16_at(at + 32).ok_or_else(|| "truncated entry".to_string())?;
+        let local_off = u32_at(at + 42).ok_or_else(|| "truncated entry".to_string())?;
+        let name_end = at.checked_add(46).and_then(|x| x.checked_add(name_len)).ok_or_else(|| "bad zip offset".to_string())?;
+        let name = String::from_utf8_lossy(bytes.get(at + 46..name_end).ok_or_else(|| "truncated entry name".to_string())?)
+            .replace('\\', "/");
+        at = name_end
+            .checked_add(extra_len)
+            .and_then(|x| x.checked_add(comment_len))
+            .ok_or_else(|| "bad zip offset".to_string())?;
+
+        if name.ends_with('/') || name.starts_with("__MACOSX/") {
+            continue;
+        }
+        if bytes.get(local_off..local_off.saturating_add(4)) != Some(b"PK\x03\x04") {
+            return Err("corrupt PKZIP local file header".into());
+        }
+        let ln = u16_at(local_off + 26).ok_or_else(|| "truncated local header".to_string())?;
+        let lx = u16_at(local_off + 28).ok_or_else(|| "truncated local header".to_string())?;
+        let data_start = local_off
+            .checked_add(30)
+            .and_then(|x| x.checked_add(ln))
+            .and_then(|x| x.checked_add(lx))
+            .ok_or_else(|| "bad local offset".to_string())?;
+        let data_end = data_start.checked_add(comp_len).ok_or_else(|| "bad compressed size".to_string())?;
+        let raw = bytes.get(data_start..data_end).ok_or_else(|| "truncated entry payload".to_string())?;
+        let limit = MAX_ENTRY_BYTES.min(MAX_TOTAL_UNPACKED.saturating_sub(total));
+        let unpacked = match method {
+            0 => {
+                if raw.len() > limit {
+                    return Err("archive entry exceeds unpack limit".into());
+                }
+                raw.to_vec()
+            }
+            8 => effectcraft_pdf::inflate_raw_deflate(raw, limit).ok_or_else(|| "failed to inflate deflate entry".to_string())?,
+            other => return Err(format!("unsupported PKZIP compression method {other}")),
+        };
+        total = total.saturating_add(unpacked.len());
+        out.push((name, unpacked));
+    }
+    Ok(out)
+}
+
+fn decode_base64(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut buf = 0u32;
+    let mut bits = 0u8;
+    for b in s.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        };
+        buf = (buf << 6) | u32::from(val);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+            buf &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn encode_base64(bytes: &[u8]) -> String {
+        const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::new();
+        for chunk in bytes.chunks(3) {
+            let b0 = chunk[0];
+            let b1 = chunk.get(1).copied().unwrap_or(0);
+            let b2 = chunk.get(2).copied().unwrap_or(0);
+            out.push(LUT[(b0 >> 2) as usize] as char);
+            out.push(LUT[(((b0 & 0x03) << 4) | (b1 >> 4)) as usize] as char);
+            out.push(if chunk.len() > 1 { LUT[(((b1 & 0x0f) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
+            out.push(if chunk.len() > 2 { LUT[(b2 & 0x3f) as usize] as char } else { '=' });
+        }
+        out
+    }
+
+    fn build_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut cd = Vec::new();
+        for &(name, data) in entries {
+            let offset = out.len() as u32;
+            let nb = name.as_bytes();
+            out.extend_from_slice(b"PK\x03\x04");
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(nb);
+            out.extend_from_slice(data);
+
+            cd.extend_from_slice(b"PK\x01\x02");
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&offset.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_offset = out.len() as u32;
+        out.extend_from_slice(&cd);
+        out.extend_from_slice(b"PK\x05\x06");
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(cd.len() as u32).to_le_bytes());
+        out.extend_from_slice(&cd_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn movavi_inspect_pack_classifies_mpack_and_native_effect_modules() {
+        let mpack = build_stored_zip(&[
+            (
+                "config.json",
+                br#"{"version":4,"id":"movavi.cyberpunk.fx","title":{"en":"Cyberpunk VHS 2027"},"category":"effects"}"#,
+            ),
+            ("luts/neon_teal.cube", b"LUT_3D_SIZE 2\n"),
+            ("shaders/chromatic_glitch.frag", b"void main() {}\n"),
+            ("overlays/light_leak_01.webm", b"webm"),
+            ("audio/glitch_whoosh.wav", b"RIFF"),
+        ]);
+        let mut s = Session::default();
+        let res = s
+            .execute(
+                "movavi.inspectPack",
+                json!({
+                    "base64": encode_base64(&mpack),
+                    "fileName": "cyberpunk_fx.mpack",
+                }),
+            )
+            .unwrap();
+        assert_eq!(res["kind"], "mpack");
+        assert_eq!(res["id"], "movavi.cyberpunk.fx");
+        assert_eq!(res["title"], "Cyberpunk VHS 2027");
+        assert_eq!(res["category"], "effects");
+        assert_eq!(res["luts"], json!(["luts/neon_teal.cube"]));
+        assert_eq!(res["shaders"], json!(["shaders/chromatic_glitch.frag"]));
+        assert_eq!(res["overlays"], json!(["overlays/light_leak_01.webm"]));
+        assert_eq!(res["audio"], json!(["audio/glitch_whoosh.wav"]));
+
+        // Synthetic cross-platform native Movavi EffectsOgl DLL/Mach-O symbol inspection
+        let mut dll = b"MZ\x90\x00".to_vec();
+        dll.extend_from_slice(b".?AVEffectChromaticAberration@EffectsOgl@Movavi@@\0");
+        dll.extend_from_slice(b"_ZN6Movavi10EffectsOgl16TransitionGlitchE\0");
+        let native_res = s
+            .execute(
+                "movavi.inspectPack",
+                json!({
+                    "base64": encode_base64(&dll),
+                    "fileName": "EffectsOgl.dll",
+                }),
+            )
+            .unwrap();
+        assert_eq!(native_res["kind"], "nativeModule");
+        assert_eq!(native_res["isMovaviPlugin"], true);
+        assert_eq!(
+            native_res["movaviSymbols"],
+            json!([
+                "Movavi::EffectsOgl::EffectChromaticAberration",
+                "Movavi::EffectsOgl::TransitionGlitch"
+            ])
+        );
+    }
+}

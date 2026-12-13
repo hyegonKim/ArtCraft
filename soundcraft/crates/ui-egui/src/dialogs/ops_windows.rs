@@ -165,7 +165,10 @@ fn show_movavi_denoise_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
             let res =
                 app.run("audio.movaviDenoise", json!({"profile": app.ops.movavi_denoise_profile, "intensity": app.ops.movavi_denoise_intensity}));
             app.ops.movavi_status = match res {
-                Ok(v) => format!("Denoise ({}) applied to {} clip(s)", app.ops.movavi_denoise_profile, v["processedClips"].as_u64().unwrap_or(0)),
+                Ok(v) => {
+                    let count = v["processedClips"].as_u64().or_else(|| v["processed"].as_u64()).unwrap_or(0);
+                    format!("Denoise ({}) applied to {count} clip(s)", app.ops.movavi_denoise_profile)
+                }
                 Err(e) => e,
             };
         }
@@ -188,7 +191,10 @@ fn show_movavi_voice_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
         if ui.button(egui::RichText::new("Apply Voice Changer").strong()).clicked() {
             let res = app.run("audio.voiceChanger", json!({"preset": app.ops.movavi_voice_preset, "mix": app.ops.movavi_voice_mix}));
             app.ops.movavi_status = match res {
-                Ok(v) => format!("Voice Changer ({}) applied to {} clip(s)", app.ops.movavi_voice_preset, v["processedClips"].as_u64().unwrap_or(0)),
+                Ok(v) => {
+                    let count = v["processedClips"].as_u64().or_else(|| v["processed"].as_u64()).unwrap_or(0);
+                    format!("Voice Changer ({}) applied to {count} clip(s)", app.ops.movavi_voice_preset)
+                }
                 Err(e) => e,
             };
         }
@@ -205,19 +211,48 @@ fn show_movavi_beats_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
         ui.add(egui::DragValue::new(&mut app.ops.movavi_min_silence_ms).range(20..=5_000).suffix(" ms"))
             .accessible_name("Minimum silence duration (ms)");
     });
-    if ui.button(egui::RichText::new("Detect Beats & Silence").strong()).clicked() {
-        let res =
-            app.run("audio.detectBeats", json!({"silence_threshold_db": app.ops.movavi_silence_db, "min_silence_ms": app.ops.movavi_min_silence_ms}));
-        app.ops.movavi_status = match res {
-            Ok(v) => format!(
-                "BPM: {:.1} · Beats: {} · Silence regions: {}",
-                v["bpm"].as_f64().unwrap_or(0.0),
-                v["beatCount"].as_u64().unwrap_or(0),
-                v["silenceRegions"].as_array().map_or(0, Vec::len),
-            ),
-            Err(e) => e,
-        };
-    }
+    ui.horizontal(|ui| {
+        if ui.button(egui::RichText::new("Detect Beats & Silence").strong()).clicked() {
+            let res = app.run(
+                "audio.detectBeats",
+                json!({"silence_threshold_db": app.ops.movavi_silence_db, "min_silence_ms": app.ops.movavi_min_silence_ms}),
+            );
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "BPM: {:.1} · Beats: {} · Silence regions: {}",
+                    v["bpm"].as_f64().unwrap_or(0.0),
+                    v["beatCount"].as_u64().unwrap_or(0),
+                    v["silenceRegions"].as_array().map_or(0, Vec::len),
+                ),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Stamp Beat Markers").clicked() {
+            let res = app.run(
+                "audio.applyBeatMarkers",
+                json!({"silence_threshold_db": app.ops.movavi_silence_db, "min_silence_ms": app.ops.movavi_min_silence_ms}),
+            );
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Stamped {} beat marker(s) ({:.1} BPM)", v["markersAdded"].as_u64().unwrap_or(0), v["bpm"].as_f64().unwrap_or(0.0)),
+                Err(e) => e,
+            };
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.button("Strip Silence").clicked() {
+            let res = app.run(
+                "audio.stripSilence",
+                json!({"silence_threshold_db": app.ops.movavi_silence_db, "min_silence_ms": app.ops.movavi_min_silence_ms, "ripple": true}),
+            );
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Stripped silence: kept {} segment(s)", v["segmentsKept"].as_u64().unwrap_or(0)),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Undo").clicked() {
+            let _ = app.run("edit.undo", json!({}));
+        }
+    });
 }
 
 /// Beat Analysis window: sensitivity, separate and set-tempo options, Analyze and Apply results, and Identify Beat.

@@ -45,6 +45,7 @@ pub mod markers;
 mod mask;
 pub mod mask_interp;
 pub(crate) mod model3d;
+mod movavi;
 mod nav_more;
 pub mod paint;
 pub mod panels_cmds;
@@ -261,6 +262,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::learn::specs());
         v.extend(crate::templates::specs());
         v.extend(crate::preview::specs());
+        v.extend(movavi::specs());
         v
     })
 }

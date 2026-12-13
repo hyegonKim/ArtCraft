@@ -85,6 +85,17 @@ struct Args {
     demo: bool,
     /// Show or skip the Home screen (`--home`), else the Startup preference decides.
     home: Option<bool>,
+    /// Craft Launcher workflow slug (`--workflow inspect-extensions`, `--workflow movavi-effects`, etc.).
+    workflow: Option<String>,
+}
+
+fn workflow_arg(value: Option<&str>) -> Result<String, String> {
+    let need = "--workflow needs a workflow name";
+    match value {
+        None => Err(need.into()),
+        Some(v) if v.trim().is_empty() || v.starts_with('-') => Err(format!("{need}, not `{v}`")),
+        Some(v) => Ok(v.trim().to_string()),
+    }
 }
 
 /// Parse the arguments after the program name; `Ok(None)` for `--version`. `env_port` is
@@ -102,17 +113,21 @@ fn parse_args(args: impl IntoIterator<Item = String>, env_port: Result<String, s
         match a.as_str() {
             "--" => options = false,
             "--control" => out.control_port = Some(control_port("--control", args.next().as_deref())?),
+            "--workflow" => out.workflow = Some(workflow_arg(args.next().as_deref())?),
             "--demo" => out.demo = true,
             "--empty" => out.demo = false,
             "--home" => out.home = Some(true),
             "--version" => return Ok(None),
             _ => match a.strip_prefix("--control=") {
                 Some(v) => out.control_port = Some(control_port("--control", Some(v))?),
-                // macOS LaunchServices may pass a process serial number (`-psn_0_1234`), notably on
-                // the first launch of a downloaded app; it is not an option of ours.
-                None if a.starts_with("-psn_") => {}
-                None if a.starts_with('-') && a != "-" => return Err(format!("unknown option `{a}`")),
-                None => out.files.push(a),
+                None => match a.strip_prefix("--workflow=") {
+                    Some(v) => out.workflow = Some(workflow_arg(Some(v))?),
+                    // macOS LaunchServices may pass a process serial number (`-psn_0_1234`), notably on
+                    // the first launch of a downloaded app; it is not an option of ours.
+                    None if a.starts_with("-psn_") => {}
+                    None if a.starts_with('-') && a != "-" => return Err(format!("unknown option `{a}`")),
+                    None => out.files.push(a),
+                },
             },
         }
     }
@@ -220,7 +235,7 @@ fn run_desktop(reporter: &crash_report::Shutdown) -> eframe::Result {
     // feed the compatibility report.
     effectcraft_engine::logging::install();
     effectcraft_engine::logging::install_panic_hook();
-    let Args { control_port, files, demo, home } = match parse_args(std::env::args().skip(1), std::env::var("EFFECTCRAFT_CONTROL_PORT")) {
+    let Args { control_port, files, demo, home, workflow } = match parse_args(std::env::args().skip(1), std::env::var("EFFECTCRAFT_CONTROL_PORT")) {
         Ok(Some(args)) => args,
         Ok(None) => {
             println!("effectcraft {}", env!("CARGO_PKG_VERSION"));
@@ -381,7 +396,12 @@ fn run_desktop(reporter: &crash_report::Shutdown) -> eframe::Result {
             {
                 log::warn!("import: {e}");
             }
-            let show_home = home.unwrap_or(session.prefs.startup.show_home_on_launch && files.is_empty() && control_port.is_none());
+            let show_home = home.unwrap_or(
+                session.prefs.startup.show_home_on_launch
+                    && files.is_empty()
+                    && control_port.is_none()
+                    && workflow.is_none(),
+            );
             // The ScriptUI panels open when the app last quit open again (a failing one is
             // reported in a toast and forgotten).
             let _ = session.execute("window.restoreScriptPanels", json!({}));
@@ -391,6 +411,8 @@ fn run_desktop(reporter: &crash_report::Shutdown) -> eframe::Result {
             app.ui.start_screen = show_home;
             if let Some(n) = notice {
                 app.ui.status = n;
+            } else if let Some(wf) = workflow.as_deref() {
+                app.ui.status = format!("Movavi Extension & Effects workflow `{wf}` active");
             }
             if let Some(r) = recovery {
                 app.offer_recovery(r);
@@ -747,6 +769,10 @@ mod tests {
         assert_eq!((a.control_port, a.home, a.files), (Some(9877), Some(true), vec!["a.ecproj".to_string()]));
         assert_eq!(parse(&["--version"]), None);
         assert_eq!(parse_env(&[], Ok("9000".into())).unwrap().map(|a| a.control_port), Some(Some(9000)));
+        assert_eq!(parse(&["--workflow", "inspect-extensions"]).and_then(|a| a.workflow), Some("inspect-extensions".into()));
+        assert_eq!(parse(&["--workflow=movavi-effects"]).and_then(|a| a.workflow), Some("movavi-effects".into()));
+        assert_eq!(fails(&["--workflow"]), "--workflow needs a workflow name");
+        assert_eq!(fails(&["--workflow", "--demo"]), "--workflow needs a workflow name, not `--demo`");
     }
 
     /// An app started for an agent (`--control` or `EFFECTCRAFT_CONTROL_PORT`) doesn't check for

@@ -1686,7 +1686,28 @@ fn movavi_module_video_and_audio_execute_pure_rust_without_windows_dlls() {
         }
     }
     let src = RgbaFrame::new(16, 16, pixels).expect("16x16 frame");
-    for mode in ["EffectFixVertVideo", "EffectBokehBlur", "EffectCensored", "EffectAim", "EffectGlitch", "SCUtilCaptureOverlays"] {
+    for mode in [
+        "EffectFixVertVideo",
+        "EffectTiltShift",
+        "EffectBokehBlur",
+        "EffectCensored",
+        "EffectCameraShake",
+        "EffectChromakey",
+        "EffectVHS",
+        "EffectLightLeaks",
+        "EffectColorSelect",
+        "EffectFindEdges",
+        "EffectMagicEnhance",
+        "EffectSharpen",
+        "EffectInvert",
+        "EffectPosterize",
+        "EffectMirror",
+        "EffectFlip",
+        "EffectPIPShape",
+        "EffectAim",
+        "EffectGlitch",
+        "SCUtilCaptureOverlays",
+    ] {
         let out = vhost
             .render_filter(Some(mode), &src, 3, &std::collections::BTreeMap::new())
             .unwrap_or_else(|e| panic!("Movavi pure-Rust filter {mode} failed: {e}"));
@@ -1695,6 +1716,19 @@ fn movavi_module_video_and_audio_execute_pure_rust_without_windows_dlls() {
         assert!(out.pixels.iter().flatten().all(|v| v.is_finite()));
         assert_ne!(out.pixels, src.pixels, "Movavi filter {mode} should transform pixels");
     }
+
+    // Build synthetic cross-OS ELF64 / Itanium C++ ABI Movavi module (`_ZN6Movavi...` + `_ZTSN6Movavi...`)
+    let mut itanium_code = vec![0xC3u8; 256];
+    let itanium_rtti = b"\0_ZTSN6Movavi3Ogl17EffectCameraShakeE\0_ZTSN6Movavi3Ogl15EffectTiltShiftE\0";
+    itanium_code[16..16 + itanium_rtti.len()].copy_from_slice(itanium_rtti);
+    let itanium_elf = build_multi_export_elf64(&[("_ZN6Movavi3Ogl17EffectCameraShakeC1Ev", 0x1000)], &itanium_code, &[0u8; 32]);
+    let itanium_desc = inspect_plugin_binary(&itanium_elf, Some("libEffectsOgl.so")).expect("inspect Itanium Movavi module");
+    assert_eq!(itanium_desc.plugin_format, PluginFormat::MovaviModule);
+    let itanium_host =
+        VideoExtDllHost::from_bytes(itanium_elf, Some("libEffectsOgl.so"), Limits::default()).expect("load Itanium Movavi module");
+    assert_eq!(itanium_host.summary().module_category, "MovaviEffect");
+    assert!(itanium_host.summary().rtti_classes.contains(&"EffectCameraShake".to_string()));
+    assert!(itanium_host.summary().rtti_classes.contains(&"EffectTiltShift".to_string()));
 
     // Build synthetic `FiltersSpeex.dll` and run pure-Rust cross-platform voice denoise DSP!
     let mut speex_code = vec![0xC3u8; 128];
