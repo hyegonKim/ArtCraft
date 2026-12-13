@@ -48,6 +48,7 @@ pub mod open_parameters;
 pub mod optimizer;
 pub mod output_preview;
 mod page_filter;
+pub mod pdfchef;
 mod pictures;
 pub mod print_raster;
 pub mod printcheck;

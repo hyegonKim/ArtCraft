@@ -54,6 +54,18 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"width":n?,"height":n?,"fps":n?,"bitrateKbps":n?,"framesBase64":[str]?,"overlays":[obj]?,"outPath":str?}"#,
             cmd_encode_capture_mp4,
         ),
+        query(
+            "recorder.validateSchedule",
+            "Validate Multi-Timer Capture Schedules (SCScheduler)",
+            r#"{"schedules":[obj],"maxDurationSec":n?}"#,
+            cmd_validate_schedule,
+        ),
+        query(
+            "recorder.encodeGecataSession",
+            "Encode Gecata Game Capture Session with Dual-Stream Audio & SCProject Manifest",
+            r#"{"width":n?,"height":n?,"fps":n?,"bitrateKbps":n?,"gecataFps":n?,"gecataGpuPct":n?,"deferredReplaySec":n?,"framesBase64":[str]?,"systemPcm":[n]?,"micPcm":[n]?,"sampleRate":n?,"rtmpUrl":str?,"outDir":str?}"#,
+            cmd_encode_gecata_session,
+        ),
     ]
 }
 
@@ -195,9 +207,49 @@ impl RecordSchedule {
             SchedulePhase::Completed { post_action: self.post_action }
         }
     }
+
+    pub fn end_epoch_ms(&self) -> u64 {
+        self.start_epoch_ms.saturating_add(self.duration_sec.saturating_mul(1000))
+    }
 }
 
-/// Complete Movavi Screen Recorder 24.8 capture session specification.
+/// Checks whether two enabled schedules overlap in wall-clock time
+/// (`SchedulerHelper::DoesCaptureTimeIntersected` parity from `SCScheduler.dll`).
+pub fn schedules_intersect(a: &RecordSchedule, b: &RecordSchedule) -> bool {
+    if !a.enabled || !b.enabled || a.duration_sec == 0 || b.duration_sec == 0 {
+        return false;
+    }
+    a.start_epoch_ms < b.end_epoch_ms() && b.start_epoch_ms < a.end_epoch_ms()
+}
+
+/// Multi-timer validation result (`SCScheduler.dll` parity).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleValidationReport {
+    pub valid: bool,
+    pub conflicts: Vec<[usize; 2]>,
+    pub over_duration: Vec<usize>,
+}
+
+/// Validates a set of scheduled capture timers for pairwise time overlap and maximum duration.
+pub fn validate_schedule_set(schedules: &[RecordSchedule], max_duration_sec: u64) -> ScheduleValidationReport {
+    let mut conflicts = Vec::new();
+    let mut over_duration = Vec::new();
+    let limit = max_duration_sec.max(1);
+    for (i, s) in schedules.iter().enumerate() {
+        if s.enabled && s.duration_sec > limit {
+            over_duration.push(i);
+        }
+        for (j, other) in schedules.iter().enumerate().skip(i + 1) {
+            if schedules_intersect(s, other) {
+                conflicts.push([i, j]);
+            }
+        }
+    }
+    ScheduleValidationReport { valid: conflicts.is_empty() && over_duration.is_empty(), conflicts, over_duration }
+}
+
+/// Complete Movavi Screen Recorder 24.8 / Gecata 6 capture session specification.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CaptureSessionConfig {
@@ -227,7 +279,7 @@ impl CaptureSessionConfig {
 }
 
 // ---------------------------------------------------------------------------------------------
-// 2. `SCUtilCaptureOverlays` RGBA8 Frame Overlay Renderer
+// 2. `SCUtilCaptureOverlays` & Gecata `GameOverlayView` RGBA8 Frame Overlay Renderer
 // ---------------------------------------------------------------------------------------------
 
 /// Mouse button for click-ripple color coding.
@@ -287,7 +339,7 @@ pub struct ShapedArrow {
 
 /// Frame-level overlay set rendered by [`render_capture_overlays_rgba`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(default, rename_all = "camelCase")]
 pub struct CaptureOverlayFrameSpec {
     pub cursor_pos: Option<(f32, f32)>,
     pub cursor_halo_radius: f32,
@@ -296,10 +348,23 @@ pub struct CaptureOverlayFrameSpec {
     pub keystroke_hud: Option<String>,
     pub step_badges: Vec<NumberedStepBadge>,
     pub shaped_arrows: Vec<ShapedArrow>,
+    /// Gecata by Movavi 6 (`GameOverlayView`) live FPS counter (`None` = hidden).
+    pub gecata_fps: Option<u32>,
+    /// Gecata GPU load percentage (`0..=100`).
+    pub gecata_gpu_pct: Option<u32>,
+    /// Gecata live capture bitrate in Mbps.
+    pub gecata_bitrate_mbps: Option<f32>,
+    /// `SCCapture::EffectPIPShape` webcam frame mask (`"circle"`, `"rounded"`, `"rect"`).
+    pub pip_shape: Option<String>,
+    /// Corner anchor for `EffectPIPShape` frame.
+    pub pip_corner: Option<PipCorner>,
+    /// Live screen-drawing highlight rectangle `[x0, y0, x1, y1]` (normalized `0..=1` or pixel coordinates).
+    pub live_draw_rect: Option<[f32; 4]>,
 }
 
 /// Renders cursor highlight halo, click ripples, tapered `Shaped Arrows`, numbered step callouts,
-/// and keystroke HUD pill badges directly onto an RGBA8 video frame (`SCUtilCaptureOverlays` parity).
+/// keystroke HUD pill badges, Gecata FPS/GPU HUD, `EffectPIPShape` frames, and live drawing boxes
+/// directly onto an RGBA8 video frame (`SCUtilCaptureOverlays` & `SCCapture` parity).
 pub fn render_capture_overlays_rgba(rgba: &mut [u8], width: u32, height: u32, spec: &CaptureOverlayFrameSpec) {
     let w = width as usize;
     let h = height as usize;
@@ -319,21 +384,36 @@ pub fn render_capture_overlays_rgba(rgba: &mut [u8], width: u32, height: u32, sp
         draw_click_ripple(rgba, w, h, ripple);
     }
 
-    // 3. Tapered `Shaped Arrows`
+    // 3. Live screen-drawing rectangle (`SCCapture` live draw tool)
+    if let Some(rect) = spec.live_draw_rect {
+        draw_live_rect(rgba, w, h, rect);
+    }
+
+    // 4. Tapered `Shaped Arrows`
     for arrow in &spec.shaped_arrows {
         draw_tapered_shaped_arrow(rgba, w, h, arrow);
     }
 
-    // 4. Numbered step badges (`1`, `2`, `3`…)
+    // 5. Numbered step badges (`1`, `2`, `3`…)
     for badge in &spec.step_badges {
         draw_step_badge(rgba, w, h, badge);
     }
 
-    // 5. Keystroke HUD badge (e.g. `Ctrl+Shift+S`)
+    // 6. `SCCapture::EffectPIPShape` webcam PiP decorative frame
+    if let Some(ref shape) = spec.pip_shape {
+        draw_pip_shape_frame(rgba, w, h, shape, spec.pip_corner.unwrap_or_default());
+    }
+
+    // 7. Keystroke HUD badge (e.g. `Ctrl+Shift+S`)
     if let Some(ref keys) = spec.keystroke_hud
         && !keys.trim().is_empty()
     {
         draw_keystroke_hud(rgba, w, h, keys.trim());
+    }
+
+    // 8. Gecata by Movavi 6 (`GameOverlayView`) FPS / GPU / Bitrate telemetry HUD
+    if let Some(fps) = spec.gecata_fps.filter(|&f| f > 0) {
+        draw_gecata_hud(rgba, w, h, fps, spec.gecata_gpu_pct.unwrap_or(40), spec.gecata_bitrate_mbps.unwrap_or(12.0));
     }
 }
 
@@ -511,6 +591,124 @@ fn draw_keystroke_hud(rgba: &mut [u8], w: usize, h: usize, text: &str) {
     draw_bitmap_text(rgba, w, h, tx, ty, &truncated, scale, [248, 250, 252, 255]);
 }
 
+fn draw_gecata_hud(rgba: &mut [u8], w: usize, h: usize, fps: u32, gpu_pct: u32, bitrate_mbps: f32) {
+    if w < 64 || h < 24 {
+        return;
+    }
+    let scale = (h / 360).clamp(1, 3);
+    let margin = (8 * scale).min(w / 10).max(4);
+    let pad_x = 6 * scale;
+    let pad_y = 4 * scale;
+    let dot_space = 8 * scale;
+    let max_chars = w.saturating_sub(margin * 2 + pad_x * 2 + dot_space) / (6 * scale).max(1);
+    if max_chars < 4 {
+        return;
+    }
+    let full = format!("GECATA {fps} FPS | GPU {}% | {:.1}M | REC", gpu_pct.min(100), bitrate_mbps.max(0.1));
+    let medium = format!("GECATA {fps} FPS | REC");
+    let compact = format!("{fps} FPS");
+    let label = if full.len() <= max_chars {
+        full
+    } else if medium.len() <= max_chars {
+        medium
+    } else {
+        compact.chars().take(max_chars).collect()
+    };
+    let text_w = label.len() * 6 * scale - scale;
+    let box_w = (dot_space + text_w + pad_x * 2).min(w.saturating_sub(margin));
+    let box_h = (7 * scale + pad_y * 2 + 2 * scale).min(h.saturating_sub(margin));
+    let bx0 = margin;
+    let by0 = margin;
+
+    for y in by0..(by0 + box_h).min(h) {
+        for x in bx0..(bx0 + box_w).min(w) {
+            let color = if y < by0 + (2 * scale).max(2) { [0, 226, 132, 240] } else { [18, 21, 30, 224] };
+            blend_px(rgba, w, x, y, color, 1.0);
+        }
+    }
+    // Red REC indicator circle
+    let dot_r = (2.5 * scale as f32).max(2.0);
+    let dcx = (bx0 + pad_x) as f32 + dot_r;
+    let dcy = (by0 + box_h / 2 + scale) as f32;
+    let dy0 = ((dcy - dot_r - 1.0).max(0.0) as usize).min(h);
+    let dy1 = ((dcy + dot_r + 2.0).max(0.0) as usize).min(h);
+    let dx0 = ((dcx - dot_r - 1.0).max(0.0) as usize).min(w);
+    let dx1 = ((dcx + dot_r + 2.0).max(0.0) as usize).min(w);
+    for y in dy0..dy1 {
+        for x in dx0..dx1 {
+            let d = ((x as f32 + 0.5 - dcx).powi(2) + (y as f32 + 0.5 - dcy).powi(2)).sqrt();
+            if d <= dot_r + 0.8 {
+                blend_px(rgba, w, x, y, [255, 68, 68, 250], (dot_r + 0.6 - d).clamp(0.0, 1.0));
+            }
+        }
+    }
+    let tx = (bx0 + pad_x + dot_space) as isize;
+    let ty = (by0 + pad_y + scale) as isize;
+    draw_bitmap_text(rgba, w, h, tx, ty, &label, scale, [238, 248, 242, 255]);
+}
+
+fn draw_pip_shape_frame(rgba: &mut [u8], w: usize, h: usize, shape: &str, corner: PipCorner) {
+    let norm = shape.trim().to_ascii_lowercase();
+    if norm.is_empty() || norm == "none" || norm == "off" || w < 48 || h < 48 {
+        return;
+    }
+    let is_circle = norm.starts_with("circ") || norm == "round";
+    let pw = ((w as f32 * 0.22).round() as usize).clamp(24, w / 2);
+    let ph = if is_circle { pw.min(h / 2) } else { ((pw * 9) / 16).clamp(18, h / 2) };
+    let m = (w.min(h) / 18).max(4);
+    let (x0, y0) = match corner {
+        PipCorner::TopLeft => (m, m),
+        PipCorner::TopRight => (w.saturating_sub(pw + m), m),
+        PipCorner::BottomLeft => (m, h.saturating_sub(ph + m)),
+        PipCorner::BottomRight => (w.saturating_sub(pw + m), h.saturating_sub(ph + m)),
+    };
+    let corner_r = if is_circle {
+        (pw.min(ph) as f32) * 0.5
+    } else if norm.starts_with("round") {
+        (pw.min(ph) as f32) * 0.18
+    } else {
+        2.0
+    };
+    let border = 2.4_f32;
+    let hw = (pw as f32) * 0.5;
+    let hh = (ph as f32) * 0.5;
+    for y in y0..(y0 + ph).min(h) {
+        for x in x0..(x0 + pw).min(w) {
+            let lx = (x - x0) as f32 + 0.5 - hw;
+            let ly = (y - y0) as f32 + 0.5 - hh;
+            let qx = lx.abs() - (hw - corner_r);
+            let qy = ly.abs() - (hh - corner_r);
+            let sdf = (qx.max(0.0).hypot(qy.max(0.0))) + qx.min(0.0).max(qy.min(0.0)) - corner_r;
+            if sdf <= 0.8 && sdf >= -border - 0.8 {
+                let cov = (1.0 - (sdf + border * 0.5).abs() / (border * 0.5 + 0.8)).clamp(0.0, 1.0);
+                blend_px(rgba, w, x, y, [0, 168, 255, 240], cov);
+            }
+        }
+    }
+}
+
+fn draw_live_rect(rgba: &mut [u8], w: usize, h: usize, rect: [f32; 4]) {
+    let normalized = rect.iter().all(|v| v.abs() <= 1.5);
+    let (fx0, fy0, fx1, fy1) = if normalized {
+        (rect[0] * w as f32, rect[1] * h as f32, rect[2] * w as f32, rect[3] * h as f32)
+    } else {
+        (rect[0], rect[1], rect[2], rect[3])
+    };
+    let x0 = (fx0.min(fx1).floor().max(0.0) as usize).min(w);
+    let x1 = (fx0.max(fx1).ceil().max(0.0) as usize).min(w);
+    let y0 = (fy0.min(fy1).floor().max(0.0) as usize).min(h);
+    let y1 = (fy0.max(fy1).ceil().max(0.0) as usize).min(h);
+    let stroke = 2usize;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let on_edge = x < x0 + stroke || x + stroke >= x1 || y < y0 + stroke || y + stroke >= y1;
+            if on_edge {
+                blend_px(rgba, w, x, y, [255, 196, 36, 240], 1.0);
+            }
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_bitmap_text(rgba: &mut [u8], w: usize, h: usize, x0: isize, y0: isize, text: &str, scale: usize, color: [u8; 4]) {
     let mut cx = x0;
@@ -536,7 +734,7 @@ fn draw_bitmap_text(rgba: &mut [u8], w: usize, h: usize, x0: isize, y0: isize, t
     }
 }
 
-fn glyph_5x7(c: char) -> [u8; 7] {
+pub(crate) fn glyph_5x7(c: char) -> [u8; 7] {
     match c {
         '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
         '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
@@ -557,12 +755,14 @@ fn glyph_5x7(c: char) -> [u8; 7] {
         'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
         'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
         'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
         'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
         'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
         'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
         'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
         'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
         'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
         'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
         'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
         'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
@@ -574,6 +774,14 @@ fn glyph_5x7(c: char) -> [u8; 7] {
         'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
         '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
         '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00110, 0b00110],
+        ':' => [0b00000, 0b00110, 0b00110, 0b00000, 0b00110, 0b00110, 0b00000],
+        '|' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
         ' ' => [0; 7],
         _ => [0b11111, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b11111],
     }
@@ -710,23 +918,18 @@ fn cmd_render_overlays(_: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-fn cmd_encode_capture_mp4(s: &mut Session, p: &Value) -> Result<Value> {
-    const CMD: &str = "recorder.encodeCaptureMp4";
-    let fps = u64_p(p, "fps").unwrap_or(30).clamp(1, 240) as u32;
-    let kbps = u64_p(p, "bitrateKbps").unwrap_or(4_000).clamp(128, 100_000) as u32;
-    let overlays: Vec<CaptureOverlayFrameSpec> =
-        p.get("overlays").and_then(Value::as_array).map(|arr| arr.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect()).unwrap_or_default();
-
-    let (w, h, frames) = if let Some(arr) = p.get("framesBase64").and_then(Value::as_array) {
-        let fw = u64_p(p, "width").ok_or_else(|| bad(CMD, "need `width` with `framesBase64`"))? as u32;
-        let fh = u64_p(p, "height").ok_or_else(|| bad(CMD, "need `height` with `framesBase64`"))? as u32;
+fn collect_capture_frames(s: &mut Session, p: &Value, cmd: &'static str) -> Result<(u32, u32, Vec<Vec<u8>>)> {
+    if let Some(arr) = p.get("framesBase64").and_then(Value::as_array) {
+        let fw = u64_p(p, "width").ok_or_else(|| bad(cmd, "need `width` with `framesBase64`"))? as u32;
+        let fh = u64_p(p, "height").ok_or_else(|| bad(cmd, "need `height` with `framesBase64`"))? as u32;
         let mut decoded = Vec::with_capacity(arr.len());
         for (idx, item) in arr.iter().take(1800).enumerate() {
-            let b64 = item.as_str().ok_or_else(|| bad(CMD, format!("frame {idx} must be a base64 string")))?;
-            decoded.push(decode_base64(b64).map_err(|e| bad(CMD, format!("frame {idx} base64 error: {e}")))?);
+            let b64 = item.as_str().ok_or_else(|| bad(cmd, format!("frame {idx} must be a base64 string")))?;
+            decoded.push(decode_base64(b64).map_err(|e| bad(cmd, format!("frame {idx} base64 error: {e}")))?);
         }
-        (fw, fh, decoded)
-    } else if let Some(seq) = s.active_sequence() {
+        return Ok((fw, fh, decoded));
+    }
+    if let Some(seq) = s.active_sequence() {
         let rate = seq.settings.frame_rate;
         let fd = rate.frame_duration().0.max(1);
         let n_frames = (u64_p(p, "maxFrames").unwrap_or(24) as usize).clamp(1, 300).min(((seq.duration().0 / fd) as usize).max(1));
@@ -755,12 +958,47 @@ fn cmd_encode_capture_mp4(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
         if rendered.is_empty() {
-            return Err(bad(CMD, "could not render frames from active sequence"));
+            return Err(bad(cmd, "could not render frames from active sequence"));
         }
-        (rw, rh, rendered)
-    } else {
-        return Err(bad(CMD, "supply `framesBase64` or open an active sequence"));
-    };
+        return Ok((rw, rh, rendered));
+    }
+    Err(bad(cmd, "supply `framesBase64` or open an active sequence"))
+}
+
+/// Encodes mono or interleaved multi-channel `[-1.0, 1.0]` samples into a standard RIFF/WAVE 16-bit PCM buffer.
+pub fn encode_pcm16_wav(samples: &[f32], sample_rate: u32, channels: u16) -> Vec<u8> {
+    let ch = channels.clamp(1, 8);
+    let sr = sample_rate.clamp(1_000, 192_000);
+    let data_bytes = (samples.len().saturating_mul(2)).min(u32::MAX as usize - 44) as u32;
+    let byte_rate = sr.saturating_mul(u32::from(ch) * 2);
+    let block_align = ch * 2;
+    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36u32.saturating_add(data_bytes)).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM = 1
+    out.extend_from_slice(&ch.to_le_bytes());
+    out.extend_from_slice(&sr.to_le_bytes());
+    out.extend_from_slice(&byte_rate.to_le_bytes());
+    out.extend_from_slice(&block_align.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_bytes.to_le_bytes());
+    for &s in samples.iter().take((data_bytes / 2) as usize) {
+        let q = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        out.extend_from_slice(&q.to_le_bytes());
+    }
+    out
+}
+
+fn cmd_encode_capture_mp4(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "recorder.encodeCaptureMp4";
+    let fps = u64_p(p, "fps").unwrap_or(30).clamp(1, 240) as u32;
+    let kbps = u64_p(p, "bitrateKbps").unwrap_or(4_000).clamp(128, 100_000) as u32;
+    let overlays: Vec<CaptureOverlayFrameSpec> =
+        p.get("overlays").and_then(Value::as_array).map(|arr| arr.iter().filter_map(|v| serde_json::from_value(v.clone()).ok()).collect()).unwrap_or_default();
+    let (w, h, frames) = collect_capture_frames(s, p, CMD)?;
 
     let mp4_bytes = encode_capture_frames_h264_mp4(&frames, (w, h), fps, kbps, &overlays).map_err(|e| bad(CMD, e))?;
     if let Some(out_path) = str_p(p, "outPath") {
@@ -779,6 +1017,99 @@ fn cmd_encode_capture_mp4(s: &mut Session, p: &Value) -> Result<Value> {
         "width": w,
         "height": h,
         "base64": encode_base64(&mp4_bytes),
+    }))
+}
+
+fn cmd_validate_schedule(_: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "recorder.validateSchedule";
+    let arr = p.get("schedules").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `schedules` array"))?;
+    let max_dur = u64_p(p, "maxDurationSec").unwrap_or(86_400);
+    let mut schedules = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let start = u64_p(item, "startEpochMs").ok_or_else(|| bad(CMD, format!("schedule[{idx}] needs `startEpochMs`")))?;
+        let dur = u64_p(item, "durationSec").ok_or_else(|| bad(CMD, format!("schedule[{idx}] needs `durationSec`")))?;
+        let enabled = bool_p(item, "enabled").unwrap_or(true);
+        let post_action = str_p(item, "postAction").and_then(PostRecordAction::from_name).unwrap_or_default();
+        schedules.push(RecordSchedule { enabled, start_epoch_ms: start, duration_sec: dur, post_action });
+    }
+    let report = validate_schedule_set(&schedules, max_dur);
+    serde_json::to_value(report).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn parse_pcm_slice(v: Option<&Value>, tail_samples: Option<usize>) -> Vec<f32> {
+    let mut out: Vec<f32> = v.and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_f64).map(|x| x as f32).collect()).unwrap_or_default();
+    if let Some(keep) = tail_samples.filter(|&k| k > 0 && out.len() > k) {
+        out.drain(0..out.len() - keep);
+    }
+    out
+}
+
+fn cmd_encode_gecata_session(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "recorder.encodeGecataSession";
+    let fps = u64_p(p, "fps").unwrap_or(60).clamp(1, 240) as u32;
+    let kbps = u64_p(p, "bitrateKbps").unwrap_or(12_000).clamp(256, 100_000) as u32;
+    let gecata_fps = u64_p(p, "gecataFps").unwrap_or(u64::from(fps)) as u32;
+    let gecata_gpu = u64_p(p, "gecataGpuPct").unwrap_or(42).min(100) as u32;
+    let sample_rate = u64_p(p, "sampleRate").unwrap_or(48_000).clamp(1_000, 192_000) as u32;
+    let replay_sec = f64_p(p, "deferredReplaySec").filter(|&sec| sec > 0.0);
+
+    let (w, h, mut frames) = collect_capture_frames(s, p, CMD)?;
+    if let Some(sec) = replay_sec {
+        let keep_frames = ((sec * f64::from(fps)).ceil() as usize).max(1);
+        if frames.len() > keep_frames {
+            frames.drain(0..frames.len() - keep_frames);
+        }
+    }
+
+    let overlay = CaptureOverlayFrameSpec {
+        gecata_fps: (gecata_fps > 0).then_some(gecata_fps),
+        gecata_gpu_pct: Some(gecata_gpu),
+        gecata_bitrate_mbps: Some((kbps as f32) / 1000.0),
+        pip_shape: str_p(p, "pipShape").map(str::to_string),
+        pip_corner: str_p(p, "pipCorner").and_then(PipCorner::from_name),
+        ..Default::default()
+    };
+    let mp4_bytes = encode_capture_frames_h264_mp4(&frames, (w, h), fps, kbps, &[overlay]).map_err(|e| bad(CMD, e))?;
+
+    let tail_audio = replay_sec.map(|sec| ((sec * f64::from(sample_rate)).ceil() as usize).max(1));
+    let sys_pcm = parse_pcm_slice(p.get("systemPcm"), tail_audio);
+    let mic_pcm = parse_pcm_slice(p.get("micPcm"), tail_audio);
+    let sys_wav = (!sys_pcm.is_empty()).then(|| encode_pcm16_wav(&sys_pcm, sample_rate, 1));
+    let mic_wav = (!mic_pcm.is_empty()).then(|| encode_pcm16_wav(&mic_pcm, sample_rate, 1));
+
+    let project_type = if str_p(p, "rtmpUrl").is_some() { "RtmpStreamProject" } else { "FolderProject" };
+    let manifest = json!({
+        "schema": "Movavi.SCProject.v6",
+        "projectType": project_type,
+        "deferredCaptureReplaySec": replay_sec,
+        "videoStream": { "file": "video.mp4", "codec": "H.264", "width": w, "height": h, "fps": fps, "bitrateKbps": kbps, "frames": frames.len() },
+        "audioStreams": {
+            "systemAudio": sys_wav.as_ref().map(|wav| json!({ "file": "system_audio.wav", "bytes": wav.len(), "sampleRate": sample_rate })),
+            "microphoneAudio": mic_wav.as_ref().map(|wav| json!({ "file": "mic_audio.wav", "bytes": wav.len(), "sampleRate": sample_rate })),
+        },
+        "rtmpTarget": str_p(p, "rtmpUrl"),
+    });
+
+    if let Some(dir) = str_p(p, "outDir") {
+        let base = dir.trim_end_matches(['/', '\\']);
+        s.services.write_file(&format!("{base}/video.mp4"), &mp4_bytes).map_err(|e| bad(CMD, format!("write video.mp4: {e}")))?;
+        if let Some(ref wav) = sys_wav {
+            s.services.write_file(&format!("{base}/system_audio.wav"), wav).map_err(|e| bad(CMD, format!("write system_audio.wav: {e}")))?;
+        }
+        if let Some(ref wav) = mic_wav {
+            s.services.write_file(&format!("{base}/mic_audio.wav"), wav).map_err(|e| bad(CMD, format!("write mic_audio.wav: {e}")))?;
+        }
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| EngineError::Other(e.to_string()))?;
+        s.services.write_file(&format!("{base}/scproject.json"), &manifest_bytes).map_err(|e| bad(CMD, format!("write scproject.json: {e}")))?;
+    }
+
+    Ok(json!({
+        "manifest": manifest,
+        "videoMp4Bytes": mp4_bytes.len(),
+        "videoMp4Base64": encode_base64(&mp4_bytes),
+        "systemAudioWavBase64": sys_wav.as_deref().map(encode_base64),
+        "micAudioWavBase64": mic_wav.as_deref().map(encode_base64),
+        "framesEncoded": frames.len(),
     }))
 }
 
@@ -834,6 +1165,7 @@ mod tests {
                 head_width_px: 18.0,
                 color: [46, 204, 113, 255],
             }],
+            ..Default::default()
         };
 
         render_capture_overlays_rgba(&mut frame, w, h, &spec);
@@ -899,5 +1231,71 @@ mod tests {
         let b64 = enc_res["base64"].as_str().expect("mp4 base64");
         let rot_res = s.execute("converter.losslessRotateMp4", json!({"rotation": 180, "base64": b64})).expect("cmd losslessRotateMp4");
         assert_eq!(rot_res["patchedTracks"], 1);
+    }
+
+    #[test]
+    fn gecata_dual_stream_session_deferred_replay_and_scscheduler_conflicts_work() {
+        // 1. Every uppercase ASCII letter A..=Z (including J and Q) has a distinct non-fallback glyph
+        let fallback = glyph_5x7('?');
+        for ch in 'A'..='Z' {
+            assert_ne!(glyph_5x7(ch), fallback, "letter {ch} must have dedicated 5x7 glyph");
+        }
+
+        // 2. SCScheduler multi-timer overlap & duration validation (`DoesCaptureTimeIntersected`)
+        let mut s = Session::default();
+        let report = s
+            .execute(
+                "recorder.validateSchedule",
+                json!({
+                    "maxDurationSec": 3600,
+                    "schedules": [
+                        { "startEpochMs": 10_000, "durationSec": 30 },
+                        { "startEpochMs": 25_000, "durationSec": 20 },
+                        { "startEpochMs": 60_000, "durationSec": 7200 },
+                    ]
+                }),
+            )
+            .expect("validateSchedule");
+        assert_eq!(report["valid"], json!(false));
+        assert_eq!(report["conflicts"], json!([[0, 1]]));
+        assert_eq!(report["overDuration"], json!([2]));
+
+        // 3. Gecata by Movavi 6 session with `deferredReplaySec` ring buffer + dual WAV streams + HUD
+        let (w, h) = (96u32, 64u32);
+        let mut frames_b64 = Vec::new();
+        for fi in 0..10u8 {
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for px in rgba.as_chunks_mut::<4>().0 {
+                *px = [20 + fi * 10, 40, 60, 255];
+            }
+            frames_b64.push(encode_base64(&rgba));
+        }
+        let sys_pcm: Vec<f32> = (0..1600).map(|i| ((i as f32) * 0.05).sin() * 0.5).collect();
+        let mic_pcm: Vec<f32> = (0..1600).map(|i| ((i as f32) * 0.11).cos() * 0.4).collect();
+        let res = s
+            .execute(
+                "recorder.encodeGecataSession",
+                json!({
+                    "width": w,
+                    "height": h,
+                    "fps": 10,
+                    "gecataFps": 120,
+                    "gecataGpuPct": 58,
+                    "deferredReplaySec": 0.4,
+                    "framesBase64": frames_b64,
+                    "systemPcm": sys_pcm,
+                    "micPcm": mic_pcm,
+                    "sampleRate": 1600,
+                    "pipShape": "circle",
+                }),
+            )
+            .expect("encodeGecataSession");
+        assert_eq!(res["framesEncoded"], json!(4), "deferred replay keeps last 0.4s * 10fps = 4 frames");
+        assert_eq!(res["manifest"]["projectType"], json!("FolderProject"));
+        let sys_wav = decode_base64(res["systemAudioWavBase64"].as_str().expect("sys wav")).expect("decode sys wav");
+        let mic_wav = decode_base64(res["micAudioWavBase64"].as_str().expect("mic wav")).expect("decode mic wav");
+        assert_eq!(&sys_wav[0..4], b"RIFF");
+        assert_eq!(&mic_wav[8..12], b"WAVE");
+        assert_eq!(sys_wav.len(), 44 + 640 * 2, "deferred replay keeps last 0.4s * 1600Hz = 640 PCM16 samples");
     }
 }

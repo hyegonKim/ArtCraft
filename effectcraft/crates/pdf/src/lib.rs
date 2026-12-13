@@ -251,5 +251,10 @@ pub fn layer_doc_with_sizes(doc: &Doc, index: usize, retain: bool) -> (Doc, [f64
     (d, [x, y])
 }
 
+/// Inflate raw RFC 1951 DEFLATE bytes (used by PKZIP / Movavi `.mpack` archives) to at most `max` bytes.
+pub fn inflate_raw_deflate(data: &[u8], max: usize) -> Option<Vec<u8>> {
+    miniz_oxide::inflate::decompress_to_vec_with_limit(data, max).ok()
+}
+
 #[cfg(test)]
 mod tests;

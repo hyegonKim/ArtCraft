@@ -14,6 +14,8 @@ OPTIONS:
   --memory         throwaway in-memory session (alias --demo); nothing is saved
   --control PORT   serve the JSON-lines control channel on 127.0.0.1:PORT (env LIGHTCRAFT_CONTROL_PORT;
                    see docs/control-protocol.md)
+  --workflow SLUG  open into a Craft Launcher workflow view (`photo-manager`, `square-grid`, `develop`,
+                   `compare`, `survey`)
   --version, --help
 
 ENVIRONMENT:
@@ -28,6 +30,19 @@ ENVIRONMENT:
                    from other crates); else RUST_LOG=<env_logger directives>. Records go to stderr and to
                    <settings folder>/logs/lightcraft.log (previous runs: lightcraft.1.log, lightcraft.2.log)
 ";
+
+/// Map a Craft Launcher `--workflow <slug>` flag to LightCraft's initial [`lightcraft_ui_egui::state::ViewMode`].
+pub(crate) fn workflow_view(slug: &str) -> Option<lightcraft_ui_egui::state::ViewMode> {
+    use lightcraft_ui_egui::state::ViewMode;
+    match slug.trim().to_ascii_lowercase().as_str() {
+        "photo-manager" | "movavi-photo-manager" | "library" | "organize" | "grid" => Some(ViewMode::PhotoGrid),
+        "square-grid" | "albums" => Some(ViewMode::SquareGrid),
+        "develop" | "detail" | "retouch" => Some(ViewMode::Detail),
+        "compare" | "duplicates" => Some(ViewMode::Compare),
+        "survey" => Some(ViewMode::Survey),
+        _ => None,
+    }
+}
 
 /// The launch arguments' files and folders to import (absolute), and a notice for each one that
 /// is not imported (see [`lightcraft_engine::import::launch_path`]; issue #374).

@@ -628,6 +628,349 @@ pub fn portrait_retouch_surface(surface: &Surface, bounds: Rect, params: &Portra
     out
 }
 
+/// Backdrop replacement mode for Movavi Photo Editor 2027 `AI Background Swap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BgSwapMode {
+    Transparent,
+    #[default]
+    Blur,
+    StudioWhite,
+    StudioDark,
+    CustomColor,
+}
+
+impl BgSwapMode {
+    pub fn from_name(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+            "transparent" | "cutout" | "alpha" => Self::Transparent,
+            "studiowhite" | "white" => Self::StudioWhite,
+            "studiodark" | "dark" | "slate" => Self::StudioDark,
+            "customcolor" | "color" | "solid" => Self::CustomColor,
+            _ => Self::Blur,
+        }
+    }
+}
+
+/// Parameters for `photo.aiBackgroundSwap` (`Movavi Photo Editor 2027` green-screen-free matting).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiBackgroundSwapParams {
+    pub mode: BgSwapMode,
+    pub threshold: f32,
+    pub feather: f32,
+    pub custom_rgb: [f32; 3],
+}
+
+impl Default for AiBackgroundSwapParams {
+    fn default() -> Self {
+        Self { mode: BgSwapMode::Blur, threshold: 0.28, feather: 0.16, custom_rgb: [0.12, 0.45, 0.88] }
+    }
+}
+
+/// Green-screen-free border-sampled + portrait-prior alpha matting & backdrop replacement.
+pub fn ai_background_swap_rgba(rgba: &mut [f32], width: u32, height: u32, params: &AiBackgroundSwapParams) {
+    let w = width as usize;
+    let h = height as usize;
+    let px_count = w.saturating_mul(h);
+    if w < 2 || h < 2 || rgba.len() < px_count * 4 {
+        return;
+    }
+    let mut bg = [0.0_f64; 3];
+    let mut border_n = 0_usize;
+    for y in 0..h {
+        for x in 0..w {
+            if x == 0 || x + 1 == w || y == 0 || y + 1 == h {
+                let i = (y * w + x) * 4;
+                bg[0] += f64::from(rgba[i]);
+                bg[1] += f64::from(rgba[i + 1]);
+                bg[2] += f64::from(rgba[i + 2]);
+                border_n += 1;
+            }
+        }
+    }
+    let bg_ref = if border_n > 0 {
+        [(bg[0] / border_n as f64) as f32, (bg[1] / border_n as f64) as f32, (bg[2] / border_n as f64) as f32]
+    } else {
+        [0.5, 0.5, 0.5]
+    };
+
+    let mut blurred_rgb = Vec::new();
+    if params.mode == BgSwapMode::Blur {
+        blurred_rgb.reserve(px_count * 3);
+        for i in 0..px_count {
+            blurred_rgb.extend_from_slice(&rgba[i * 4..i * 4 + 3]);
+        }
+        let sigma = ((w.min(h) as f32) * 0.05).clamp(2.5, 20.0);
+        crate::fxutil::gauss_blur_n(&mut blurred_rgb, w, h, 3, sigma);
+    }
+
+    let thresh = params.threshold.clamp(0.04, 0.90);
+    let feather = params.feather.clamp(0.02, 0.50);
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32;
+            let idx = (y * w + x) * 4;
+            let dr = rgba[idx] - bg_ref[0];
+            let dg = rgba[idx + 1] - bg_ref[1];
+            let db = rgba[idx + 2] - bg_ref[2];
+            let color_dist = (dr * dr + dg * dg + db * db).sqrt();
+            let center_d = ((nx - 0.5) / 0.42).hypot((ny - 0.52) / 0.48);
+            let prior = (1.15 - center_d).clamp(0.0, 1.0) * 0.14;
+            let t = ((color_dist + prior - thresh) / feather).clamp(0.0, 1.0);
+            let fg_a = t * t * (3.0 - 2.0 * t);
+
+            match params.mode {
+                BgSwapMode::Transparent => {
+                    rgba[idx + 3] *= fg_a;
+                }
+                other => {
+                    let back = match other {
+                        BgSwapMode::Blur => {
+                            let b3 = (y * w + x) * 3;
+                            [blurred_rgb[b3], blurred_rgb[b3 + 1], blurred_rgb[b3 + 2]]
+                        }
+                        BgSwapMode::StudioWhite => [0.96, 0.97, 0.98],
+                        BgSwapMode::StudioDark => [0.10, 0.11, 0.15],
+                        BgSwapMode::CustomColor | BgSwapMode::Transparent => params.custom_rgb,
+                    };
+                    for c in 0..3 {
+                        rgba[idx + c] = (rgba[idx + c] * fg_a + back[c].clamp(0.0, 1.0) * (1.0 - fg_a)).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn ai_background_swap_surface(surface: &Surface, bounds: Rect, params: &AiBackgroundSwapParams) -> Surface {
+    if bounds.is_empty() {
+        return surface.clone();
+    }
+    let mut rgba = read_surface_rgba(surface, bounds);
+    ai_background_swap_rgba(&mut rgba, bounds.width(), bounds.height(), params);
+    let mut out = surface.clone();
+    write_surface_rgba(&mut out, bounds, &rgba);
+    out
+}
+
+/// Parameters for `photo.aiObjectRemove` (`Movavi Photo Editor` unwanted object / wire / blemish inpainting).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiObjectRemoveParams {
+    /// Normalized bounding box `[x0, y0, x1, y1]` in `0.0..=1.0` to erase and reconstruct.
+    pub rect_norm: [f32; 4],
+    /// Boundary feathering (`0.0..=1.0`).
+    pub feather: f32,
+}
+
+impl Default for AiObjectRemoveParams {
+    fn default() -> Self {
+        Self { rect_norm: [0.40, 0.40, 0.60, 0.60], feather: 0.25 }
+    }
+}
+
+/// Harmonic boundary-diffusion object removal inside `params.rect_norm`.
+pub fn ai_object_remove_rgba(rgba: &mut [f32], width: u32, height: u32, params: &AiObjectRemoveParams) {
+    let w = width as usize;
+    let h = height as usize;
+    if w < 4 || h < 4 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let x0 = ((params.rect_norm[0].min(params.rect_norm[2]).clamp(0.0, 1.0) * w as f32).floor() as usize).clamp(1, w - 2);
+    let x1 = ((params.rect_norm[0].max(params.rect_norm[2]).clamp(0.0, 1.0) * w as f32).ceil() as usize).clamp(x0 + 1, w - 1);
+    let y0 = ((params.rect_norm[1].min(params.rect_norm[3]).clamp(0.0, 1.0) * h as f32).floor() as usize).clamp(1, h - 2);
+    let y1 = ((params.rect_norm[1].max(params.rect_norm[3]).clamp(0.0, 1.0) * h as f32).ceil() as usize).clamp(y0 + 1, h - 1);
+
+    let orig = rgba[..w * h * 4].to_vec();
+    // Seed interior with bilinear interpolation from the 4 surrounding boundary edges
+    let rw = (x1 - x0).max(1) as f32;
+    let rh = (y1 - y0).max(1) as f32;
+    for y in y0..y1 {
+        let ty = (y - y0) as f32 / rh;
+        for x in x0..x1 {
+            let tx = (x - x0) as f32 / rw;
+            let left = (y * w + (x0 - 1)) * 4;
+            let right = (y * w + x1) * 4;
+            let top = ((y0 - 1) * w + x) * 4;
+            let bot = (y1 * w + x) * 4;
+            let dst = (y * w + x) * 4;
+            for c in 0..3 {
+                let horiz = orig[left + c] * (1.0 - tx) + orig[right + c] * tx;
+                let vert = orig[top + c] * (1.0 - ty) + orig[bot + c] * ty;
+                rgba[dst + c] = 0.5 * (horiz + vert);
+            }
+        }
+    }
+    // 12-iteration Jacobi harmonic relaxation for seamless gradient continuity
+    let mut scratch = rgba[..w * h * 4].to_vec();
+    for _ in 0..12 {
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let dst = (y * w + x) * 4;
+                let l = (y * w + x - 1) * 4;
+                let r = (y * w + x + 1) * 4;
+                let u = ((y - 1) * w + x) * 4;
+                let d = ((y + 1) * w + x) * 4;
+                for c in 0..3 {
+                    scratch[dst + c] = 0.25 * (rgba[l + c] + rgba[r + c] + rgba[u + c] + rgba[d + c]);
+                }
+            }
+        }
+        for y in y0..y1 {
+            let row_slice = (y * w + x0) * 4..(y * w + x1) * 4;
+            rgba[row_slice.clone()].copy_from_slice(&scratch[row_slice]);
+        }
+    }
+    let feather_px = (params.feather.clamp(0.0, 1.0) * rw.min(rh) * 0.35).max(1.0);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let edge_d = ((x - x0).min(x1 - 1 - x).min(y - y0).min(y1 - 1 - y)) as f32 + 0.5;
+            let alpha = (edge_d / feather_px).clamp(0.0, 1.0);
+            let dst = (y * w + x) * 4;
+            for c in 0..3 {
+                rgba[dst + c] = orig[dst + c] * (1.0 - alpha) + rgba[dst + c] * alpha;
+            }
+        }
+    }
+}
+
+pub fn ai_object_remove_surface(surface: &Surface, bounds: Rect, params: &AiObjectRemoveParams) -> Surface {
+    if bounds.is_empty() {
+        return surface.clone();
+    }
+    let mut rgba = read_surface_rgba(surface, bounds);
+    ai_object_remove_rgba(&mut rgba, bounds.width(), bounds.height(), params);
+    let mut out = surface.clone();
+    write_surface_rgba(&mut out, bounds, &rgba);
+    out
+}
+
+/// Atmospheric overlay preset in Movavi Photo Editor (`photo.atmosphericEffect`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AtmosphericPreset {
+    #[default]
+    LightLeaks,
+    SunRays,
+    Fog,
+    BokehLights,
+    FilmDust,
+}
+
+impl AtmosphericPreset {
+    pub fn from_name(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+            "sunrays" | "rays" | "sun" => Self::SunRays,
+            "fog" | "mist" | "haze" => Self::Fog,
+            "bokehlights" | "bokeh" => Self::BokehLights,
+            "filmdust" | "dust" | "vintage" => Self::FilmDust,
+            _ => Self::LightLeaks,
+        }
+    }
+}
+
+/// Parameters for `photo.atmosphericEffect`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AtmosphericEffectParams {
+    pub preset: AtmosphericPreset,
+    pub intensity: f32,
+    pub warmth: f32,
+}
+
+impl Default for AtmosphericEffectParams {
+    fn default() -> Self {
+        Self { preset: AtmosphericPreset::LightLeaks, intensity: 0.55, warmth: 0.65 }
+    }
+}
+
+/// Procedural screen-blended Movavi Atmospheric Effects (`LightLeaks`, `SunRays`, `Fog`, `BokehLights`, `FilmDust`).
+pub fn atmospheric_effect_rgba(rgba: &mut [f32], width: u32, height: u32, params: &AtmosphericEffectParams) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let amt = params.intensity.clamp(0.0, 1.0);
+    if amt <= 1e-4 {
+        return;
+    }
+    let warm = params.warmth.clamp(0.0, 1.0);
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / h as f32;
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / w as f32;
+            let overlay = match params.preset {
+                AtmosphericPreset::LightLeaks => {
+                    let g1 = ((1.0 - nx) * 0.8 + (1.0 - ny) * 0.45 - 0.35).clamp(0.0, 1.0).powi(2);
+                    let g2 = (nx * 0.6 + ny * 0.5 - 0.45).clamp(0.0, 1.0).powi(3);
+                    [g1 * (0.75 + 0.25 * warm) + g2 * 0.4, g1 * 0.35 * warm + g2 * 0.15, g2 * (0.65 - 0.35 * warm)]
+                }
+                AtmosphericPreset::SunRays => {
+                    let dx = nx - 0.12;
+                    let dy = ny - 0.08;
+                    let dist = dx.hypot(dy);
+                    let angle = dy.atan2(dx);
+                    let rays = (0.5 + 0.5 * (angle * 14.0).sin()).powi(3);
+                    let falloff = (1.25 - dist).clamp(0.0, 1.0).powi(2);
+                    let v = rays * falloff * 0.65;
+                    [v * (0.95 + 0.05 * warm), v * (0.78 + 0.12 * warm), v * (0.55 - 0.20 * warm)]
+                }
+                AtmosphericPreset::Fog => {
+                    let mist = (0.25 + 0.65 * ny).clamp(0.0, 1.0) * 0.48;
+                    [mist * (0.92 + 0.05 * warm), mist * 0.94, mist * (0.98 - 0.06 * warm)]
+                }
+                AtmosphericPreset::BokehLights => {
+                    let mut acc = [0.0_f32; 3];
+                    for &(cx, cy, rad, tint) in &[
+                        (0.18_f32, 0.28_f32, 0.11_f32, [1.0, 0.65, 0.25]),
+                        (0.76, 0.24, 0.14, [0.95, 0.45, 0.55]),
+                        (0.84, 0.72, 0.12, [0.35, 0.75, 1.0]),
+                        (0.28, 0.78, 0.09, [1.0, 0.85, 0.40]),
+                    ] {
+                        let d = (nx - cx).hypot((ny - cy) * (h as f32 / w.max(1) as f32));
+                        if d < rad {
+                            let ring = 0.35 + 0.65 * (d / rad).powi(2);
+                            let soft = ((rad - d) / (rad * 0.22)).clamp(0.0, 1.0);
+                            let k = ring * soft * 0.42;
+                            acc[0] += k * tint[0];
+                            acc[1] += k * tint[1];
+                            acc[2] += k * tint[2];
+                        }
+                    }
+                    acc
+                }
+                AtmosphericPreset::FilmDust => {
+                    let hash = ((x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663)) % 997;
+                    let speck = if hash < 4 { 0.42 } else { 0.0 };
+                    let vig = ((nx - 0.5).hypot(ny - 0.5) * 0.28).clamp(0.0, 0.22);
+                    [speck + vig * warm * 0.3, speck + vig * warm * 0.2, speck]
+                }
+            };
+            let idx = (y * w + x) * 4;
+            for (c, &ov_c) in overlay.iter().enumerate() {
+                let base = rgba[idx + c].clamp(0.0, 1.0);
+                let ov = (ov_c * amt).clamp(0.0, 1.0);
+                // Screen blend: 1 - (1 - base) * (1 - ov)
+                rgba[idx + c] = (1.0 - (1.0 - base) * (1.0 - ov)).clamp(0.0, 1.0);
+            }
+        }
+    }
+}
+
+pub fn atmospheric_effect_surface(surface: &Surface, bounds: Rect, params: &AtmosphericEffectParams) -> Surface {
+    if bounds.is_empty() {
+        return surface.clone();
+    }
+    let mut rgba = read_surface_rgba(surface, bounds);
+    atmospheric_effect_rgba(&mut rgba, bounds.width(), bounds.height(), params);
+    let mut out = surface.clone();
+    write_surface_rgba(&mut out, bounds, &rgba);
+    out
+}
+
 /// Pure-Rust Before/After Split-Wipe comparison compositor (`split_x` in `0.0..=1.0`).
 /// Left of `split_x` shows `before_rgba`, right of `split_x` shows `after_rgba`, with a crisp
 /// 2-pixel vertical divider line (`divider_color`).
@@ -777,5 +1120,38 @@ mod tests {
         assert!((split[2 * 4] - 0.1).abs() < 1e-5, "left half shows before");
         assert!((split[13 * 4] - 0.9).abs() < 1e-5, "right half shows after");
         assert!((split[8 * 4] - 1.0).abs() < 1e-5, "divider line drawn at split column");
+    }
+
+    #[test]
+    fn ai_background_swap_object_remove_and_atmospheric_effects_transform_pixels() {
+        let (w, h) = (32u32, 32u32);
+        let mut img = vec![0.0_f32; (w * h * 4) as usize];
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let i = (y * w as usize + x) * 4;
+                if (10..22).contains(&x) && (8..24).contains(&y) {
+                    img[i..i + 4].copy_from_slice(&[0.85, 0.35, 0.25, 1.0]);
+                } else {
+                    img[i..i + 4].copy_from_slice(&[0.10, 0.70, 0.20, 1.0]);
+                }
+            }
+        }
+        let mut cutout = img.clone();
+        ai_background_swap_rgba(&mut cutout, w, h, &AiBackgroundSwapParams { mode: BgSwapMode::Transparent, ..Default::default() });
+        assert!(cutout[3] < 0.2, "border background alpha matted out");
+        assert!(cutout[(16 * w as usize + 16) * 4 + 3] > 0.85, "center subject alpha preserved");
+
+        let mut inpainted = vec![0.3_f32; (w * h * 4) as usize];
+        for px in inpainted.as_chunks_mut::<4>().0 {
+            px[3] = 1.0;
+        }
+        // Bright blemish at (16, 16)
+        inpainted[(16 * w as usize + 16) * 4..((16 * w as usize + 16) * 4 + 3)].copy_from_slice(&[1.0, 1.0, 1.0]);
+        ai_object_remove_rgba(&mut inpainted, w, h, &AiObjectRemoveParams { rect_norm: [0.40, 0.40, 0.60, 0.60], feather: 0.2 });
+        assert!((inpainted[(16 * w as usize + 16) * 4] - 0.3).abs() < 0.05, "object inpainted seamlessly");
+
+        let mut atmo = inpainted;
+        atmospheric_effect_rgba(&mut atmo, w, h, &AtmosphericEffectParams { preset: AtmosphericPreset::SunRays, intensity: 0.8, warmth: 0.8 });
+        assert!(atmo[(2 * w as usize + 3) * 4] > 0.35, "sun rays brighten top-left");
     }
 }

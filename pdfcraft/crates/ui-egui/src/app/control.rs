@@ -429,6 +429,22 @@ impl PdfCraftApp {
                 }
                 self.set_combine_zoom(percent / 100.0);
             }
+            // `--workflow pdfchef-studio`: ArtCraft Launcher / Movavi PDFChef workflow routing.
+            ("workflow", _) => {
+                let mode = match value.trim().to_ascii_lowercase().as_str() {
+                    "pdfchef-studio" | "pdfchef-edit" | "edit" => Mode::Edit,
+                    "pdfchef-merge" | "inspect-extensions" | "all" => Mode::AllTools,
+                    "pdfchef-convert" | "convert" => Mode::Convert,
+                    "pdfchef-sign" | "sign" => Mode::Sign,
+                    "pdfchef-present" | "pdfchef-read" | "read" => Mode::Read,
+                    other => return Err(format!("unknown workflow {other}")),
+                };
+                self.mode_override = Some(mode);
+                self.mode = mode;
+                if mode != Mode::AllTools {
+                    self.all_tools_full = false;
+                }
+            }
             (k, None)
                 if [
                     "page",

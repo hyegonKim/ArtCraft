@@ -35,7 +35,7 @@ pub const MAX_MPACK_ENTRIES: usize = 1024;
 /// Maximum number of localized display titles stored per package.
 pub const MAX_LOCALIZED_NAMES: usize = 64;
 
-/// Effect asset categories carried inside Movavi `.mpack` / `Package::InApp` effect packs.
+/// Effect asset categories carried inside Movavi `.mpack` / `Package::InApp` effect & template packs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MovaviEffectCategory {
@@ -47,11 +47,25 @@ pub enum MovaviEffectCategory {
     IntroOutro,
     Audio,
     Overlays,
+    Backgrounds,
+    Frames,
+    TemplatesBlocks,
 }
 
 impl MovaviEffectCategory {
-    pub const ALL: [Self; 8] =
-        [Self::Titles, Self::Transitions, Self::Stickers, Self::Callouts, Self::Luts, Self::IntroOutro, Self::Audio, Self::Overlays];
+    pub const ALL: [Self; 11] = [
+        Self::Titles,
+        Self::Transitions,
+        Self::Stickers,
+        Self::Callouts,
+        Self::Luts,
+        Self::IntroOutro,
+        Self::Audio,
+        Self::Overlays,
+        Self::Backgrounds,
+        Self::Frames,
+        Self::TemplatesBlocks,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
@@ -63,6 +77,9 @@ impl MovaviEffectCategory {
             Self::IntroOutro => "intro_outro",
             Self::Audio => "audio",
             Self::Overlays => "overlays",
+            Self::Backgrounds => "backgrounds",
+            Self::Frames => "frames",
+            Self::TemplatesBlocks => "templates_blocks",
         }
     }
 
@@ -76,6 +93,9 @@ impl MovaviEffectCategory {
             Self::IntroOutro => "Intro / Outro",
             Self::Audio => "Audio",
             Self::Overlays => "Overlays",
+            Self::Backgrounds => "Backgrounds",
+            Self::Frames => "Frames",
+            Self::TemplatesBlocks => "Templates & Blocks",
         }
     }
 
@@ -90,13 +110,16 @@ impl MovaviEffectCategory {
             "lut" | "luts" | "colorlut" | "color" | "filters" | "filter" => Some(Self::Luts),
             "introoutro" | "intro" | "intros" | "outro" | "outros" | "opener" | "openers" => Some(Self::IntroOutro),
             "audio" | "music" | "sfx" | "sound" | "sounds" | "beats" => Some(Self::Audio),
-            "overlay" | "overlays" | "background" | "backgrounds" | "lightleak" | "frames" => Some(Self::Overlays),
+            "overlay" | "overlays" | "lightleak" | "lightleaks" => Some(Self::Overlays),
+            "background" | "backgrounds" | "backdrop" | "backdrops" => Some(Self::Backgrounds),
+            "frame" | "frames" | "border" | "borders" => Some(Self::Frames),
+            "block" | "blocks" | "template" | "templates" | "templatesblocks" | "movaviblocks" => Some(Self::TemplatesBlocks),
             _ => None,
         }
     }
 }
 
-/// Per-category item counts inside a Movavi effect package.
+/// Per-category item counts inside a Movavi effect or template package.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovaviCategoryCounts {
     #[serde(default)]
@@ -115,6 +138,12 @@ pub struct MovaviCategoryCounts {
     pub audio: u32,
     #[serde(default)]
     pub overlays: u32,
+    #[serde(default)]
+    pub backgrounds: u32,
+    #[serde(default)]
+    pub frames: u32,
+    #[serde(default)]
+    pub templates_blocks: u32,
 }
 
 impl MovaviCategoryCounts {
@@ -128,6 +157,9 @@ impl MovaviCategoryCounts {
             MovaviEffectCategory::IntroOutro => self.intro_outro,
             MovaviEffectCategory::Audio => self.audio,
             MovaviEffectCategory::Overlays => self.overlays,
+            MovaviEffectCategory::Backgrounds => self.backgrounds,
+            MovaviEffectCategory::Frames => self.frames,
+            MovaviEffectCategory::TemplatesBlocks => self.templates_blocks,
         }
     }
 
@@ -141,6 +173,9 @@ impl MovaviCategoryCounts {
             MovaviEffectCategory::IntroOutro => &mut self.intro_outro,
             MovaviEffectCategory::Audio => &mut self.audio,
             MovaviEffectCategory::Overlays => &mut self.overlays,
+            MovaviEffectCategory::Backgrounds => &mut self.backgrounds,
+            MovaviEffectCategory::Frames => &mut self.frames,
+            MovaviEffectCategory::TemplatesBlocks => &mut self.templates_blocks,
         };
         *slot = slot.saturating_add(delta);
     }
@@ -167,18 +202,32 @@ pub enum MovaviHostApp {
     FilmCraft,
     EffectCraft,
     PhotoCraft,
+    LightCraft,
     SoundCraft,
+    DeckCraft,
+    PdfCraft,
 }
 
 impl MovaviHostApp {
-    pub const ALL: [Self; 4] = [Self::FilmCraft, Self::EffectCraft, Self::PhotoCraft, Self::SoundCraft];
+    pub const ALL: [Self; 7] = [
+        Self::FilmCraft,
+        Self::EffectCraft,
+        Self::PhotoCraft,
+        Self::LightCraft,
+        Self::SoundCraft,
+        Self::DeckCraft,
+        Self::PdfCraft,
+    ];
 
     pub const fn slug(self) -> &'static str {
         match self {
             Self::FilmCraft => "filmcraft",
             Self::EffectCraft => "effectcraft",
             Self::PhotoCraft => "photocraft",
+            Self::LightCraft => "lightcraft",
             Self::SoundCraft => "soundcraft",
+            Self::DeckCraft => "deckcraft",
+            Self::PdfCraft => "pdfcraft",
         }
     }
 
@@ -187,7 +236,10 @@ impl MovaviHostApp {
             Self::FilmCraft => "FilmCraft",
             Self::EffectCraft => "EffectCraft",
             Self::PhotoCraft => "PhotoCraft",
+            Self::LightCraft => "LightCraft",
             Self::SoundCraft => "SoundCraft",
+            Self::DeckCraft => "DeckCraft",
+            Self::PdfCraft => "PdfCraft",
         }
     }
 
@@ -199,15 +251,28 @@ impl MovaviHostApp {
     pub fn from_host_token(raw: &str) -> Option<Self> {
         let norm: String = raw.trim().chars().filter(|c| c.is_ascii_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
         match norm.as_str() {
-            "filmcraft" | "videoeditor" | "videoeditorplus" | "movavivideoeditor" | "movavisuite" | "slideshowmaker" | "videoconverter" => {
-                Some(Self::FilmCraft)
-            }
+            "filmcraft" | "videoeditor" | "videoeditorplus" | "videoeditorlite" | "movavivideoeditor" | "movavisuite"
+            | "slideshowmaker" | "videoconverter" | "screenrecorder" | "gecata" | "splitmovie" => Some(Self::FilmCraft),
             "effectcraft" | "effects" | "compositor" | "vfx" => Some(Self::EffectCraft),
             "photocraft" | "photoeditor" | "movaviphotoeditor" | "picverse" => Some(Self::PhotoCraft),
+            "lightcraft" | "photomanager" | "movaviphotomanager" | "photobatch" | "movaviphotobatch" => Some(Self::LightCraft),
             "soundcraft" | "audioeditor" | "sound" | "audio" => Some(Self::SoundCraft),
+            "deckcraft" | "presentation" | "slides" | "pptx" => Some(Self::DeckCraft),
+            "pdfcraft" | "pdfchef" | "movavipdfchef" | "pdfeditor" => Some(Self::PdfCraft),
             _ => None,
         }
     }
+}
+
+/// One individual asset item inside a Movavi `.mpack` / `Package::InApp` effect or template pack.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovaviPackAssetItem {
+    pub id: String,
+    pub title: String,
+    pub category: MovaviEffectCategory,
+    pub asset_path: Option<String>,
+    pub preview_path: Option<String>,
+    pub duration_ms: Option<u32>,
 }
 
 /// Validated clean-room representation of a Movavi `.mpack` / `Package::InApp` manifest.
@@ -225,9 +290,9 @@ pub struct MovaviPackageManifest {
     pub author: String,
     /// Optional human-readable description.
     pub description: String,
-    /// Per-category asset counts across the 8 Movavi effect categories.
+    /// Per-category asset counts across all 11 Movavi effect & template categories.
     pub categories: MovaviCategoryCounts,
-    /// Target ArtCraft host applications (`FilmCraft`, `EffectCraft`, `PhotoCraft`, `SoundCraft`).
+    /// Target ArtCraft host applications (`FilmCraft`, `EffectCraft`, `PhotoCraft`, `LightCraft`, `SoundCraft`, `DeckCraft`, `PdfCraft`).
     pub target_hosts: Vec<MovaviHostApp>,
 }
 
@@ -349,6 +414,124 @@ impl MovaviPackageManifest {
             }
         }
         compat
+    }
+
+    /// Extended ArtCraft host set including companion apps (`LightCraft` for LUTs/Frames, `DeckCraft` for Templates/Blocks/Slideshows).
+    pub fn companion_hosts(&self) -> Vec<MovaviHostApp> {
+        let mut set: BTreeSet<MovaviHostApp> = self.target_hosts.iter().copied().collect();
+        let c = &self.categories;
+        if c.luts > 0 || c.frames > 0 {
+            set.insert(MovaviHostApp::LightCraft);
+        }
+        if c.templates_blocks > 0 || c.backgrounds > 0 || c.titles > 0 {
+            set.insert(MovaviHostApp::DeckCraft);
+        }
+        set.into_iter().collect()
+    }
+
+    /// Serialize this manifest (and optional item descriptors) into canonical `Package::InApp` `config_V4/config.json` UTF-8 bytes.
+    pub fn to_config_v4_json_bytes(&self, items: &[MovaviPackAssetItem]) -> Result<Vec<u8>, MovaviError> {
+        let mut title_map = self.localized_names.clone();
+        title_map.entry("en".to_string()).or_insert_with(|| self.title.clone());
+        let mut cat_map = serde_json::Map::new();
+        for (cat, count) in self.categories.non_zero() {
+            cat_map.insert(cat.id().to_string(), Value::from(count));
+        }
+        let hosts: Vec<String> = self.target_hosts.iter().map(|h| h.slug().to_string()).collect();
+        let item_values: Vec<Value> = items
+            .iter()
+            .map(|it| {
+                let mut m = serde_json::Map::new();
+                m.insert("id".to_string(), Value::String(it.id.clone()));
+                m.insert("title".to_string(), Value::String(it.title.clone()));
+                m.insert("category".to_string(), Value::String(it.category.id().to_string()));
+                if let Some(p) = &it.asset_path {
+                    m.insert("file".to_string(), Value::String(p.clone()));
+                }
+                if let Some(prev) = &it.preview_path {
+                    m.insert("preview".to_string(), Value::String(prev.clone()));
+                }
+                if let Some(ms) = it.duration_ms {
+                    m.insert("durationMs".to_string(), Value::from(ms));
+                }
+                Value::Object(m)
+            })
+            .collect();
+
+        let mut root = serde_json::Map::new();
+        root.insert("type".to_string(), Value::String("Package::InApp".to_string()));
+        root.insert("formatVersion".to_string(), Value::from(4));
+        root.insert("packageId".to_string(), Value::String(self.id.clone()));
+        root.insert("version".to_string(), Value::String(self.version.to_string()));
+        root.insert("vendor".to_string(), Value::String(self.author.clone()));
+        root.insert("title".to_string(), serde_json::to_value(title_map).map_err(|_| MovaviError::InvalidJson)?);
+        if !self.description.is_empty() {
+            root.insert("description".to_string(), Value::String(self.description.clone()));
+        }
+        root.insert("hosts".to_string(), serde_json::to_value(hosts).map_err(|_| MovaviError::InvalidJson)?);
+        root.insert("categories".to_string(), Value::Object(cat_map));
+        if !item_values.is_empty() {
+            root.insert("items".to_string(), Value::Array(item_values));
+        }
+        serde_json::to_vec_pretty(&Value::Object(root)).map_err(|_| MovaviError::InvalidJson)
+    }
+
+    /// Extract individual item descriptors from a `config_V4/config.json` document.
+    pub fn extract_items_from_json_str(text: &str) -> Result<Vec<MovaviPackAssetItem>, MovaviError> {
+        if text.len() > MAX_MOVAVI_MANIFEST_BYTES {
+            return Err(MovaviError::TooLarge);
+        }
+        let root: Value = serde_json::from_str(text).map_err(|_| MovaviError::InvalidJson)?;
+        let obj = root.as_object().ok_or(MovaviError::InvalidJson)?;
+        let mut out = Vec::new();
+        for list_key in ["items", "elements", "effects", "resources", "assets", "blocks", "templates"] {
+            let Some(arr) = obj.get(list_key).and_then(Value::as_array) else { continue };
+            for (idx, item) in arr.iter().take(MAX_MPACK_ENTRIES).enumerate() {
+                let Some(io) = item.as_object() else { continue };
+                let asset_path = io
+                    .get("file")
+                    .or_else(|| io.get("path"))
+                    .or_else(|| io.get("asset"))
+                    .or_else(|| io.get("src"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string);
+                if let Some(p) = &asset_path {
+                    validate_path(p).map_err(MovaviError::InvalidPath)?;
+                }
+                let preview_path = io.get("preview").or_else(|| io.get("thumbnail")).and_then(Value::as_str).map(str::to_string);
+                if let Some(p) = &preview_path {
+                    validate_path(p).map_err(MovaviError::InvalidPath)?;
+                }
+                let cat = io
+                    .get("category")
+                    .or_else(|| io.get("type"))
+                    .or_else(|| io.get("kind"))
+                    .and_then(Value::as_str)
+                    .and_then(MovaviEffectCategory::from_tag)
+                    .or_else(|| asset_path.as_deref().and_then(infer_category_from_asset_path))
+                    .unwrap_or(MovaviEffectCategory::Overlays);
+                let id = io
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{}_{}", cat.id(), idx + 1));
+                let title = io
+                    .get("title")
+                    .or_else(|| io.get("name"))
+                    .and_then(|v| v.as_str().or_else(|| v.as_object().and_then(|m| m.get("en").and_then(Value::as_str))))
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| id.clone());
+                let duration_ms = io
+                    .get("durationMs")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                    .or_else(|| io.get("duration").and_then(Value::as_f64).map(|s| (s.max(0.0) * 1000.0).round() as u32));
+                out.push(MovaviPackAssetItem { id, title, category: cat, asset_path, preview_path, duration_ms });
+            }
+        }
+        Ok(out)
     }
 
     /// Bridge this Movavi effect package and its hashed payload files into a native Craft [`Manifest`].
@@ -554,16 +737,18 @@ fn extract_category_counts(obj: &serde_json::Map<String, Value>) -> MovaviCatego
         }
     }
 
-    for list_key in ["items", "elements", "effects", "resources", "assets"] {
-        if let Some(arr) = obj.get(list_key).and_then(Value::as_array) {
-            for item in arr {
-                if let Some(item_obj) = item.as_object() {
-                    let tag = item_obj.get("category").or_else(|| item_obj.get("type")).or_else(|| item_obj.get("kind")).and_then(Value::as_str);
-                    if let Some(t) = tag
-                        && let Some(cat) = MovaviEffectCategory::from_tag(t)
-                    {
-                        let qty = item_obj.get("count").and_then(Value::as_u64).unwrap_or(1);
-                        counts.add(cat, u32::try_from(qty).unwrap_or(1));
+    if counts.total() == 0 {
+        for list_key in ["items", "elements", "effects", "resources", "assets", "blocks", "templates"] {
+            if let Some(arr) = obj.get(list_key).and_then(Value::as_array) {
+                for item in arr {
+                    if let Some(item_obj) = item.as_object() {
+                        let tag = item_obj.get("category").or_else(|| item_obj.get("type")).or_else(|| item_obj.get("kind")).and_then(Value::as_str);
+                        if let Some(t) = tag
+                            && let Some(cat) = MovaviEffectCategory::from_tag(t)
+                        {
+                            let qty = item_obj.get("count").and_then(Value::as_u64).unwrap_or(1);
+                            counts.add(cat, u32::try_from(qty).unwrap_or(1));
+                        }
                     }
                 }
             }
@@ -605,9 +790,21 @@ fn extract_or_infer_hosts(obj: &serde_json::Map<String, Value>, counts: &MovaviC
     }
 
     // Infer ArtCraft host applications from effect asset categories when `config_V4/config.json` omits explicit hosts.
-    if counts.titles > 0 || counts.transitions > 0 || counts.stickers > 0 || counts.callouts > 0 || counts.intro_outro > 0 || counts.overlays > 0 {
+    if counts.titles > 0
+        || counts.transitions > 0
+        || counts.stickers > 0
+        || counts.callouts > 0
+        || counts.intro_outro > 0
+        || counts.overlays > 0
+        || counts.backgrounds > 0
+        || counts.frames > 0
+        || counts.templates_blocks > 0
+    {
         set.insert(MovaviHostApp::FilmCraft);
         set.insert(MovaviHostApp::EffectCraft);
+    }
+    if counts.templates_blocks > 0 {
+        set.insert(MovaviHostApp::DeckCraft);
     }
     if counts.luts > 0 {
         set.insert(MovaviHostApp::FilmCraft);
@@ -886,6 +1083,105 @@ fn extract_named_zip_entry(bytes: &[u8], wanted: &str, max_bytes: usize) -> Opti
     None
 }
 
+/// Build a valid, deterministic `.mpack` PKZIP archive in memory (`config_V4/config.json` + payload assets)
+/// with full Local File Headers, IEEE CRC-32 digests, Central Directory, and End-of-Central-Directory record.
+///
+/// Pure Rust and `wasm32-unknown-unknown`-compatible (zero filesystem or clock access).
+pub fn build_mpack_bytes(
+    manifest: &MovaviPackageManifest,
+    items: &[MovaviPackAssetItem],
+    payload_files: &[(&str, &[u8])],
+) -> Result<Vec<u8>, MovaviError> {
+    if payload_files.len().saturating_add(1) > MAX_MPACK_ENTRIES {
+        return Err(MovaviError::TooLarge);
+    }
+    for &(rel_path, _) in payload_files {
+        validate_path(rel_path).map_err(MovaviError::InvalidPath)?;
+    }
+    let config_bytes = manifest.to_config_v4_json_bytes(items)?;
+    let mut all_entries: Vec<(&str, &[u8])> = Vec::with_capacity(payload_files.len() + 1);
+    all_entries.push((MOVAVI_CONFIG_V4_PATH, &config_bytes));
+    for &(rel_path, data) in payload_files {
+        if !rel_path.eq_ignore_ascii_case(MOVAVI_CONFIG_V4_PATH) {
+            all_entries.push((rel_path, data));
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut cd_records: Vec<(Vec<u8>, u32, u32, u32)> = Vec::with_capacity(all_entries.len());
+    for (name, data) in all_entries {
+        let nb = name.as_bytes();
+        let offset = u32::try_from(out.len()).map_err(|_| MovaviError::TooLarge)?;
+        let size = u32::try_from(data.len()).map_err(|_| MovaviError::TooLarge)?;
+        let name_len = u16::try_from(nb.len()).map_err(|_| MovaviError::TooLarge)?;
+        let crc = crc32_ieee(data);
+
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20_u16.to_le_bytes()); // version needed (2.0)
+        out.extend_from_slice(&0_u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0_u16.to_le_bytes()); // method = Stored
+        out.extend_from_slice(&0_u16.to_le_bytes()); // deterministic mtime
+        out.extend_from_slice(&0x0021_u16.to_le_bytes()); // deterministic mdate (1980-01-01)
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(data);
+        if out.len() > MAX_MPACK_ARCHIVE_BYTES {
+            return Err(MovaviError::TooLarge);
+        }
+        cd_records.push((nb.to_vec(), crc, size, offset));
+    }
+
+    let cd_start = u32::try_from(out.len()).map_err(|_| MovaviError::TooLarge)?;
+    for (nb, crc, size, offset) in &cd_records {
+        let name_len = u16::try_from(nb.len()).map_err(|_| MovaviError::TooLarge)?;
+        out.extend_from_slice(b"PK\x01\x02");
+        out.extend_from_slice(&20_u16.to_le_bytes()); // version made by
+        out.extend_from_slice(&20_u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0_u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0_u16.to_le_bytes()); // method = Stored
+        out.extend_from_slice(&0_u16.to_le_bytes()); // mtime
+        out.extend_from_slice(&0x0021_u16.to_le_bytes()); // mdate
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&size.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes()); // extra len
+        out.extend_from_slice(&0_u16.to_le_bytes()); // comment len
+        out.extend_from_slice(&0_u16.to_le_bytes()); // disk start
+        out.extend_from_slice(&0_u16.to_le_bytes()); // internal attrs
+        out.extend_from_slice(&0_u32.to_le_bytes()); // external attrs
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(nb);
+    }
+    let cd_size = u32::try_from(out.len()).map_err(|_| MovaviError::TooLarge)?.saturating_sub(cd_start);
+    let count = u16::try_from(cd_records.len()).map_err(|_| MovaviError::TooLarge)?;
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_start.to_le_bytes());
+    out.extend_from_slice(&0_u16.to_le_bytes());
+    Ok(out)
+}
+
+fn crc32_ieee(bytes: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    for &b in bytes {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -961,6 +1257,75 @@ mod tests {
             parsed.target_hosts,
             vec![MovaviHostApp::FilmCraft, MovaviHostApp::EffectCraft, MovaviHostApp::PhotoCraft, MovaviHostApp::SoundCraft,]
         );
+        // Companion hosts also include LightCraft (LUTs) and DeckCraft (Titles).
+        let companions = parsed.companion_hosts();
+        assert!(companions.contains(&MovaviHostApp::LightCraft));
+        assert!(companions.contains(&MovaviHostApp::DeckCraft));
+    }
+
+    #[test]
+    fn authors_and_round_trips_2027_blocks_backgrounds_frames_mpack() {
+        let mut categories = MovaviCategoryCounts::default();
+        categories.templates_blocks = 2;
+        categories.backgrounds = 1;
+        categories.frames = 1;
+        categories.luts = 1;
+
+        let mut localized_names = BTreeMap::new();
+        localized_names.insert("ko".to_string(), "블록 & 프레임 2027 팩".to_string());
+        let manifest = MovaviPackageManifest {
+            id: "com.movavi.templates.vlog_blocks_2027".to_string(),
+            title: "Vlog Blocks & Frames 2027".to_string(),
+            localized_names,
+            version: Version::new(27, 0, 1),
+            author: "ArtCraft Studio".to_string(),
+            description: "Modular Movavi 2027 video Blocks, backgrounds, frames, and LUTs.".to_string(),
+            categories,
+            target_hosts: vec![MovaviHostApp::FilmCraft, MovaviHostApp::DeckCraft, MovaviHostApp::LightCraft],
+        };
+        let items = vec![
+            MovaviPackAssetItem {
+                id: "intro_block_01".to_string(),
+                title: "Fast Vlog Intro Block".to_string(),
+                category: MovaviEffectCategory::TemplatesBlocks,
+                asset_path: Some("blocks/intro_block_01.json".to_string()),
+                preview_path: None,
+                duration_ms: Some(4500),
+            },
+            MovaviPackAssetItem {
+                id: "cinema_lut_01".to_string(),
+                title: "Cinema Gold".to_string(),
+                category: MovaviEffectCategory::Luts,
+                asset_path: Some("luts/cinema_gold.cube".to_string()),
+                preview_path: None,
+                duration_ms: None,
+            },
+        ];
+        let mpack = build_mpack_bytes(
+            &manifest,
+            &items,
+            &[
+                ("blocks/intro_block_01.json", br#"{"block":"Intro","duration":4.5}"#),
+                ("luts/cinema_gold.cube", b"LUT_3D_SIZE 2\n0 0 0\n"),
+            ],
+        )
+        .unwrap();
+
+        let inspected = inspect_mpack_bytes(&mpack).unwrap();
+        assert_eq!(inspected.manifest.id, "com.movavi.templates.vlog_blocks_2027");
+        assert_eq!(inspected.manifest.localized_title("ko"), "블록 & 프레임 2027 팩");
+        assert_eq!(inspected.manifest.categories.templates_blocks, 2);
+        assert_eq!(inspected.manifest.categories.backgrounds, 1);
+        assert_eq!(inspected.manifest.categories.frames, 1);
+        assert_eq!(inspected.manifest.categories.luts, 1);
+        assert!(inspected.manifest.target_hosts.contains(&MovaviHostApp::DeckCraft));
+        assert!(inspected.manifest.target_hosts.contains(&MovaviHostApp::LightCraft));
+
+        let cfg_raw = extract_named_zip_entry(&mpack, MOVAVI_CONFIG_V4_PATH, MAX_MOVAVI_MANIFEST_BYTES).unwrap();
+        let parsed_items = MovaviPackageManifest::extract_items_from_json_str(std::str::from_utf8(&cfg_raw).unwrap()).unwrap();
+        assert_eq!(parsed_items.len(), 2);
+        assert_eq!(parsed_items[0].category, MovaviEffectCategory::TemplatesBlocks);
+        assert_eq!(parsed_items[0].duration_ms, Some(4500));
     }
 
     #[test]

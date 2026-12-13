@@ -43,7 +43,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         ),
         query(
             "converter.upscaleFrame",
-            "Edge-Directed 2x/4x RGBA Upscale",
+            "Edge-Directed 2x/4x/8x RGBA Upscale",
             r#"{"width":n,"height":n,"scaleFactor":n?,"rgbaBase64":str,"splitRatio":n?}"#,
             cmd_upscale_frame,
         ),
@@ -53,6 +53,30 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             "Shift & Normalize Subtitle File on Disk",
             r#"{"path":str,"outPath":str?,"offsetMs":n,"encodingHint":str?}"#,
             cmd_sync_subtitle_file,
+        ),
+        query(
+            "converter.detectBlackBars",
+            "Auto-Detect Letterbox & Pillarbox Black Bars (CropDetector)",
+            r#"{"width":n,"height":n,"rgbaBase64":str,"lumaThreshold":n?}"#,
+            cmd_detect_black_bars,
+        ),
+        query(
+            "converter.superSpeedTrimMp4",
+            "SuperSpeed Zero-Re-Encode Lossless MP4 GOP Trimmer",
+            r#"{"startSec":n,"endSec":n,"path":str?,"outPath":str?,"base64":str?}"#,
+            cmd_superspeed_trim_mp4,
+        ),
+        query(
+            "converter.splitMovieMp4",
+            "Movavi SplitMovie Lossless Multi-Segment MP4 Cutter",
+            r#"{"segments":[obj],"path":str?,"outDir":str?,"base64":str?}"#,
+            cmd_split_movie_mp4,
+        ),
+        query(
+            "converter.runWatchFolder",
+            "Match & Plan Watch Folder Automation Queue",
+            r#"{"files":[obj],"rules":[obj]}"#,
+            cmd_run_watch_folder,
         ),
     ]
 }
@@ -423,11 +447,11 @@ fn collect_tkhd_matrix_offsets(buf: &[u8], start: usize, end: usize, depth: usiz
 // 4. 2x / 4x Edge-Directed Upscaler + Before/After Split Comparison Frame
 // ---------------------------------------------------------------------------------------------
 
-/// Upscales an RGBA8 frame by `2x` or `4x` using Sobel gradient-guided edge-directed interpolation
-/// with subtle detail-preserving contrast restoration.
+/// Upscales an RGBA8 frame by `2x`, `4x`, or `8x` using Sobel gradient-guided edge-directed
+/// interpolation with detail-preserving contrast restoration.
 pub fn upscale_rgba_frame(src: &[u8], src_w: u32, src_h: u32, scale_factor: u32) -> std::result::Result<(u32, u32, Vec<u8>), String> {
-    if !matches!(scale_factor, 2 | 4) {
-        return Err(format!("scale_factor must be 2 or 4, got {scale_factor}"));
+    if !matches!(scale_factor, 2 | 4 | 8) {
+        return Err(format!("scale_factor must be 2, 4, or 8, got {scale_factor}"));
     }
     let w = src_w as usize;
     let h = src_h as usize;
@@ -436,11 +460,14 @@ pub fn upscale_rgba_frame(src: &[u8], src_w: u32, src_h: u32, scale_factor: u32)
     }
     let (w2, h2, pass1) = upscale_2x_edge_directed(src, w, h);
     if scale_factor == 2 {
-        Ok((w2 as u32, h2 as u32, pass1))
-    } else {
-        let (w4, h4, pass2) = upscale_2x_edge_directed(&pass1, w2, h2);
-        Ok((w4 as u32, h4 as u32, pass2))
+        return Ok((w2 as u32, h2 as u32, pass1));
     }
+    let (w4, h4, pass2) = upscale_2x_edge_directed(&pass1, w2, h2);
+    if scale_factor == 4 {
+        return Ok((w4 as u32, h4 as u32, pass2));
+    }
+    let (w8, h8, pass3) = upscale_2x_edge_directed(&pass2, w4, h4);
+    Ok((w8 as u32, h8 as u32, pass3))
 }
 
 fn upscale_2x_edge_directed(src: &[u8], sw: usize, sh: usize) -> (usize, usize, Vec<u8>) {
@@ -811,6 +838,285 @@ fn cmd_sync_subtitle_file(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+// ---------------------------------------------------------------------------------------------
+// 6. `CropDetector` Auto Black-Bar Detection & `SuperSpeed` / `SplitMovie` Lossless MP4 Remuxer
+// ---------------------------------------------------------------------------------------------
+
+/// Auto-detected active content rectangle excluding letterbox/pillarbox black bars (`CropDetectorImplYUV420P`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlackBarCropResult {
+    pub detected: bool,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+    pub left_pct: f64,
+    pub top_pct: f64,
+    pub right_pct: f64,
+    pub bottom_pct: f64,
+}
+
+/// Scans an RGBA8 frame from all 4 borders inward (`CropDetectorImplYUV420P` parity) to locate
+/// letterbox/pillarbox black bars without false-cropping low-key dark scenes.
+pub fn detect_black_bars_rgba(rgba: &[u8], width: u32, height: u32, luma_threshold: f32) -> std::result::Result<BlackBarCropResult, String> {
+    let (w, h) = (width as usize, height as usize);
+    if w < 4 || h < 4 || rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        return Err("RGBA frame must be at least 4x4".into());
+    }
+    let thresh = luma_threshold.clamp(2.0, 48.0);
+    let row_is_bar = |ry: usize| -> bool {
+        let (mut sum, mut hi) = (0.0f32, 0.0f32);
+        for x in 0..w {
+            let l = luma(px_at(rgba, w, x, ry));
+            sum += l;
+            hi = hi.max(l);
+        }
+        (sum / (w as f32)) <= thresh && hi <= thresh + 14.0
+    };
+    let col_is_bar = |cx: usize| -> bool {
+        let (mut sum, mut hi) = (0.0f32, 0.0f32);
+        for y in 0..h {
+            let l = luma(px_at(rgba, w, cx, y));
+            sum += l;
+            hi = hi.max(l);
+        }
+        (sum / (h as f32)) <= thresh && hi <= thresh + 14.0
+    };
+
+    let mut top = (0..(h * 2 / 5)).take_while(|&y| row_is_bar(y)).count() & !1;
+    let mut bottom = (0..(h * 2 / 5)).take_while(|&k| row_is_bar(h - 1 - k)).count() & !1;
+    let mut left = (0..(w * 2 / 5)).take_while(|&x| col_is_bar(x)).count() & !1;
+    let mut right = (0..(w * 2 / 5)).take_while(|&k| col_is_bar(w - 1 - k)).count() & !1;
+
+    if left + right + 4 > w {
+        left = 0;
+        right = 0;
+    }
+    if top + bottom + 4 > h {
+        top = 0;
+        bottom = 0;
+    }
+    let cw = (w - left - right) & !1;
+    let ch = (h - top - bottom) & !1;
+    let pct = |n: usize, d: usize| ((n as f64 * 100.0 / (d.max(1) as f64)) * 100.0).round() / 100.0;
+    Ok(BlackBarCropResult {
+        detected: left > 0 || right > 0 || top > 0 || bottom > 0,
+        x: left as u32,
+        y: top as u32,
+        width: cw.max(2) as u32,
+        height: ch.max(2) as u32,
+        left_pct: pct(left, w),
+        top_pct: pct(top, h),
+        right_pct: pct(right, w),
+        bottom_pct: pct(bottom, h),
+    })
+}
+
+/// Summary of one lossless `SuperSpeed` / `SplitMovie` MP4 segment remux (`FilterCutControllerStreamRawImpl`).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LosslessSegmentOutput {
+    pub bytes: Vec<u8>,
+    pub snapped_start_sec: f64,
+    pub actual_end_sec: f64,
+    pub packets_copied: usize,
+}
+
+/// Zero-re-encode ISO-BMFF `.mp4` GOP trimmer (`StreamRawGOP` + `H264PTSRestorer` parity):
+/// snaps `start_sec` to the preceding IDR sync keyframe on the video track and copies compressed
+/// packets across all playable tracks into a fresh fast-start `.mp4` container without re-encoding.
+pub fn lossless_trim_mp4_bytes(mp4_bytes: &[u8], start_sec: f64, end_sec: f64) -> std::result::Result<LosslessSegmentOutput, String> {
+    use filmcraft_isobmff::{Brand, Mp4Writer, TrackConfig, TrackKind, WriteSample, WriterOptions};
+
+    let file = filmcraft_isobmff::open(mp4_bytes).map_err(|e| format!("ISO-BMFF parse failed: {e}"))?;
+    if file.tracks.is_empty() {
+        return Err("MP4 container has no tracks".into());
+    }
+    let clean_start = if start_sec.is_finite() { start_sec.max(0.0) } else { 0.0 };
+    let clean_end = if end_sec.is_finite() && end_sec > clean_start { end_sec } else { clean_start + 3600.0 };
+
+    let snapped_start = if let Some(vi) = file.track_of_kind(TrackKind::Video) {
+        let vt = &file.tracks[vi];
+        let ts = f64::from(vt.timescale.max(1));
+        let want_pts = (clean_start * ts).round() as i64;
+        let idx = vt.sample_at_presentation_time(want_pts).unwrap_or(0);
+        let sync_idx = vt.sync_sample_before(idx);
+        vt.samples.get(sync_idx).map_or(clean_start, |s| (s.pts.max(0) as f64) / ts)
+    } else {
+        clean_start
+    };
+
+    let mut mux = Mp4Writer::new(std::io::Cursor::new(Vec::new()), WriterOptions::new(Brand::Mp4)).map_err(|e| format!("MP4 writer init: {e}"))?;
+    let mut packets_copied = 0usize;
+    let mut max_end_sec = snapped_start;
+
+    for (ti, tr) in file.tracks.iter().enumerate() {
+        let Some(entry) = tr.entries.first() else { continue };
+        if tr.samples.is_empty() || tr.timescale == 0 {
+            continue;
+        }
+        let ts = f64::from(tr.timescale);
+        let min_pts = (snapped_start * ts).floor() as i64;
+        let max_pts = (clean_end * ts).ceil() as i64;
+        let start_idx = if tr.kind == TrackKind::Video {
+            let raw = tr.sample_at_presentation_time(min_pts).unwrap_or(0);
+            tr.sync_sample_before(raw)
+        } else {
+            tr.samples.partition_point(|s| s.pts < min_pts).min(tr.samples.len().saturating_sub(1))
+        };
+
+        let out_tid = mux.add_track(TrackConfig::new(entry.clone(), tr.timescale)).map_err(|e| format!("MP4 add_track: {e}"))?;
+        for si in start_idx..tr.samples.len() {
+            let sample = &tr.samples[si];
+            if sample.pts >= max_pts && packets_copied > 0 {
+                break;
+            }
+            let payload = file.read_sample(mp4_bytes, ti, si).map_err(|e| format!("read sample {si}: {e}"))?;
+            let is_sync = tr.sync_sample_before(si) == si;
+            let comp_off = (sample.pts - sample.dts).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+            mux.write_sample(out_tid, WriteSample { data: &payload, duration: sample.duration.max(1), composition_offset: comp_off, is_sync })
+                .map_err(|e| format!("write sample {si}: {e}"))?;
+            packets_copied += 1;
+            let s_end = ((sample.pts + i64::from(sample.duration)) as f64) / ts;
+            max_end_sec = max_end_sec.max(s_end);
+        }
+    }
+    if packets_copied == 0 {
+        return Err("no samples fell inside requested SuperSpeed trim window".into());
+    }
+    let cursor = mux.finish_faststart().map_err(|e| format!("MP4 faststart finalize: {e}"))?;
+    Ok(LosslessSegmentOutput {
+        bytes: cursor.into_inner(),
+        snapped_start_sec: (snapped_start * 1000.0).round() / 1000.0,
+        actual_end_sec: (max_end_sec * 1000.0).round() / 1000.0,
+        packets_copied,
+    })
+}
+
+/// Cuts multiple `(start_sec, end_sec)` ranges losslessly from `mp4_bytes` (`Movavi SplitMovie`).
+pub fn split_movie_mp4_bytes(mp4_bytes: &[u8], segments: &[(f64, f64)]) -> std::result::Result<Vec<LosslessSegmentOutput>, String> {
+    if segments.is_empty() {
+        return Err("at least one (startSec, endSec) segment is required for SplitMovie".into());
+    }
+    let mut out = Vec::with_capacity(segments.len());
+    for &(s0, s1) in segments.iter().take(128) {
+        out.push(lossless_trim_mp4_bytes(mp4_bytes, s0, s1)?);
+    }
+    Ok(out)
+}
+
+fn cmd_detect_black_bars(_: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "converter.detectBlackBars";
+    let w = u64_p(p, "width").ok_or_else(|| bad(CMD, "need `width`"))? as u32;
+    let h = u64_p(p, "height").ok_or_else(|| bad(CMD, "need `height`"))? as u32;
+    let b64 = str_p(p, "rgbaBase64").ok_or_else(|| bad(CMD, "need `rgbaBase64`"))?;
+    let rgba = decode_base64(b64).map_err(|e| bad(CMD, format!("invalid base64: {e}")))?;
+    let thresh = f64_p(p, "lumaThreshold").unwrap_or(14.0) as f32;
+    let res = detect_black_bars_rgba(&rgba, w, h, thresh).map_err(|e| bad(CMD, e))?;
+    serde_json::to_value(res).map_err(|e| EngineError::Other(e.to_string()))
+}
+
+fn read_mp4_input(s: &Session, p: &Value, cmd: &str) -> Result<Vec<u8>> {
+    if let Some(b64) = str_p(p, "base64") {
+        decode_base64(b64).map_err(|e| bad(cmd, format!("invalid base64: {e}")))
+    } else if let Some(path) = str_p(p, "path") {
+        s.services.read_file(path).map_err(|e| bad(cmd, format!("cannot read `{path}`: {e}")))
+    } else {
+        Err(bad(cmd, "supply `path` or inline `base64` MP4 bytes"))
+    }
+}
+
+fn cmd_superspeed_trim_mp4(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "converter.superSpeedTrimMp4";
+    let start_sec = f64_p(p, "startSec").ok_or_else(|| bad(CMD, "need `startSec`"))?;
+    let end_sec = f64_p(p, "endSec").ok_or_else(|| bad(CMD, "need `endSec`"))?;
+    let src_bytes = read_mp4_input(s, p, CMD)?;
+    let trimmed = lossless_trim_mp4_bytes(&src_bytes, start_sec, end_sec).map_err(|e| bad(CMD, e))?;
+    if let Some(out_path) = str_p(p, "outPath") {
+        s.services.write_file(out_path, &trimmed.bytes).map_err(|e| bad(CMD, format!("cannot write `{out_path}`: {e}")))?;
+        return Ok(json!({
+            "outPath": out_path,
+            "bytes": trimmed.bytes.len(),
+            "snappedStartSec": trimmed.snapped_start_sec,
+            "actualEndSec": trimmed.actual_end_sec,
+            "packetsCopied": trimmed.packets_copied,
+        }));
+    }
+    Ok(json!({
+        "bytes": trimmed.bytes.len(),
+        "snappedStartSec": trimmed.snapped_start_sec,
+        "actualEndSec": trimmed.actual_end_sec,
+        "packetsCopied": trimmed.packets_copied,
+        "base64": encode_base64(&trimmed.bytes),
+    }))
+}
+
+fn cmd_split_movie_mp4(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "converter.splitMovieMp4";
+    let seg_arr = p.get("segments").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `segments` array of `{startSec, endSec}`"))?;
+    let mut ranges = Vec::with_capacity(seg_arr.len());
+    for sv in seg_arr.iter().take(128) {
+        let s0 = sv.get("startSec").or_else(|| sv.get("in")).and_then(Value::as_f64).unwrap_or(0.0);
+        let s1 = sv.get("endSec").or_else(|| sv.get("out")).and_then(Value::as_f64).unwrap_or(s0 + 1.0);
+        ranges.push((s0, s1));
+    }
+    let src_bytes = read_mp4_input(s, p, CMD)?;
+    let outputs = split_movie_mp4_bytes(&src_bytes, &ranges).map_err(|e| bad(CMD, e))?;
+    let out_dir = str_p(p, "outDir");
+    let mut items = Vec::with_capacity(outputs.len());
+    for (idx, seg) in outputs.iter().enumerate() {
+        if let Some(dir) = out_dir {
+            let file_path = format!("{}/segment_{:02}.mp4", dir.trim_end_matches(['/', '\\']), idx + 1);
+            s.services.write_file(&file_path, &seg.bytes).map_err(|e| bad(CMD, format!("cannot write `{file_path}`: {e}")))?;
+            items.push(json!({
+                "index": idx + 1,
+                "outPath": file_path,
+                "bytes": seg.bytes.len(),
+                "snappedStartSec": seg.snapped_start_sec,
+                "actualEndSec": seg.actual_end_sec,
+                "packetsCopied": seg.packets_copied,
+            }));
+        } else {
+            items.push(json!({
+                "index": idx + 1,
+                "bytes": seg.bytes.len(),
+                "snappedStartSec": seg.snapped_start_sec,
+                "actualEndSec": seg.actual_end_sec,
+                "packetsCopied": seg.packets_copied,
+                "base64": encode_base64(&seg.bytes),
+            }));
+        }
+    }
+    Ok(json!({ "segmentCount": items.len(), "segments": items }))
+}
+
+fn cmd_run_watch_folder(_: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "converter.runWatchFolder";
+    let rules_val = p.get("rules").cloned().unwrap_or_else(|| json!([]));
+    let rules: Vec<WatchFolderRule> = serde_json::from_value(rules_val).map_err(|e| bad(CMD, format!("invalid `rules`: {e}")))?;
+    let files_arr = p.get("files").and_then(Value::as_array).ok_or_else(|| bad(CMD, "need `files` array of `{path, sizeBytes}`"))?;
+    let presets = converter_presets();
+    let mut jobs = Vec::new();
+    for fv in files_arr.iter().take(2048) {
+        let Some(fp) = fv.get("path").and_then(Value::as_str) else { continue };
+        let sz = fv.get("sizeBytes").and_then(Value::as_u64).unwrap_or(0);
+        for rule in match_watch_folder_rules(fp, sz, &rules) {
+            let ext = presets.iter().find(|pr| pr.id == rule.preset_id).map_or("mp4", |pr| pr.container);
+            let stem = std::path::Path::new(fp).file_stem().and_then(|s| s.to_str()).unwrap_or("converted");
+            let out_path = format!("{}/{stem}.{ext}", rule.output_dir.trim_end_matches(['/', '\\']));
+            jobs.push(json!({
+                "sourcePath": fp,
+                "ruleId": rule.id,
+                "presetId": rule.preset_id,
+                "outputPath": out_path,
+                "deleteSourceOnComplete": rule.delete_source_on_complete,
+            }));
+        }
+    }
+    Ok(json!({ "matchedJobs": jobs.len(), "jobs": jobs }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -873,7 +1179,7 @@ mod tests {
     }
 
     #[test]
-    fn upscaler_split_preview_subtitle_sync_and_watch_folder_work() {
+    fn upscaler_8x_crop_detector_superspeed_mp4_trim_and_split_movie_work() {
         let mut src = vec![0u8; 4 * 4 * 4];
         for px in src.as_chunks_mut::<4>().0 {
             *px = [30, 120, 210, 255];
@@ -883,15 +1189,47 @@ mod tests {
         assert_eq!(up2.len(), 8 * 8 * 4);
         let (w4, h4, _) = upscale_rgba_frame(&src, 4, 4, 4).expect("4x upscale");
         assert_eq!((w4, h4), (16, 16));
+        let (w8, h8, _) = upscale_rgba_frame(&src, 4, 4, 8).expect("8x upscale");
+        assert_eq!((w8, h8), (32, 32));
+
+        // CropDetector letterbox detection: 32x24 frame with 4px top & 4px bottom black bars
+        let mut letterbox = vec![0u8; 32 * 24 * 4];
+        for y in 4..20 {
+            for x in 0..32 {
+                let i = (y * 32 + x) * 4;
+                letterbox[i..i + 4].copy_from_slice(&[180, 120, 90, 255]);
+            }
+        }
+        let crop = detect_black_bars_rgba(&letterbox, 32, 24, 12.0).expect("detect black bars");
+        assert!(crop.detected);
+        assert_eq!((crop.x, crop.y, crop.width, crop.height), (0, 4, 32, 16));
+
+        // Real zero-re-encode SuperSpeed trim & SplitMovie multi-segment cut on H.264 MP4
+        let frames: Vec<Vec<u8>> = (0..12u8)
+            .map(|fi| {
+                let mut f = vec![0u8; 32 * 32 * 4];
+                for px in f.as_chunks_mut::<4>().0 {
+                    *px = [40 + fi * 12, 90, 180, 255];
+                }
+                f
+            })
+            .collect();
+        let mp4 = crate::movavi_recorder::encode_capture_frames_h264_mp4(&frames, (32, 32), 6, 1200, &[]).expect("encode mp4");
+        let trimmed = lossless_trim_mp4_bytes(&mp4, 0.0, 1.0).expect("lossless SuperSpeed trim");
+        assert!(trimmed.packets_copied >= 4 && trimmed.packets_copied < 12);
+        assert_eq!(&trimmed.bytes[4..8], b"ftyp");
+
+        let split = split_movie_mp4_bytes(&mp4, &[(0.0, 0.8), (0.8, 2.0)]).expect("SplitMovie 2 segments");
+        assert_eq!(split.len(), 2);
+        assert!(split[0].bytes.len() > 128 && split[1].bytes.len() > 128);
 
         let dark = vec![10u8; 8 * 4 * 4];
         let bright = vec![240u8; 8 * 4 * 4];
-        let split = build_split_comparison_frame(&dark, &bright, 8, 4, 0.5).expect("split preview");
-        assert_eq!(split[0], 10);
-        assert_eq!(split[4 * 4], 255); // divider at x=4
-        assert_eq!(split[7 * 4], 240);
+        let split_cmp = build_split_comparison_frame(&dark, &bright, 8, 4, 0.5).expect("split preview");
+        assert_eq!(split_cmp[0], 10);
+        assert_eq!(split_cmp[4 * 4], 255);
+        assert_eq!(split_cmp[7 * 4], 240);
 
-        // CP1252 smart quote (0x92 -> ’) + SRT timestamp shift (+1500 ms)
         let cp1252_srt = b"\xEF\xBB\xBF1\r\n00:00:01,200 --> 00:00:03,500\r\nDon\x92t blink!\r\n";
         let clean = normalize_subtitle_bytes(cp1252_srt, Some("cp1252"));
         assert!(clean.contains("Don’t blink!"));

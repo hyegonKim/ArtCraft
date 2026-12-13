@@ -158,13 +158,14 @@ fn display_count(window: &winit::window::Window) -> Option<usize> {
 const APP_ID: &str = "ai.storyteller.deckcraft";
 
 const USAGE: &str = "\
-Usage: deckcraft [--control PORT] [--sample] [--show] [FILE...]
+Usage: deckcraft [--control PORT] [--workflow SLUG] [--sample] [--show] [FILE...]
 
-  --control PORT  JSON control server on 127.0.0.1:PORT
-  --sample        open the sample presentation
-  --show          start the slide show
-  --help, -h      print this help and exit
-  --version, -V   print the version and exit
+  --control PORT   JSON control server on 127.0.0.1:PORT
+  --workflow SLUG  open a Craft Launcher workflow (`movavi-slideshow`)
+  --sample         open the sample presentation
+  --show           start the slide show
+  --help, -h       print this help and exit
+  --version, -V    print the version and exit
 
 A PowerPoint Show (.ppsx) given last starts its slide show.
 ";
@@ -172,7 +173,7 @@ A PowerPoint Show (.ppsx) given last starts its slide show.
 enum Startup {
     Help,
     Version,
-    Run { control_port: Option<u16>, files: Vec<String>, sample: bool, show: bool },
+    Run { control_port: Option<u16>, files: Vec<String>, sample: bool, show: bool, workflow: Option<String> },
 }
 
 /// `--help` and `--version` leave before the window and the log file.
@@ -180,20 +181,25 @@ fn startup(mut control_port: Option<u16>, args: impl IntoIterator<Item = String>
     let mut files = Vec::new();
     let mut sample = false;
     let mut show = false;
+    let mut workflow = None;
     let mut args = args.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => control_port = args.next().and_then(|p| p.parse().ok()),
+            "--workflow" => workflow = args.next().filter(|w| !w.trim().is_empty()),
             "--sample" => sample = true,
             "--show" => show = true,
             "--version" | "-V" => return Startup::Version,
             "--help" | "-h" => return Startup::Help,
+            a if a.starts_with("--workflow=") => {
+                workflow = a.strip_prefix("--workflow=").map(str::to_string).filter(|w| !w.trim().is_empty());
+            }
             // The process serial number older macOS adds when Finder launches the app.
             a if a.starts_with("-psn_") => {}
             _ => files.push(a),
         }
     }
-    Startup::Run { control_port, files, sample, show }
+    Startup::Run { control_port, files, sample, show, workflow }
 }
 
 fn app_icon() -> Option<egui::IconData> {
@@ -214,7 +220,7 @@ fn main() -> eframe::Result {
         }
         return Ok(());
     }
-    let (control_port, files, sample, show) =
+    let (control_port, files, sample, show, workflow) =
         match startup(std::env::var("DECKCRAFT_CONTROL_PORT").ok().and_then(|p| p.parse().ok()), std::env::args().skip(1)) {
             Startup::Help => {
                 print!("{USAGE}");
@@ -224,7 +230,7 @@ fn main() -> eframe::Result {
                 println!("deckcraft {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
-            Startup::Run { control_port, files, sample, show } => (control_port, files, sample, show),
+            Startup::Run { control_port, files, sample, show, workflow } => (control_port, files, sample, show, workflow),
         };
     log::info!("DeckCraft {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     // The log file lives under the settings directory; opened after the arguments, so `--help` and
@@ -315,6 +321,14 @@ fn main() -> eframe::Result {
             }
             if sample && let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
                 log::error!("sample: {e}");
+            } else if !sample
+                && files.is_empty()
+                && workflow.as_deref().is_some_and(|w| matches!(w, "movavi-slideshow" | "slideshow" | "slideshow-wizard"))
+            {
+                match app.session.execute("movavi.buildSlideshow", &serde_json::json!({})) {
+                    Ok(_) => app.set_status("Movavi Slideshow Wizard ready (120 BPM beat-synced transitions)".to_string()),
+                    Err(e) => log::error!("movavi.buildSlideshow: {e}"),
+                }
             }
             // A .ppsx opened last starts its slide show (#862).
             for (f, e) in app.open_from_system(&files) {
@@ -389,13 +403,28 @@ mod tests {
         assert!(matches!(startup(None, ["-h".to_string()]), Startup::Help));
         assert!(matches!(startup(None, ["talk.pptx".to_string(), "--help".to_string()]), Startup::Help));
         assert!(matches!(startup(None, ["--version".to_string()]), Startup::Version));
-        let launch = startup(Some(9), ["--sample".to_string(), "--control".to_string(), "4242".to_string(), "talk.pptx".to_string()]);
+        let launch = startup(
+            Some(9),
+            [
+                "--sample".to_string(),
+                "--workflow".to_string(),
+                "movavi-slideshow".to_string(),
+                "--control".to_string(),
+                "4242".to_string(),
+                "talk.pptx".to_string(),
+            ],
+        );
         assert!(matches!(launch, Startup::Run { .. }));
-        if let Startup::Run { control_port, files, sample, show } = launch {
+        if let Startup::Run { control_port, files, sample, show, workflow } = launch {
             assert_eq!(control_port, Some(4242));
             assert_eq!(files, ["talk.pptx".to_string()]);
+            assert_eq!(workflow.as_deref(), Some("movavi-slideshow"));
             assert!(sample);
             assert!(!show);
+        }
+        if let Startup::Run { files, workflow, .. } = startup(None, ["--workflow=movavi-slideshow".to_string()]) {
+            assert!(files.is_empty());
+            assert_eq!(workflow.as_deref(), Some("movavi-slideshow"));
         }
     }
 

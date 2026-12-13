@@ -139,6 +139,19 @@ fn crc32(data: &[u8]) -> u32 {
     !crc
 }
 
+pub(crate) fn crc32_bytes(data: &[u8]) -> u32 {
+    crc32(data)
+}
+
+pub(crate) fn inflate_raw_deflate(data: &[u8]) -> Result<Vec<u8>> {
+    let mut reader = BitReader::new(data);
+    inflate(&mut reader)
+}
+
+pub(crate) fn decode_text_bytes(raw: &[u8]) -> Result<String> {
+    decode_xml_bytes(raw)
+}
+
 fn gunzip(bytes: &[u8]) -> Result<Vec<u8>> {
     if bytes.len() < 18 || bytes[0] != 0x1F || bytes[1] != 0x8B {
         return Err(gzip_err("invalid gzip header"));

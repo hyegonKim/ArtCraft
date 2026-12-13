@@ -58,7 +58,7 @@ pub fn prepare_plugin_input(
         && let Some(hint) = file_hint
     {
         let path = std::path::Path::new(hint);
-        if path.exists() {
+        if crate::io::read_bounded_file(path, max_binary_bytes).is_some() || crate::io::is_checked_dir(path) {
             let mut pkg = load_plugin_package_from_path(path, Limits { max_binary_bytes, ..Limits::default() })?;
             for c in companions {
                 if !pkg.companions.iter().any(|existing| existing.name.eq_ignore_ascii_case(&c.name)) {
@@ -117,26 +117,16 @@ pub fn prepare_plugin_input(
 /// `*.bundle`, `*.vst3`, `*.clap`, `*.ofx.bundle`), and **mobile `.zip` / `.craftpkg` packages**.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_plugin_package_from_path(path: &std::path::Path, limits: Limits) -> Result<PreparedPluginPackage> {
-    if path.is_file() {
-        let meta = std::fs::metadata(path).map_err(|e| PluginHostError::InvalidBinary(format!("{}: {e}", path.display())))?;
-        if meta.len() == 0 {
-            return Err(PluginHostError::InvalidBinary(format!("{} is empty (0 bytes)", path.display())));
-        }
-        if meta.len() > limits.max_binary_bytes as u64 {
-            return Err(PluginHostError::Limit(format!("{} exceeds {} bytes", path.display(), limits.max_binary_bytes)));
-        }
-        let bytes = std::fs::read(path).map_err(|e| PluginHostError::InvalidBinary(format!("{}: {e}", path.display())))?;
-        if bytes.is_empty() {
-            return Err(PluginHostError::InvalidBinary(format!("{} is empty (0 bytes)", path.display())));
-        }
+    if let Some(bytes) = crate::io::read_bounded_file(path, limits.max_binary_bytes) {
         let hint = path.to_string_lossy().into_owned();
         return prepare_plugin_input(bytes, Vec::new(), Some(&hint), limits.max_binary_bytes);
     }
-    if !path.is_dir() {
-        return Err(PluginHostError::InvalidBinary(format!("plugin path `{}` does not exist", path.display())));
+    if !crate::io::is_checked_dir(path) {
+        return Err(PluginHostError::InvalidBinary(format!("plugin path `{}` does not exist or exceeds limit", path.display())));
     }
 
-    let contents = if path.join("Contents").is_dir() { path.join("Contents") } else { path.to_path_buf() };
+    let contents_sub = path.join("Contents");
+    let contents = if crate::io::is_checked_dir(&contents_sub) { contents_sub } else { path.to_path_buf() };
     let exec_subdirs = [
         "MacOS",
         "MacOS-arm64",
@@ -188,21 +178,15 @@ fn collect_exec_candidates_in_dir(
     out: &mut Vec<(i32, String, std::path::PathBuf, Vec<u8>)>,
     max_bytes: usize,
 ) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for ent in rd.flatten() {
-        let p = ent.path();
-        if p.is_file() {
-            let Ok(meta) = ent.metadata() else { continue };
-            if meta.len() == 0 || meta.len() > max_bytes as u64 {
-                continue;
-            }
-            let Ok(bytes) = std::fs::read(&p) else { continue };
+    for (fname, p) in crate::io::list_dir_entries(dir) {
+        if let Some(bytes) = crate::io::read_bounded_file(&p, max_bytes) {
             if is_supported_executable(&bytes) {
-                let fname = ent.file_name().to_string_lossy().into_owned();
                 let bonus = score_binary_candidate(&fname, &bytes);
                 out.push((base_score + bonus, fname, p, bytes));
             }
-        } else if p.is_dir() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3") || e.eq_ignore_ascii_case("framework")) {
+        } else if crate::io::is_checked_dir(&p)
+            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3") || e.eq_ignore_ascii_case("framework"))
+        {
             collect_exec_candidates_in_dir(&p, base_score, out, max_bytes);
         }
     }
@@ -215,48 +199,36 @@ fn collect_companion_binaries_in_dir(
     companions: &mut Vec<CompanionLibrary>,
     max_bytes: usize,
 ) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for ent in rd.flatten() {
+    for (fname, p) in crate::io::list_dir_entries(dir) {
         if companions.len() >= super::linker::MAX_COMPANION_MODULES {
             break;
         }
-        let p = ent.path();
-        if p.is_file() {
-            if skip_name.is_some_and(|s| s == ent.file_name()) {
-                continue;
-            }
-            let fname = ent.file_name().to_string_lossy().into_owned();
-            if is_system_or_host_shim_library(&fname) || companions.iter().any(|c| c.name.eq_ignore_ascii_case(&fname)) {
-                continue;
-            }
-            let Ok(meta) = ent.metadata() else { continue };
-            if meta.len() == 0 || meta.len() > max_bytes as u64 {
-                continue;
-            }
-            if let Ok(bytes) = std::fs::read(&p)
-                && is_supported_executable(&bytes)
-            {
-                companions.push(CompanionLibrary { name: fname, bytes });
-            }
-        } else if p.is_dir() {
+        if crate::io::is_checked_dir(&p) {
             collect_companion_binaries_in_dir(&p, skip_name, companions, max_bytes);
+            continue;
+        }
+        if skip_name.is_some_and(|s| s == std::ffi::OsStr::new(&fname)) {
+            continue;
+        }
+        if is_system_or_host_shim_library(&fname) || companions.iter().any(|c| c.name.eq_ignore_ascii_case(&fname)) {
+            continue;
+        }
+        if let Some(bytes) = crate::io::read_bounded_file(&p, max_bytes)
+            && is_supported_executable(&bytes)
+        {
+            companions.push(CompanionLibrary { name: fname, bytes });
         }
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn collect_rsrc_files_in_dir(dir: &std::path::Path, out: &mut Vec<Vec<u8>>, max_bytes: usize) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
-    for ent in rd.flatten() {
+    for (_fname, p) in crate::io::list_dir_entries(dir) {
         if out.len() >= MAX_RSRC_ITEMS {
             break;
         }
-        let p = ent.path();
-        if p.is_file()
-            && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rsrc"))
-            && let Ok(meta) = ent.metadata()
-            && meta.len() <= max_bytes as u64
-            && let Ok(bytes) = std::fs::read(&p)
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rsrc"))
+            && let Some(bytes) = crate::io::read_bounded_file(&p, max_bytes)
         {
             extract_apple_rsrc_fork_items(&bytes, out);
         }

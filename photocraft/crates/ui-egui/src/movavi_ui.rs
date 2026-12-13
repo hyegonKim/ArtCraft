@@ -112,7 +112,7 @@ impl SplitWipePreview {
 }
 
 /// Persisted UI state for Movavi 1-Click Quick Workflows, Favorites (`★`), and Split-Wipe comparison.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct MovaviUiState {
     pub split_wipe: SplitWipePreview,
@@ -122,6 +122,23 @@ pub struct MovaviUiState {
     pub favorites_only: bool,
     /// Toggle for optional B&W colorization in 1-Click `Restore Old Photo`.
     pub restore_colorize: bool,
+    /// Interactive intensity (`0.0..=1.0`) for Magic Enhance & Atmospheric overlays.
+    pub effect_intensity: f32,
+    /// Active atmospheric preset (`"lightLeaks"`, `"sunRays"`, `"fog"`, `"bokehLights"`, `"filmDust"`).
+    pub atmospheric_preset: String,
+}
+
+impl Default for MovaviUiState {
+    fn default() -> Self {
+        Self {
+            split_wipe: SplitWipePreview::default(),
+            favorites: Vec::new(),
+            favorites_only: false,
+            restore_colorize: false,
+            effect_intensity: 0.85,
+            atmospheric_preset: "lightLeaks".into(),
+        }
+    }
 }
 
 impl MovaviUiState {
@@ -144,11 +161,15 @@ pub const MOVAVI_WORKFLOWS: &[(&str, &str)] = &[
     ("photo.magicEnhance", "Magic Enhance"),
     ("photo.restoreOldPhoto", "Restore Old Photo"),
     ("photo.portraitRetouch", "Portrait Retouch & Bokeh"),
+    ("photo.aiBackgroundSwap", "AI Background Swap"),
+    ("photo.aiObjectRemove", "AI Object Removal"),
+    ("photo.atmosphericEffect", "Atmospheric Effects"),
+    ("photo.batchProcess", "Movavi Photo Batch"),
     ("capture.stitchScrolling", "Stitch Scrolling Capture"),
 ];
 
 /// Activates a Creator Hub `--workflow <slug>` startup preset (`magic-enhance`,
-/// `restore-old-photo`, or `scrolling-screenshot`) on `PhotocraftApp`.
+/// `restore-old-photo`, `photo-batch`, or `scrolling-screenshot`) on `PhotocraftApp`.
 pub fn apply_launch_workflow(app: &mut PhotocraftApp, slug: &str) {
     match slug.trim() {
         "magic-enhance" => {
@@ -159,7 +180,7 @@ pub fn apply_launch_workflow(app: &mut PhotocraftApp, slug: &str) {
             app.ui.status = "Movavi Quick Workflow: Magic Photo Enhance ready".into();
             app.ui.status_error = false;
             if app.session.is_enabled("photo.magicEnhance") {
-                let _ = app.run("photo.magicEnhance", json!({}));
+                let _ = app.run("photo.magicEnhance", json!({ "intensity": app.ui.movavi.effect_intensity }));
             }
         }
         "restore-old-photo" => {
@@ -174,13 +195,23 @@ pub fn apply_launch_workflow(app: &mut PhotocraftApp, slug: &str) {
                 let _ = app.run("photo.restoreOldPhoto", json!({ "colorize": true }));
             }
         }
+        "photo-batch" => {
+            if !app.ui.movavi.is_favorite("photo.batchProcess") {
+                app.ui.movavi.favorites.push("photo.batchProcess".into());
+            }
+            app.ui.status = "Movavi Quick Workflow: Photo Batch Processor ready".into();
+            app.ui.status_error = false;
+            if !app.session.documents().is_empty() {
+                let _ = app.run("photo.batchProcess", json!({ "magicEnhance": true }));
+            }
+        }
         "scrolling-screenshot" => {
             if !app.ui.movavi.is_favorite("capture.stitchScrolling") {
                 app.ui.movavi.favorites.push("capture.stitchScrolling".into());
             }
             app.ui.status = "Movavi Quick Workflow: Scrolling Screenshot Stitcher ready".into();
             app.ui.status_error = false;
-            if app.session.is_enabled("capture.stitchScrolling") {
+            if app.session.is_enabled("capture.stitchScrolling") && app.session.documents().len() >= 2 {
                 let _ = app.run("capture.stitchScrolling", json!({ "useOpenDocuments": true }));
             }
         }
@@ -216,6 +247,14 @@ pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         });
     }
 
+    let mut intensity_pct = app.ui.movavi.effect_intensity.clamp(0.0, 1.0) * 100.0;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Intensity")).color(t.text_dim));
+        if widgets::value_field(ui, &mut intensity_pct, 0.0..=100.0, "%", 72.0).changed() {
+            app.ui.movavi.effect_intensity = (intensity_pct / 100.0).clamp(0.0, 1.0);
+        }
+    });
+
     let _ = widgets::checkbox(ui, &mut app.ui.movavi.restore_colorize, tl!("Colorize B&W in Old Photo Restore"));
     ui.add_space(4.0);
 
@@ -235,7 +274,9 @@ pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             let avail = ui.available_width().max(80.0);
             if ui.add_enabled_ui(enabled, |ui| widgets::secondary_button(ui, tl!(label), avail).clicked()).inner {
                 let params = match cmd {
-                    "photo.restoreOldPhoto" => json!({ "colorize": app.ui.movavi.restore_colorize }),
+                    "photo.magicEnhance" => json!({ "intensity": app.ui.movavi.effect_intensity }),
+                    "photo.restoreOldPhoto" => json!({ "intensity": app.ui.movavi.effect_intensity, "colorize": app.ui.movavi.restore_colorize }),
+                    "photo.atmosphericEffect" => json!({ "preset": app.ui.movavi.atmospheric_preset, "intensity": app.ui.movavi.effect_intensity }),
                     "capture.stitchScrolling" => json!({ "useOpenDocuments": true }),
                     _ => json!({}),
                 };
@@ -301,6 +342,9 @@ mod tests {
         apply_launch_workflow(&mut app, "restore-old-photo");
         assert!(app.ui.movavi.restore_colorize);
         assert!(app.ui.movavi.is_favorite("photo.restoreOldPhoto"));
+
+        apply_launch_workflow(&mut app, "photo-batch");
+        assert!(app.ui.movavi.is_favorite("photo.batchProcess"));
 
         apply_launch_workflow(&mut app, "scrolling-screenshot");
         assert!(app.ui.movavi.is_favorite("capture.stitchScrolling"));

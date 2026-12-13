@@ -24,7 +24,7 @@ pub struct Imported {
 }
 
 /// Extensions of files read as presets (beyond our own `.lcpreset`).
-pub const PRESET_EXTS: &[&str] = &["xmp", "lrtemplate", "zip", "dng", "lmp", "mplumpack"];
+pub const PRESET_EXTS: &[&str] = &["xmp", "lrtemplate", "zip", "mpack", "dng", "lmp", "mplumpack"];
 
 // ------------------------------------------------------------------------------------- zip
 
@@ -568,27 +568,61 @@ pub(crate) fn build(props: &Props, values: &crate::crs_masks::Values, name: Stri
     Some(Imported { preset: Preset { id, name, group, settings, favorite: false, builtin: false }, unmapped })
 }
 
+/// Extract a human-readable pack title from a Movavi `.mpack` `config.json` entry if present.
+pub(crate) fn movavi_pack_title(entries: &[(String, Vec<u8>)]) -> Option<String> {
+    let (_, data) = entries.iter().find(|(p, _)| {
+        let lower = p.to_ascii_lowercase();
+        lower == "config.json" || lower.ends_with("/config.json")
+    })?;
+    let v: Value = serde_json::from_slice(data).ok()?;
+    let pick = |val: &Value| -> Option<String> {
+        if let Some(s) = val.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        if let Some(obj) = val.as_object() {
+            for key in ["en", "en_US", "ko", "default"] {
+                if let Some(s) = obj.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                    return Some(s.to_string());
+                }
+            }
+            if let Some(s) = obj.values().find_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                return Some(s.to_string());
+            }
+        }
+        None
+    };
+    v.get("title").and_then(pick).or_else(|| v.get("name").and_then(pick))
+}
+
 /// Read the presets in file `name` (`bytes`); `group` names the group when the file doesn't
-/// (its folder). Zip bundles are read recursively.
+/// (its folder). Zip and Movavi `.mpack` bundles are read recursively.
 pub fn read_presets(name: &str, bytes: &[u8], group: Option<String>) -> Result<Vec<Imported>, String> {
     let path = Path::new(name);
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "Preset".into());
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
-        "zip" => {
+        "zip" | "mpack" => {
             let mut out = Vec::new();
             let mut errors = Vec::new();
             let entries = read_zip(bytes)?;
+            let pack_title = movavi_pack_title(&entries);
             // what the archive's entries left of the unpack budget: the Luminar packs inside it
             // (archives themselves) unpack within it, not each with a budget of its own
             let mut budget = MAX_ZIP_TOTAL.saturating_sub(entries.iter().map(|(_, d)| d.len()).sum());
             for (inner, data) in entries {
                 let iext = Path::new(&inner).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-                if !(PRESET_EXTS.contains(&iext.as_str()) || iext == crate::presets::LCPRESET_EXT) || iext == "zip" {
+                if !(PRESET_EXTS.contains(&iext.as_str()) || iext == crate::presets::LCPRESET_EXT) || iext == "zip" || iext == "mpack" {
                     continue;
                 }
-                let dir_group =
-                    inner.rsplit_once('/').and_then(|(d, _)| group_from_dir(d)).or_else(|| group_from_dir(&stem)).or_else(|| group.clone());
+                let dir_group = inner
+                    .rsplit_once('/')
+                    .and_then(|(d, _)| group_from_dir(d))
+                    .or_else(|| pack_title.clone())
+                    .or_else(|| group_from_dir(&stem))
+                    .or_else(|| group.clone());
                 let read = if iext == "mplumpack" {
                     crate::preset_luminar::read_mplumpack_within(&inner, &data, &mut budget)
                 } else {
@@ -964,6 +998,31 @@ text]], z = ZSTR "loc" }"#,
         s.execute("preset.apply", &json!({"id": pid})).unwrap();
         let d = s.develop_of(id).unwrap();
         assert_eq!((d.light.exposure, d.light.contrast), (0.35, -20.0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn movavi_mpack_imports_presets_and_lut_profiles() {
+        let config = br#"{"version":4,"id":"movavi.cinema.luts","title":{"en":"Movavi Cinema Pack"},"category":"luts"}"#;
+        let cube = b"TITLE \"Warm Cinema\"\nLUT_3D_SIZE 2\n0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n0.0 0.0 1.0\n1.0 0.0 1.0\n0.0 1.0 1.0\n1.0 1.0 1.0\n";
+        let pack = zip(&[("config.json", config), ("Warm Fade.lrtemplate", TEMPLATE.as_bytes()), ("luts/warm_cinema.cube", cube)], true);
+
+        let presets = read_presets("cinema_luts.mpack", &pack, None).unwrap();
+        assert_eq!(presets.len(), 1);
+        assert_eq!(presets[0].preset.name, "Warm Fade");
+        assert_eq!(presets[0].preset.group, "Movavi Cinema Pack");
+
+        let dir = std::env::temp_dir().join(format!("lc-mpack-lut-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mpack_path = dir.join("cinema_luts.mpack");
+        std::fs::write(&mpack_path, &pack).unwrap();
+
+        let mut s = crate::Session::new();
+        let r = s.execute("profile.import", &json!({"paths": [mpack_path.to_string_lossy()]})).unwrap();
+        assert_eq!(r["imported"].as_array().unwrap().len(), 1, "{r}");
+        assert_eq!(r["imported"][0]["name"], "Warm Cinema");
+        assert_eq!(r["imported"][0]["group"], "Movavi Cinema Pack");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

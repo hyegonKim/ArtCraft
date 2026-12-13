@@ -12,7 +12,9 @@
 //!   fine pores, elliptical subject bokeh blur, subtle eye/catchlight clarity).
 
 use photocraft_algo::movavi_photo::{
-    MagicEnhanceParams, OldPhotoRestoreParams, PortraitRetouchParams, magic_enhance_surface, portrait_retouch_surface, restore_old_photo_surface,
+    AiBackgroundSwapParams, AiObjectRemoveParams, AtmosphericEffectParams, AtmosphericPreset, BgSwapMode, MagicEnhanceParams, OldPhotoRestoreParams,
+    PortraitRetouchParams, ai_background_swap_surface, ai_object_remove_surface, atmospheric_effect_surface, magic_enhance_rgba,
+    magic_enhance_surface, portrait_retouch_surface, restore_old_photo_surface,
 };
 use photocraft_algo::screenshot_annotator::{AnnotationItem, annotate_screenshot_surface};
 use photocraft_algo::scrolling_stitch::{ScrollingStitchOptions, ViewportFrame, stitch_scrolling_frames};
@@ -104,6 +106,57 @@ pub fn parse_portrait_retouch_params(cmd: &str, p: &Value) -> Result<PortraitRet
     })
 }
 
+pub fn parse_ai_bg_swap_params(cmd: &str, p: &Value) -> Result<AiBackgroundSwapParams> {
+    let def = AiBackgroundSwapParams::default();
+    let mode = p.get("mode").and_then(Value::as_str).map_or(def.mode, BgSwapMode::from_name);
+    let custom_rgb = p
+        .get("customRgb")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() >= 3)
+        .map(|a| {
+            [
+                (a[0].as_f64().unwrap_or(0.12) as f32).clamp(0.0, 1.0),
+                (a[1].as_f64().unwrap_or(0.45) as f32).clamp(0.0, 1.0),
+                (a[2].as_f64().unwrap_or(0.88) as f32).clamp(0.0, 1.0),
+            ]
+        })
+        .unwrap_or(def.custom_rgb);
+    Ok(AiBackgroundSwapParams {
+        mode,
+        threshold: checked_f32(cmd, p, "threshold", def.threshold, 0.04, 0.90)?,
+        feather: checked_f32(cmd, p, "feather", def.feather, 0.02, 0.50)?,
+        custom_rgb,
+    })
+}
+
+pub fn parse_ai_object_remove_params(cmd: &str, p: &Value) -> Result<AiObjectRemoveParams> {
+    let def = AiObjectRemoveParams::default();
+    let rect_norm = p
+        .get("rectNorm")
+        .and_then(Value::as_array)
+        .filter(|a| a.len() >= 4)
+        .map(|a| {
+            [
+                (a[0].as_f64().unwrap_or(0.40) as f32).clamp(0.0, 1.0),
+                (a[1].as_f64().unwrap_or(0.40) as f32).clamp(0.0, 1.0),
+                (a[2].as_f64().unwrap_or(0.60) as f32).clamp(0.0, 1.0),
+                (a[3].as_f64().unwrap_or(0.60) as f32).clamp(0.0, 1.0),
+            ]
+        })
+        .unwrap_or(def.rect_norm);
+    Ok(AiObjectRemoveParams { rect_norm, feather: checked_f32(cmd, p, "feather", def.feather, 0.0, 1.0)? })
+}
+
+pub fn parse_atmospheric_params(cmd: &str, p: &Value) -> Result<AtmosphericEffectParams> {
+    let def = AtmosphericEffectParams::default();
+    let preset = p.get("preset").and_then(Value::as_str).map_or(def.preset, AtmosphericPreset::from_name);
+    Ok(AtmosphericEffectParams {
+        preset,
+        intensity: checked_f32(cmd, p, "intensity", def.intensity, 0.0, 1.0)?,
+        warmth: checked_f32(cmd, p, "warmth", def.warmth, 0.0, 1.0)?,
+    })
+}
+
 fn has_rgb_or_gray_filterable(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document open")?;
     if matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed) {
@@ -122,6 +175,9 @@ pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) 
         "photo.magicEnhance" => Some(magic_enhance_surface(surf, area, &parse_magic_enhance_params(id, params).unwrap_or_default())),
         "photo.restoreOldPhoto" => Some(restore_old_photo_surface(surf, area, &parse_old_photo_params(id, params).unwrap_or_default())),
         "photo.portraitRetouch" => Some(portrait_retouch_surface(surf, area, &parse_portrait_retouch_params(id, params).unwrap_or_default())),
+        "photo.aiBackgroundSwap" => Some(ai_background_swap_surface(surf, area, &parse_ai_bg_swap_params(id, params).unwrap_or_default())),
+        "photo.aiObjectRemove" => Some(ai_object_remove_surface(surf, area, &parse_ai_object_remove_params(id, params).unwrap_or_default())),
+        "photo.atmosphericEffect" => Some(atmospheric_effect_surface(surf, area, &parse_atmospheric_params(id, params).unwrap_or_default())),
         _ => None,
     }
 }
@@ -382,6 +438,280 @@ fn run_movavi_stitch(s: &mut Session, p: &Value) -> Result<Value> {
     run_stitch_scrolling_impl(s, "movavi.stitchScrolling", p)
 }
 
+fn run_ai_bg_swap(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.aiBackgroundSwap";
+    let parsed = parse_ai_bg_swap_params(CMD, p)?;
+    let pj = serde_json::to_value(parsed).unwrap_or_else(|_| json!({}));
+    run_layer_photo_filter(s, CMD, "AI Background Swap", pj, p, |surf, area| Ok(ai_background_swap_surface(surf, area, &parsed)))
+}
+
+fn run_ai_object_remove(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.aiObjectRemove";
+    let parsed = parse_ai_object_remove_params(CMD, p)?;
+    let pj = serde_json::to_value(parsed).unwrap_or_else(|_| json!({}));
+    run_layer_photo_filter(s, CMD, "AI Object Removal", pj, p, |surf, area| Ok(ai_object_remove_surface(surf, area, &parsed)))
+}
+
+fn run_atmospheric_effect(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.atmosphericEffect";
+    let parsed = parse_atmospheric_params(CMD, p)?;
+    let pj = serde_json::to_value(parsed).unwrap_or_else(|_| json!({}));
+    run_layer_photo_filter(s, CMD, "Atmospheric Effect", pj, p, |surf, area| Ok(atmospheric_effect_surface(surf, area, &parsed)))
+}
+
+fn resize_rgba_bilinear(src: &[f32], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<f32> {
+    let (sw_u, sh_u, dw_u, dh_u) = (sw.max(1) as usize, sh.max(1) as usize, dw.max(1) as usize, dh.max(1) as usize);
+    let mut dst = vec![0.0_f32; dw_u * dh_u * 4];
+    for y in 0..dh_u {
+        let fy = ((y as f32 + 0.5) * (sh_u as f32 / dh_u as f32) - 0.5).clamp(0.0, (sh_u - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(sh_u - 1);
+        let wy = fy - y0 as f32;
+        for x in 0..dw_u {
+            let fx = ((x as f32 + 0.5) * (sw_u as f32 / dw_u as f32) - 0.5).clamp(0.0, (sw_u - 1) as f32);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(sw_u - 1);
+            let wx = fx - x0 as f32;
+            let dst_i = (y * dw_u + x) * 4;
+            let p00 = (y0 * sw_u + x0) * 4;
+            let p10 = (y0 * sw_u + x1) * 4;
+            let p01 = (y1 * sw_u + x0) * 4;
+            let p11 = (y1 * sw_u + x1) * 4;
+            for c in 0..4 {
+                let top = src[p00 + c] * (1.0 - wx) + src[p10 + c] * wx;
+                let bot = src[p01 + c] * (1.0 - wx) + src[p11 + c] * wx;
+                dst[dst_i + c] = top * (1.0 - wy) + bot * wy;
+            }
+        }
+    }
+    dst
+}
+
+fn stamp_batch_watermark_bar(rgba: &mut [f32], w: u32, h: u32, text: &str) {
+    if text.trim().is_empty() || w < 16 || h < 12 {
+        return;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let bar_h = (hu / 9).clamp(6, 36);
+    let bar_w = ((text.chars().count().clamp(3, 32) * 6) + 12).min(wu.saturating_sub(4));
+    let x0 = wu.saturating_sub(bar_w + 4);
+    let y0 = hu.saturating_sub(bar_h + 4);
+    for y in y0..(y0 + bar_h).min(hu) {
+        for x in x0..(x0 + bar_w).min(wu) {
+            let idx = (y * wu + x) * 4;
+            let border = x == x0 || x + 1 == x0 + bar_w || y == y0 || y + 1 == y0 + bar_h;
+            let (tint, a) = if border { ([0.95_f32, 0.96, 0.98], 0.72_f32) } else { ([0.08, 0.10, 0.14], 0.52) };
+            for (c, &tc) in tint.iter().enumerate() {
+                rgba[idx + c] = rgba[idx + c] * (1.0 - a) + tc * a;
+            }
+        }
+    }
+}
+
+/// **Movavi Photo Batch** workflow (`photo.batchProcess`): batch Magic Enhance, proportional resize,
+/// corner watermark badge, sequential rename (`prefix` + `001`), and target format normalization.
+fn run_batch_process(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.batchProcess";
+    let auto_enhance = checked_bool(CMD, p, "magicEnhance", true)?;
+    let max_dim = checked_u32(CMD, p, "maxDimension", 0, 0, 16_384)?;
+    let prefix = p.get("renamePrefix").and_then(Value::as_str).unwrap_or("Batch_");
+    let start_index = checked_u32(CMD, p, "startIndex", 1, 0, 999_999)? as usize;
+    let watermark = p.get("watermarkText").and_then(Value::as_str).unwrap_or("");
+    let out_fmt = match p.get("format").and_then(Value::as_str).unwrap_or("jpeg").to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "webp" => "webp",
+        _ => "jpeg",
+    };
+
+    let mut inputs: Vec<(String, u32, u32, Vec<f32>)> = Vec::new();
+    if let Some(arr) = p.get("images").and_then(Value::as_array) {
+        let frames = parse_inline_frames(CMD, arr)?;
+        for (idx, vf) in frames.into_iter().enumerate() {
+            let name = arr.get(idx).and_then(|v| v.get("name")).and_then(Value::as_str).unwrap_or("Photo").to_string();
+            inputs.push((name, vf.width, vf.height, vf.rgba));
+        }
+    } else {
+        for st in s.documents() {
+            let flat = crate::file_cmds::flattened(&st.doc, PixelFormat::RGBA8);
+            let b = st.doc.bounds();
+            inputs.push((st.doc.name.clone(), b.width(), b.height(), surface_to_rgba_vec(&flat, b)));
+        }
+    }
+    if inputs.is_empty() {
+        return Err(bad(CMD, "open at least one document or pass `images` array for Movavi Photo Batch"));
+    }
+
+    let add_docs = checked_bool(CMD, p, "openOutputs", p.get("images").is_some())?;
+    let enh_params = MagicEnhanceParams::default();
+    let mut outputs = Vec::with_capacity(inputs.len());
+
+    for (idx, (_orig_name, mut w, mut h, mut rgba)) in inputs.into_iter().enumerate() {
+        if auto_enhance {
+            magic_enhance_rgba(&mut rgba, w, h, &enh_params);
+        }
+        if max_dim >= 8 && (w > max_dim || h > max_dim) {
+            let scale = (max_dim as f32) / (w.max(h) as f32);
+            let nw = ((w as f32 * scale).round() as u32).max(1);
+            let nh = ((h as f32 * scale).round() as u32).max(1);
+            rgba = resize_rgba_bilinear(&rgba, w, h, nw, nh);
+            w = nw;
+            h = nh;
+        }
+        if !watermark.trim().is_empty() {
+            stamp_batch_watermark_bar(&mut rgba, w, h, watermark);
+        }
+        let seq_num = start_index + idx;
+        let out_name = format!("{prefix}{seq_num:03}.{out_fmt}");
+        if add_docs {
+            let mut doc = Document::new(&out_name, Size::new(w, h), ColorMode::Rgb, SampleType::U8);
+            let surf = surface_from_rgba_vec(PixelFormat::RGBA8, w, h, &rgba);
+            doc.layers.push(Layer::new("Batch Processed", LayerContent::Raster(surf)));
+            s.add_document(doc, None);
+        }
+        outputs.push(json!({
+            "name": out_name,
+            "width": w,
+            "height": h,
+            "format": out_fmt,
+        }));
+    }
+
+    Ok(json!({
+        "processedCount": outputs.len(),
+        "outputs": outputs,
+    }))
+}
+
+fn parse_cube_1d_or_3d_avg_gain(cube_text: &str) -> Option<[f32; 3]> {
+    let mut sum = [0.0_f64; 3];
+    let mut count = 0_usize;
+    for line in cube_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("TITLE") || trimmed.starts_with("LUT_") || trimmed.starts_with("DOMAIN_") {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        if let (Some(r), Some(g), Some(b)) = (parts.next(), parts.next(), parts.next())
+            && let (Ok(rf), Ok(gf), Ok(bf)) = (r.parse::<f64>(), g.parse::<f64>(), b.parse::<f64>())
+        {
+            sum[0] += rf;
+            sum[1] += gf;
+            sum[2] += bf;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return None;
+    }
+    // Average neutral center of identity LUT is 0.5; ratio gives clean color-cast grade
+    let gains = [
+        ((sum[0] / count as f64) / 0.5).clamp(0.5, 1.6) as f32,
+        ((sum[1] / count as f64) / 0.5).clamp(0.5, 1.6) as f32,
+        ((sum[2] / count as f64) / 0.5).clamp(0.5, 1.6) as f32,
+    ];
+    Some(gains)
+}
+
+fn run_import_movavi_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.importMovaviPack";
+    let raw = if let Some(hex) = p.get("hex").and_then(Value::as_str) {
+        decode_hex_bytes(CMD, hex)?
+    } else if let Some(path) = p.get("path").and_then(Value::as_str) {
+        crate::file_cmds::read_file(path)?
+    } else {
+        return Err(bad(CMD, "provide `path` or `hex` for `.mpack` archive"));
+    };
+    if raw.len() < 4 || &raw[0..4] != b"PK\x03\x04" {
+        return Err(bad(CMD, "not a valid PKZIP `.mpack` archive"));
+    }
+
+    let mut pos = 0_usize;
+    let mut pack_title = "Movavi Photo Pack".to_string();
+    let mut luts: Vec<(String, [f32; 3])> = Vec::new();
+    let mut frame_names = Vec::new();
+    while pos + 30 <= raw.len() && &raw[pos..pos + 4] == b"PK\x03\x04" {
+        let method = u16::from_le_bytes([raw[pos + 8], raw[pos + 9]]);
+        let comp_sz = u32::from_le_bytes([raw[pos + 18], raw[pos + 19], raw[pos + 20], raw[pos + 21]]) as usize;
+        let name_len = u16::from_le_bytes([raw[pos + 26], raw[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([raw[pos + 28], raw[pos + 29]]) as usize;
+        let data_start = pos.saturating_add(30).saturating_add(name_len).saturating_add(extra_len);
+        let data_end = data_start.saturating_add(comp_sz);
+        if data_end > raw.len() {
+            break;
+        }
+        if method == 0
+            && let Ok(name) = std::str::from_utf8(&raw[pos + 30..pos + 30 + name_len])
+        {
+            let lower = name.to_ascii_lowercase();
+            let body = &raw[data_start..data_end];
+            if (lower == "config.json" || lower.ends_with("/config.json"))
+                && let Ok(cfg) = serde_json::from_slice::<Value>(body)
+                && let Some(t) = cfg.get("title").or_else(|| cfg.get("name")).and_then(Value::as_str)
+            {
+                pack_title = t.to_string();
+            } else if lower.ends_with(".cube")
+                && let Ok(txt) = std::str::from_utf8(body)
+                && let Some(gains) = parse_cube_1d_or_3d_avg_gain(txt)
+            {
+                luts.push((name.to_string(), gains));
+            } else if lower.ends_with(".png") || lower.ends_with(".svg") {
+                frame_names.push(name.to_string());
+            }
+        }
+        pos = data_end;
+    }
+
+    let apply_first = checked_bool(CMD, p, "applyFirstLut", true)?;
+    let mut applied_lut: Option<String> = None;
+    if apply_first
+        && let Some((lut_name, gains)) = luts.first().cloned()
+        && s.active().is_some()
+    {
+        let pj = json!({ "lut": lut_name, "gains": gains });
+        let _ = run_layer_photo_filter(s, CMD, "Apply Movavi LUT", pj, p, move |surf, area| {
+            let mut rgba = surface_to_rgba_vec(surf, area);
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px[0] = (px[0] * gains[0]).clamp(0.0, 1.0);
+                px[1] = (px[1] * gains[1]).clamp(0.0, 1.0);
+                px[2] = (px[2] * gains[2]).clamp(0.0, 1.0);
+            }
+            let mut out = surf.clone();
+            let patched = surface_from_rgba_vec(surf.format(), area.width(), area.height(), &rgba);
+            out.write_region(area, &patched.read_region(Rect::new(0, 0, area.width() as i32, area.height() as i32)));
+            Ok(out)
+        });
+        applied_lut = Some(lut_name);
+    }
+
+    Ok(json!({
+        "packTitle": pack_title,
+        "lutCount": luts.len(),
+        "frameCount": frame_names.len(),
+        "appliedLut": applied_lut,
+    }))
+}
+
+fn decode_hex_bytes(cmd: &str, hex: &str) -> Result<Vec<u8>> {
+    let clean: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let body = clean.strip_prefix(b"0x").or_else(|| clean.strip_prefix(b"0X")).unwrap_or(&clean);
+    if body.is_empty() || !body.len().is_multiple_of(2) {
+        return Err(bad(cmd, "`hex` must contain an even number of hexadecimal digits"));
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(body.len() / 2);
+    for &[hi, lo] in body.as_chunks::<2>().0 {
+        let h = nibble(hi).ok_or_else(|| bad(cmd, "invalid hex digit"))?;
+        let l = nibble(lo).ok_or_else(|| bad(cmd, "invalid hex digit"))?;
+        out.push((h << 4) | l);
+    }
+    Ok(out)
+}
+
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec {
@@ -442,6 +772,56 @@ pub fn specs() -> Vec<CommandSpec> {
             params: r##"{"skinSmooth":0..1=0.65,"bokehAmount":0..1=0.45,"eyeClarity":0..1=0.4}"##,
             enabled: has_rgb_or_gray_filterable,
             run: run_portrait_retouch,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.aiBackgroundSwap",
+            label: "AI Background Swap…",
+            menu: &["Filter", "Movavi Photo"],
+            shortcut: None,
+            params: r##"{"mode":["blur","transparent","studioWhite","studioDark","customColor"]="blur","threshold":0.04..0.9=0.28,"feather":0.02..0.5=0.16}"##,
+            enabled: has_rgb_or_gray_filterable,
+            run: run_ai_bg_swap,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.aiObjectRemove",
+            label: "AI Object Removal…",
+            menu: &["Filter", "Movavi Photo"],
+            shortcut: None,
+            params: r##"{"rectNorm":json,"feather":0..1=0.25}"##,
+            enabled: has_rgb_or_gray_filterable,
+            run: run_ai_object_remove,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.atmosphericEffect",
+            label: "Atmospheric Effects…",
+            menu: &["Filter", "Movavi Photo"],
+            shortcut: None,
+            params: r##"{"preset":["lightLeaks","sunRays","fog","bokehLights","filmDust"]="lightLeaks","intensity":0..1=0.55,"warmth":0..1=0.65}"##,
+            enabled: has_rgb_or_gray_filterable,
+            run: run_atmospheric_effect,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.batchProcess",
+            label: "Movavi Photo Batch…",
+            menu: &["File", "Automate"],
+            shortcut: None,
+            params: r##"{"images":json,"magicEnhance":bool=true,"maxDimension":int=0,"renamePrefix":str="Batch_","watermarkText":str="","format":["jpeg","png","webp"]="jpeg"}"##,
+            enabled: always,
+            run: run_batch_process,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.importMovaviPack",
+            label: "Import Movavi Photo Pack (.mpack)…",
+            menu: &["File", "Automate"],
+            shortcut: None,
+            params: r##"{"path":str="","hex":str="","applyFirstLut":bool=true}"##,
+            enabled: always,
+            run: run_import_movavi_pack,
             journal: true,
         },
     ]
@@ -510,10 +890,50 @@ mod tests {
             .expect("capture.annotate");
         assert_eq!(ann["annotations"], 3);
 
-        // 3. Run 1-Click Magic Enhance, Restore Old Photo, and Portrait Retouch + undo/redo
+        // 3. Run 1-Click Magic Enhance, Restore Old Photo, Portrait Retouch, AI BG Swap, Object Removal, Atmospheric
         s.execute("photo.magicEnhance", json!({ "intensity": 0.9 })).expect("photo.magicEnhance");
         s.execute("photo.restoreOldPhoto", json!({ "colorize": true })).expect("photo.restoreOldPhoto");
         s.execute("photo.portraitRetouch", json!({ "skinSmooth": 0.7, "bokehAmount": 0.5 })).expect("photo.portraitRetouch");
-        s.execute("edit.undo", Value::Null).expect("undo portraitRetouch");
+        s.execute("photo.aiBackgroundSwap", json!({ "mode": "blur" })).expect("photo.aiBackgroundSwap");
+        s.execute("photo.aiObjectRemove", json!({ "rectNorm": [0.3, 0.3, 0.5, 0.5] })).expect("photo.aiObjectRemove");
+        s.execute("photo.atmosphericEffect", json!({ "preset": "sunRays", "intensity": 0.6 })).expect("photo.atmosphericEffect");
+        s.execute("edit.undo", Value::Null).expect("undo atmosphericEffect");
+
+        // 4. Movavi Photo Batch (`photo.batchProcess`) + `.mpack` LUT bundle (`photo.importMovaviPack`)
+        let batch = s
+            .execute(
+                "photo.batchProcess",
+                json!({
+                    "maxDimension": 32,
+                    "renamePrefix": "Album_",
+                    "watermarkText": "MOVAVI 2027",
+                    "format": "webp"
+                }),
+            )
+            .expect("photo.batchProcess");
+        assert_eq!(batch["processedCount"], 1);
+        assert_eq!(batch["outputs"][0]["name"], "Album_001.webp");
+        assert!(batch["outputs"][0]["height"].as_u64().unwrap() <= 32);
+
+        let cfg = br#"{"title":"Movavi Warm Cinema LUTs","version":4}"#;
+        let cube = b"TITLE \"Warm\"\nLUT_3D_SIZE 2\n0.0 0.0 0.0\n1.0 0.9 0.8\n";
+        let mut mpack = Vec::new();
+        for (name, body) in [("config.json", &cfg[..]), ("luts/warm.cube", &cube[..])] {
+            mpack.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+            mpack.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            mpack.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            mpack.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            mpack.extend_from_slice(&0u16.to_le_bytes());
+            mpack.extend_from_slice(name.as_bytes());
+            mpack.extend_from_slice(body);
+        }
+        let mut hex = String::with_capacity(mpack.len() * 2);
+        for b in &mpack {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        let imp = s.execute("photo.importMovaviPack", json!({ "hex": hex })).expect("photo.importMovaviPack");
+        assert_eq!(imp["packTitle"], "Movavi Warm Cinema LUTs");
+        assert_eq!(imp["lutCount"], 1);
     }
 }

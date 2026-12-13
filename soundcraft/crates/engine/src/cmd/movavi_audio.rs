@@ -43,6 +43,33 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             cmd_detect_beats
         ),
+        cmd!(
+            "audio.applyBeatMarkers",
+            "Stamp Movavi Beat Markers",
+            ["Event"],
+            None,
+            "{clips?: [id, …], set_tempo?: false, silence_threshold_db?: -48, min_silence_ms?: 100}",
+            always,
+            cmd_apply_beat_markers
+        ),
+        cmd!(
+            "audio.stripSilence",
+            "Movavi Strip Silence",
+            ["Clip"],
+            None,
+            "{clips?: [id, …], silence_threshold_db?: -48, min_silence_ms?: 100, ripple?: false}",
+            always,
+            cmd_strip_silence
+        ),
+        cmd!(
+            "audio.importMovaviPack",
+            "Import Movavi Audio/SFX Pack (.mpack)",
+            ["File"],
+            None,
+            "{path?: string, hex?: string, placeOnTrack?: true}",
+            always,
+            cmd_import_movavi_pack
+        ),
     ]
 }
 
@@ -177,6 +204,7 @@ fn cmd_movavi_denoise(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     Ok(json!({
         "processed": processed,
+        "processedClips": processed,
         "profile": profile.id(),
         "intensity": intensity,
     }))
@@ -215,19 +243,24 @@ fn cmd_voice_changer(e: &mut Engine, p: &Value) -> Result<Value> {
     }
     Ok(json!({
         "processed": processed,
+        "processedClips": processed,
         "preset": preset.id(),
         "mix": mix,
     }))
 }
 
-fn cmd_detect_beats(e: &mut Engine, p: &Value) -> Result<Value> {
-    const CMD_ID: &str = "audio.detectBeats";
-    let silence_opts = SilenceScanOptions {
+fn parse_silence_opts(p: &Value) -> SilenceScanOptions {
+    SilenceScanOptions {
         threshold_db: (f64_or(p, "silence_threshold_db", -48.0) as f32).clamp(-144.0, 0.0),
         min_silence_ms: (f64_or(p, "min_silence_ms", 100.0) as f32).clamp(1.0, 60_000.0),
         pad_before_ms: (f64_or(p, "pad_before_ms", 5.0) as f32).clamp(0.0, 5_000.0),
         pad_after_ms: (f64_or(p, "pad_after_ms", 20.0) as f32).clamp(0.0, 5_000.0),
-    };
+    }
+}
+
+fn cmd_detect_beats(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.detectBeats";
+    let silence_opts = parse_silence_opts(p);
 
     if let Some(channels) = parse_optional_channels(CMD_ID, p)? {
         let sr = sample_rate_or_session(CMD_ID, e, p)?;
@@ -287,6 +320,230 @@ fn cmd_detect_beats(e: &mut Engine, p: &Value) -> Result<Value> {
         "silenceRegions": all_silences,
         "clips": reports,
     }))
+}
+
+fn cmd_apply_beat_markers(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.applyBeatMarkers";
+    let clips = collect_query_audio_clips(e, p);
+    if clips.is_empty() {
+        return Err(bad(CMD_ID, "add or select at least one audio clip first"));
+    }
+    let sr = e.session().sample_rate.as_f64() as f32;
+    let silence_opts = parse_silence_opts(p);
+    let set_tempo = p.get("set_tempo").or_else(|| p.get("setTempo")).and_then(Value::as_bool).unwrap_or(false);
+
+    let mut positions = Vec::new();
+    let mut primary_bpm = 120.0_f64;
+    for (idx, (track, clip)) in clips.into_iter().enumerate() {
+        let audio = render_raw_clip_audio(e, track, clip.id, &clip);
+        let res = detect_beats_and_silence(&audio, sr, &silence_opts);
+        if idx == 0 {
+            primary_bpm = f64::from(res.bpm).clamp(20.0, 360.0);
+        }
+        for beat in res.beats.into_iter().take(512) {
+            positions.push(clip.start.saturating_add(i64::try_from(beat.sample).unwrap_or(0)));
+        }
+    }
+    positions.sort_unstable();
+    positions.dedup();
+
+    let s = e.session_mut();
+    if set_tempo {
+        let _ = s.tempo.set_tempo(0, primary_bpm);
+    }
+    let mut added = 0_usize;
+    for (idx, pos) in positions.into_iter().enumerate() {
+        let name = format!("Beat {}", idx + 1);
+        s.add_marker(&name, soundcraft_model::MarkerKind::Marker, pos.max(0), pos.max(0));
+        added += 1;
+    }
+    Ok(json!({
+        "markersAdded": added,
+        "bpm": primary_bpm,
+    }))
+}
+
+fn cmd_strip_silence(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.stripSilence";
+    let targets = {
+        let q = collect_query_audio_clips(e, p);
+        if q.is_empty() {
+            return Err(bad(CMD_ID, "add or select at least one audio clip first"));
+        }
+        q
+    };
+    let sr_f = e.session().sample_rate.as_f64() as f32;
+    let sr_hz = e.session().sample_rate.hz();
+    let silence_opts = parse_silence_opts(p);
+    let ripple = p.get("ripple").and_then(Value::as_bool).unwrap_or(false);
+
+    let mut processed = 0_usize;
+    let mut segments_kept = 0_usize;
+    let mut removed_samples = 0_u64;
+
+    for (track, clip) in targets {
+        let audio = render_raw_clip_audio(e, track, clip.id, &clip);
+        let total_frames = audio.first().map_or(0, Vec::len);
+        if total_frames == 0 {
+            continue;
+        }
+        let res = detect_beats_and_silence(&audio, sr_f, &silence_opts);
+        let mut keep = Vec::new();
+        let mut cursor = 0_usize;
+        for sil in &res.silence_regions {
+            let st = sil.start_sample.min(total_frames);
+            let en = sil.end_sample.min(total_frames);
+            if st > cursor {
+                keep.push((cursor, st));
+            }
+            if en > st {
+                removed_samples = removed_samples.saturating_add((en - st) as u64);
+            }
+            cursor = cursor.max(en);
+        }
+        if cursor < total_frames {
+            keep.push((cursor, total_frames));
+        }
+        if keep.is_empty() || (keep.len() == 1 && keep[0] == (0, total_frames)) {
+            continue;
+        }
+
+        let s = e.session_mut();
+        if let Some(pl) = s.track_mut(track).and_then(|t| t.playlist_mut()) {
+            pl.clips.retain(|c| c.id != clip.id);
+        }
+        let mut ripple_cursor = clip.start;
+        for (seg_idx, (st, en)) in keep.into_iter().enumerate() {
+            let seg_len = en.saturating_sub(st);
+            if seg_len == 0 {
+                continue;
+            }
+            let seg_ch: Vec<Vec<f32>> = audio.iter().map(|ch| ch[st..en].to_vec()).collect();
+            let seg_name = format!("{}-part{}", clip.name, seg_idx + 1);
+            let src = crate::io::add_source(s, &seg_name, AudioBuffer { sample_rate: sr_hz, channels: seg_ch }, None, FileFormat::Wav);
+            let cid = s.new_clip_id();
+            let place_at = if ripple { ripple_cursor } else { clip.start.saturating_add(i64::try_from(st).unwrap_or(0)) };
+            let len_i64 = i64::try_from(seg_len).unwrap_or(0);
+            crate::edit::place_clip(s, track, Clip::audio(cid, &seg_name, src, place_at, 0, len_i64));
+            ripple_cursor = ripple_cursor.saturating_add(len_i64);
+            segments_kept += 1;
+        }
+        processed += 1;
+    }
+
+    Ok(json!({
+        "processed": processed,
+        "processedClips": processed,
+        "segmentsKept": segments_kept,
+        "removedSamples": removed_samples,
+    }))
+}
+
+fn cmd_import_movavi_pack(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.importMovaviPack";
+    let raw = if let Some(hex) = str_param(p, "hex") {
+        decode_hex_bytes(CMD_ID, hex)?
+    } else if let Some(path) = str_param(p, "path") {
+        crate::io::read_file(path)?
+    } else {
+        return Err(bad(CMD_ID, "provide `path` or `hex` for `.mpack` archive"));
+    };
+
+    let entries = parse_stored_zip_entries(CMD_ID, &raw)?;
+    let mut pack_title = "Movavi Audio Pack".to_string();
+    let mut audio_blobs = Vec::new();
+    for (name, data) in entries {
+        let lower = name.to_ascii_lowercase();
+        if (lower == "config.json" || lower.ends_with("/config.json") || lower == "manifest.json")
+            && let Ok(cfg) = serde_json::from_slice::<Value>(&data)
+            && let Some(t) = cfg.get("title").or_else(|| cfg.get("name")).and_then(Value::as_str)
+        {
+            pack_title = t.to_string();
+        } else if lower.ends_with(".wav") || lower.ends_with(".flac") || lower.ends_with(".mp3") || lower.ends_with(".ogg") {
+            audio_blobs.push((name, data));
+        }
+    }
+
+    let place_on_track = p.get("placeOnTrack").and_then(Value::as_bool).unwrap_or(true);
+    let mut imported_names = Vec::with_capacity(audio_blobs.len());
+    let mut track_id: Option<TrackId> = None;
+    let mut cursor_sample = 0_i64;
+
+    for (entry_name, bytes) in audio_blobs {
+        let ext = entry_name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+        let Ok((info, buf)) = craft_audio::decode(&bytes, ext.as_deref()) else {
+            continue;
+        };
+        if buf.frames() == 0 {
+            continue;
+        }
+        let stem = entry_name.rsplit(['/', '\\']).next().unwrap_or(&entry_name).to_string();
+        let s = e.session_mut();
+        let ch_fmt = if buf.num_channels() >= 2 { soundcraft_model::ChannelFormat::Stereo } else { soundcraft_model::ChannelFormat::Mono };
+        let src = crate::io::add_source(s, &stem, buf, None, soundcraft_model::FileFormat::of(&info));
+        let frames = s.sources.iter().find(|so| so.id == src).map_or(0, |so| i64::try_from(so.frames).unwrap_or(0));
+        if place_on_track && frames > 0 {
+            let tid = *track_id.get_or_insert_with(|| s.add_track(soundcraft_model::TrackKind::Audio, ch_fmt, Some(&pack_title)));
+            let cid = s.new_clip_id();
+            crate::edit::place_clip(s, tid, Clip::audio(cid, &stem, src, 0, cursor_sample, frames));
+            cursor_sample = cursor_sample.saturating_add(frames);
+        }
+        imported_names.push(stem);
+    }
+
+    Ok(json!({
+        "packTitle": pack_title,
+        "importedSounds": imported_names.len(),
+        "entries": imported_names,
+    }))
+}
+
+fn parse_stored_zip_entries(cmd_id: &str, bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    if bytes.len() < 4 || &bytes[0..4] != b"PK\x03\x04" {
+        return Err(bad(cmd_id, "not a valid PKZIP `.mpack` archive"));
+    }
+    let mut out = Vec::new();
+    let mut pos = 0_usize;
+    while pos + 30 <= bytes.len() && &bytes[pos..pos + 4] == b"PK\x03\x04" {
+        let method = u16::from_le_bytes([bytes[pos + 8], bytes[pos + 9]]);
+        let comp_sz = u32::from_le_bytes([bytes[pos + 18], bytes[pos + 19], bytes[pos + 20], bytes[pos + 21]]) as usize;
+        let name_len = u16::from_le_bytes([bytes[pos + 26], bytes[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+        let data_start = pos.saturating_add(30).saturating_add(name_len).saturating_add(extra_len);
+        let data_end = data_start.saturating_add(comp_sz);
+        if data_end > bytes.len() {
+            break;
+        }
+        if method == 0
+            && let Ok(name) = std::str::from_utf8(&bytes[pos + 30..pos + 30 + name_len])
+            && !name.ends_with('/')
+        {
+            out.push((name.to_string(), bytes[data_start..data_end].to_vec()));
+        }
+        pos = data_end;
+    }
+    Ok(out)
+}
+
+fn decode_hex_bytes(cmd_id: &str, hex: &str) -> Result<Vec<u8>> {
+    let clean: Vec<u8> = hex.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let body = clean.strip_prefix(b"0x").or_else(|| clean.strip_prefix(b"0X")).unwrap_or(&clean);
+    if body.is_empty() || !body.len().is_multiple_of(2) {
+        return Err(bad(cmd_id, "`hex` must have an even number of hex digits"));
+    }
+    let nibble = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(body.len() / 2);
+    for &[hi, lo] in body.as_chunks::<2>().0 {
+        let h = nibble(hi).ok_or_else(|| bad(cmd_id, "invalid hex digit"))?;
+        let l = nibble(lo).ok_or_else(|| bad(cmd_id, "invalid hex digit"))?;
+        out.push((h << 4) | l);
+    }
+    Ok(out)
 }
 
 fn collect_query_audio_clips(e: &Engine, p: &Value) -> Vec<(TrackId, Clip)> {
@@ -399,15 +656,88 @@ mod tests {
 
         let r1 = e.execute("audio.movaviDenoise", &json!({"profile": "wind", "intensity": 0.9, "clips": [cid.0]})).unwrap();
         assert_eq!(r1["processed"], 1);
+        assert_eq!(r1["processedClips"], 1);
         assert!(e.undo());
 
         let r2 = e.execute("audio.voiceChanger", &json!({"preset": "telephone", "clips": [cid.0]})).unwrap();
         assert_eq!(r2["processed"], 1);
+        assert_eq!(r2["processedClips"], 1);
         assert!(e.undo());
 
         let restored = soundcraft_mix::render_clips(e.session(), tid, soundcraft_time::Range::new(0, 4_800));
         for (got, want) in restored[0].iter().zip(&samples) {
             assert!((got - want).abs() < 1.0e-5);
         }
+    }
+
+    #[test]
+    fn beat_markers_strip_silence_and_mpack_audio_import_work() {
+        let mut e = Engine::default();
+        let tid = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Podcast"));
+        let sr = 48_000_u32;
+        // 4 seconds: beats at 0.0, 0.5, 1.0s, silence in 1.5..3.0s, speech burst at 3.2..3.8s
+        let mut samples = vec![0.0_f32; (sr * 4) as usize];
+        for b in 0..3 {
+            let start = b * 24_000;
+            for k in 0..1200 {
+                samples[start + k] = 0.75 * (TAU * 200.0 * k as f32 / sr as f32).sin();
+            }
+        }
+        for k in 153_600..182_400 {
+            samples[k] = 0.5 * (TAU * 260.0 * k as f32 / sr as f32).sin();
+        }
+        let cid = {
+            let s = e.session_mut();
+            let src = crate::io::add_source(s, "pod", AudioBuffer { sample_rate: sr, channels: vec![samples] }, None, FileFormat::Wav);
+            let cid = s.new_clip_id();
+            crate::edit::place_clip(s, tid, Clip::audio(cid, "pod", src, 0, 0, i64::from(sr * 4)));
+            s.edit.selected_clips = vec![cid];
+            cid
+        };
+
+        let bm = e.execute("audio.applyBeatMarkers", &json!({ "clips": [cid.0], "set_tempo": true })).unwrap();
+        assert!(bm["markersAdded"].as_u64().unwrap() >= 1);
+        assert!(!e.session().markers.is_empty());
+
+        let st = e.execute("audio.stripSilence", &json!({ "clips": [cid.0], "min_silence_ms": 200.0, "ripple": true })).unwrap();
+        assert_eq!(st["processedClips"], 1);
+        assert!(st["segmentsKept"].as_u64().unwrap() >= 2);
+
+        // Build a minimal stored `.mpack` PKZIP with config.json + a tiny 16-bit WAV
+        let mut wav = Vec::new();
+        let pcm_bytes = 320_u32;
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + pcm_bytes).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&48_000u32.to_le_bytes());
+        wav.extend_from_slice(&96_000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&pcm_bytes.to_le_bytes());
+        wav.extend(std::iter::repeat_n(0x10u8, pcm_bytes as usize));
+
+        let cfg = br#"{"title":"Movavi Cinematic Whooshes","version":4}"#;
+        let mut mpack = Vec::new();
+        for (name, body) in [("config.json", &cfg[..]), ("sfx/whoosh.wav", &wav[..])] {
+            mpack.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+            mpack.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            mpack.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            mpack.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            mpack.extend_from_slice(&0u16.to_le_bytes());
+            mpack.extend_from_slice(name.as_bytes());
+            mpack.extend_from_slice(body);
+        }
+        let mut hex = String::with_capacity(mpack.len() * 2);
+        for b in &mpack {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{b:02x}");
+        }
+        let imp = e.execute("audio.importMovaviPack", &json!({ "hex": hex })).unwrap();
+        assert_eq!(imp["packTitle"], "Movavi Cinematic Whooshes");
+        assert_eq!(imp["importedSounds"], 1);
     }
 }

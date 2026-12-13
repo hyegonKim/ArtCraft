@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use filmcraft_engine::Session;
+use filmcraft_engine::movavi_2027::movavi_template_presets;
 use filmcraft_engine::movavi_converter::{SmartFitInput, compute_smart_fit, converter_presets};
 use filmcraft_engine::movavi_editor::{ProxyTier, detect_aspect_mismatch, montage_themes};
 use filmcraft_engine::project::{ItemId, ItemKind};
@@ -64,11 +65,13 @@ pub struct MovaviUi {
     pub superspeed_trim_enabled: bool,
     /// Selected Montage Wizard (`FilmMaker`) theme id.
     pub montage_theme: String,
+    /// Selected Movavi 2027 modular `Blocks` template id.
+    pub blocks_template_id: String,
     /// Human-readable summary of the most recent Quick Movavi Action.
     pub last_action_summary: String,
     /// Whether the interactive Movavi Suite Studio dialog is open.
     pub studio_open: bool,
-    /// Active tab in Movavi Suite Studio (`0 = Montage`, `1 = Converter`, `2 = Capture`).
+    /// Active tab in Movavi Suite Studio (`0 = Montage & Blocks`, `1 = AI Tools 2027`, `2 = SuperSpeed`, `3 = Capture & Gecata`).
     pub studio_tab: u8,
     /// Montage Wizard: fit clip durations to sequence audio beats.
     pub montage_fit_to_music: bool,
@@ -76,6 +79,14 @@ pub struct MovaviUi {
     pub montage_intro_text: String,
     /// Montage Wizard: optional closing title card text.
     pub montage_outro_text: String,
+    /// Movavi 2027 AI Auto-Subtitles transcript override (empty = auto speech cues).
+    pub subtitle_transcript: String,
+    /// Movavi 2027 Karaoke active-word highlight style (`"BloggerPop"`, `"NeonKaraoke"`, `"MinimalClean"`, `"CinemaYellow"`, `"BoldBox"`).
+    pub subtitle_style: String,
+    /// Generate active-word karaoke pills on V2 alongside caption track.
+    pub subtitle_karaoke_v2: bool,
+    /// Movavi 2027 Auto-Tracked Crop target aspect ratio (`"9:16"`, `"1:1"`, `"4:5"`).
+    pub auto_crop_aspect: String,
     /// Selected Converter profile id in Movavi Suite Studio.
     pub converter_preset_id: String,
     /// Smart Fit target file size in MB (`1..=500`).
@@ -88,6 +99,12 @@ pub struct MovaviUi {
     pub capture_step_badge: u32,
     /// Screen Capture Overlays: keystroke HUD label (e.g. `"Ctrl+Shift+S"`).
     pub capture_keystroke: String,
+    /// Gecata by Movavi 6: render live FPS / GPU / Bitrate telemetry HUD.
+    pub gecata_hud_enabled: bool,
+    /// Gecata by Movavi 6: HUD target FPS badge (`15..=240`).
+    pub gecata_fps: u32,
+    /// `SCCapture::EffectPIPShape` webcam frame choice (`0 = Off`, `1 = Circle`, `2 = Rounded`, `3 = Rectangle`).
+    pub capture_pip_shape: usize,
     /// Cross-platform Mac / iPad (`iPadOS`) / Galaxy Tab (`Android`) touch density preference.
     pub tablet_mode: crate::tablet_host::TabletModePref,
 }
@@ -106,18 +123,26 @@ impl Default for MovaviUi {
             fasttrack_tier: "540p".into(),
             superspeed_trim_enabled: false,
             montage_theme: "travel".into(),
+            blocks_template_id: "vlog_starter".into(),
             last_action_summary: String::new(),
             studio_open: false,
             studio_tab: 0,
             montage_fit_to_music: true,
             montage_intro_text: String::new(),
             montage_outro_text: String::new(),
+            subtitle_transcript: String::new(),
+            subtitle_style: "BloggerPop".into(),
+            subtitle_karaoke_v2: true,
+            auto_crop_aspect: "9:16".into(),
             converter_preset_id: "mp4_h264_1080p".into(),
             smart_fit_target_mb: 25,
             capture_halo_radius_px: 28,
             capture_show_arrow: false,
             capture_step_badge: 0,
             capture_keystroke: String::new(),
+            gecata_hud_enabled: false,
+            gecata_fps: 60,
+            capture_pip_shape: 0,
             tablet_mode: crate::tablet_host::TabletModePref::Auto,
         }
     }
@@ -226,6 +251,10 @@ pub fn route(app: &mut FilmcraftApp, id: &str, params: &Value) -> Option<Result<
         "movavi.quick.openStudio" => Some(Ok(open_studio_cmd(app, params))),
         "movavi.quick.clearPreviewCache" => Some(clear_preview_cache_cmd(app)),
         "movavi.quick.montageWizard" => Some(run_quick_montage(app, params)),
+        "movavi.quick.applyBlocks" => Some(run_quick_apply_blocks(app, params)),
+        "movavi.quick.autoSubtitles" => Some(run_quick_auto_subtitles(app, params)),
+        "movavi.quick.autoTrackedCrop" => Some(run_quick_auto_tracked_crop(app, params)),
+        "movavi.quick.motionTrack" => Some(run_quick_motion_track(app, params)),
         "movavi.quick.removeSilence" => Some(run_quick_remove_silence(app, params)),
         "movavi.quick.detectBeats" => Some(run_quick_detect_beats(app, params)),
         "movavi.quick.superSpeedTrim" => Some(Ok(toggle_superspeed(app, params))),
@@ -468,7 +497,7 @@ fn run_quick_fasttrack(app: &mut FilmcraftApp, params: &Value) -> Result<Value, 
 fn open_studio_cmd(app: &mut FilmcraftApp, params: &Value) -> Value {
     let open = params.get("open").and_then(Value::as_bool).unwrap_or(true);
     if let Some(tab) = params.get("tab").and_then(Value::as_u64) {
-        app.ui.movavi.studio_tab = (tab.min(2)) as u8;
+        app.ui.movavi.studio_tab = (tab.min(3)) as u8;
     }
     app.ui.movavi.studio_open = open;
     json!({ "studioOpen": open, "tab": app.ui.movavi.studio_tab })
@@ -483,8 +512,66 @@ fn clear_preview_cache_cmd(app: &mut FilmcraftApp) -> Result<Value, String> {
     Ok(res)
 }
 
-/// Interactive 3-tab **Movavi Suite Studio** modal window (`Montage Wizard`, `SuperSpeed & Smart Fit`,
-/// `Screen Capture & Overlays`). Closed by default (`app.ui.movavi.studio_open == false`).
+fn run_quick_apply_blocks(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
+    let template = params.get("template").and_then(Value::as_str).unwrap_or(&app.ui.movavi.blocks_template_id).to_string();
+    let mut call = if params.is_object() { params.clone() } else { json!({}) };
+    if let Some(obj) = call.as_object_mut()
+        && !obj.contains_key("blocks")
+    {
+        obj.entry("template".to_string()).or_insert_with(|| json!(template));
+    }
+    let out = app.session.execute("movavi.applyTemplateBlocks", call).map_err(|e| e.to_string())?;
+    app.ui.movavi.blocks_template_id = template.clone();
+    let n = out["blocksPlaced"].as_u64().unwrap_or(0);
+    let summary = tlf!("Applied {n} Movavi 2027 Block(s) ({template})", n = n, template = template);
+    app.ui.movavi.last_action_summary = summary.clone();
+    app.ui.status = summary;
+    Ok(out)
+}
+
+fn run_quick_auto_subtitles(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
+    let mut call = if params.is_object() { params.clone() } else { json!({}) };
+    if let Some(obj) = call.as_object_mut() {
+        obj.entry("style".to_string()).or_insert_with(|| json!(app.ui.movavi.subtitle_style));
+        obj.entry("karaokeV2".to_string()).or_insert_with(|| json!(app.ui.movavi.subtitle_karaoke_v2));
+        if !app.ui.movavi.subtitle_transcript.trim().is_empty() {
+            obj.entry("transcript".to_string()).or_insert_with(|| json!(app.ui.movavi.subtitle_transcript.trim()));
+        }
+    }
+    let out = app.session.execute("movavi.autoSubtitles", call).map_err(|e| e.to_string())?;
+    let cues = out["cuesAdded"].as_u64().or_else(|| out["cueCount"].as_u64()).unwrap_or(0);
+    let words = out["karaokeCardsAdded"].as_u64().or_else(|| out["karaokeWordsPlaced"].as_u64()).unwrap_or(0);
+    let summary = tlf!("AI Auto-Subtitles: {cues} cue(s), {words} karaoke word(s)", cues = cues, words = words);
+    app.ui.movavi.last_action_summary = summary.clone();
+    app.ui.status = summary;
+    Ok(out)
+}
+
+fn run_quick_auto_tracked_crop(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
+    let mut call = if params.is_object() { params.clone() } else { json!({}) };
+    if let Some(obj) = call.as_object_mut() {
+        obj.entry("targetAspect".to_string()).or_insert_with(|| json!(app.ui.movavi.auto_crop_aspect));
+    }
+    let out = app.session.execute("movavi.autoTrackedCrop", call).map_err(|e| e.to_string())?;
+    let kfs = out["keyframesWritten"].as_u64().or_else(|| out["keyframes"].as_u64()).unwrap_or(0);
+    let summary = tlf!("Auto-Tracked Crop ({aspect}): {kfs} pan keyframe(s)", aspect = app.ui.movavi.auto_crop_aspect, kfs = kfs);
+    app.ui.movavi.last_action_summary = summary.clone();
+    app.ui.status = summary;
+    Ok(out)
+}
+
+fn run_quick_motion_track(app: &mut FilmcraftApp, params: &Value) -> Result<Value, String> {
+    let call = if params.is_object() { params.clone() } else { json!({}) };
+    let out = app.session.execute("movavi.trackObject", call).map_err(|e| e.to_string())?;
+    let kfs = out["keyframesWritten"].as_u64().or_else(|| out["keyframes"].as_u64()).unwrap_or(0);
+    let summary = tlf!("AI Motion Track: attached {kfs} keyframe(s)", kfs = kfs);
+    app.ui.movavi.last_action_summary = summary.clone();
+    app.ui.status = summary;
+    Ok(out)
+}
+
+/// Interactive 4-tab **Movavi Suite Studio** modal window (`Montage & Blocks`, `AI Tools 2027`,
+/// `SuperSpeed & Smart Fit`, `Capture & Gecata`). Closed by default (`app.ui.movavi.studio_open == false`).
 pub fn show_studio(app: &mut FilmcraftApp, ctx: &egui::Context) {
     if !app.ui.movavi.studio_open {
         return;
@@ -499,16 +586,18 @@ pub fn show_studio(app: &mut FilmcraftApp, ctx: &egui::Context) {
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(crate::widgets::dialog_center(ctx))
         .show(ctx, |ui| {
-            ui.set_min_width(460.0);
+            ui.set_min_width(540.0);
             ui.horizontal(|ui| {
-                ui.selectable_value(&mut app.ui.movavi.studio_tab, 0, tl!("Montage Wizard"));
-                ui.selectable_value(&mut app.ui.movavi.studio_tab, 1, tl!("SuperSpeed & Smart Fit"));
-                ui.selectable_value(&mut app.ui.movavi.studio_tab, 2, tl!("Capture & Overlays"));
+                ui.selectable_value(&mut app.ui.movavi.studio_tab, 0, tl!("Montage & Blocks"));
+                ui.selectable_value(&mut app.ui.movavi.studio_tab, 1, tl!("AI Tools 2027"));
+                ui.selectable_value(&mut app.ui.movavi.studio_tab, 2, tl!("SuperSpeed & Smart Fit"));
+                ui.selectable_value(&mut app.ui.movavi.studio_tab, 3, tl!("Capture & Gecata"));
             });
             ui.separator();
             match app.ui.movavi.studio_tab {
                 0 => show_montage_tab(app, ui),
-                1 => show_converter_tab(app, ui),
+                1 => show_ai_2027_tab(app, ui),
+                2 => show_converter_tab(app, ui),
                 _ => show_capture_tab(app, ui),
             }
             if !app.ui.movavi.last_action_summary.is_empty() {
@@ -531,13 +620,25 @@ pub fn show_studio(app: &mut FilmcraftApp, ctx: &egui::Context) {
 fn show_montage_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     let themes = montage_themes();
     let cur_label = themes.iter().find(|t| t.id.eq_ignore_ascii_case(&app.ui.movavi.montage_theme)).map_or("Travel", |t| t.label);
+    let templates = movavi_template_presets();
+    let cur_tpl_label = templates.iter().find(|t| t.id == app.ui.movavi.blocks_template_id).map_or("Vlog Starter 2027", |t| t.name);
     egui::Grid::new("movavi-montage-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tl!("Theme:"));
-        craft_ui::ComboBox::from_id_salt("movavi-studio-theme").selected_text(cur_label).width(240.0).show_ui(ui, |ui| {
+        craft_ui::ComboBox::from_id_salt("movavi-studio-theme").selected_text(cur_label).width(260.0).show_ui(ui, |ui| {
             for th in &themes {
                 let text = format!("{} ({})", th.label, th.color_preset);
                 if ui.selectable_label(app.ui.movavi.montage_theme.eq_ignore_ascii_case(th.id), text).clicked() {
                     app.ui.movavi.montage_theme = th.id.to_string();
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(tl!("2027 Blocks Template:"));
+        craft_ui::ComboBox::from_id_salt("movavi-studio-blocks-tpl").selected_text(cur_tpl_label).width(260.0).show_ui(ui, |ui| {
+            for tpl in &templates {
+                let text = format!("{} [{}]", tpl.name, tpl.category);
+                if ui.selectable_label(app.ui.movavi.blocks_template_id == tpl.id, text).clicked() {
+                    app.ui.movavi.blocks_template_id = tpl.id.to_string();
                 }
             }
         });
@@ -570,6 +671,11 @@ fn show_montage_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
                 app.ui.status = e;
             }
         }
+        if ui.button(tl!("Apply Modular Blocks")).clicked()
+            && let Err(e) = run_quick_apply_blocks(app, &json!({}))
+        {
+            app.ui.status = e;
+        }
         if ui.button(tl!("Detect Beats")).clicked()
             && let Err(e) = run_quick_detect_beats(app, &json!({ "addMarkers": true }))
         {
@@ -579,6 +685,70 @@ fn show_montage_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             && let Err(e) = run_quick_remove_silence(app, &json!({ "applyToTimeline": true }))
         {
             app.ui.status = e;
+        }
+    });
+}
+
+fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    const STYLES: [&str; 5] = ["BloggerPop", "NeonKaraoke", "MinimalClean", "CinemaYellow", "BoldBox"];
+    const ASPECTS: [&str; 3] = ["9:16", "1:1", "4:5"];
+    egui::Grid::new("movavi-ai2027-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
+        ui.label(tl!("Karaoke Style:"));
+        craft_ui::ComboBox::from_id_salt("movavi-karaoke-style").selected_text(&app.ui.movavi.subtitle_style).width(220.0).show_ui(ui, |ui| {
+            for st in STYLES {
+                if ui.selectable_label(app.ui.movavi.subtitle_style == st, st).clicked() {
+                    app.ui.movavi.subtitle_style = st.to_string();
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(tl!("Subtitle Text (Optional):"));
+        ui.text_edit_singleline(&mut app.ui.movavi.subtitle_transcript);
+        ui.end_row();
+        ui.label(tl!("Auto-Tracked Crop:"));
+        craft_ui::ComboBox::from_id_salt("movavi-auto-crop-aspect").selected_text(&app.ui.movavi.auto_crop_aspect).width(140.0).show_ui(ui, |ui| {
+            for asp in ASPECTS {
+                if ui.selectable_label(app.ui.movavi.auto_crop_aspect == asp, asp).clicked() {
+                    app.ui.movavi.auto_crop_aspect = asp.to_string();
+                }
+            }
+        });
+        ui.end_row();
+    });
+    ui.add_space(4.0);
+    ui.checkbox(&mut app.ui.movavi.subtitle_karaoke_v2, tl!("Active Word-by-Word Karaoke Highlighting (V2)"));
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        let sub_btn = egui::Button::new(egui::RichText::new(tl!("Generate AI Subtitles")).color(egui::Color32::WHITE)).fill(app.tokens.accent);
+        if ui.add(sub_btn).clicked()
+            && let Err(e) = run_quick_auto_subtitles(app, &json!({}))
+        {
+            app.ui.status = e;
+        }
+        if ui.button(tl!("Auto-Tracked Crop")).clicked()
+            && let Err(e) = run_quick_auto_tracked_crop(app, &json!({}))
+        {
+            app.ui.status = e;
+        }
+        if ui.button(tl!("AI Motion Track")).clicked()
+            && let Err(e) = run_quick_motion_track(app, &json!({}))
+        {
+            app.ui.status = e;
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button(tl!("AI Video Denoise")).clicked()
+            && let Some(clip) = first_target_video_clip(app)
+            && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "movavi_video_denoise" }))
+        {
+            app.ui.status = e.to_string();
+        }
+        if ui.button(tl!("AI Background Removal")).clicked()
+            && let Some(clip) = first_target_video_clip(app)
+            && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "movavi_bg_remove" }))
+        {
+            app.ui.status = e.to_string();
         }
     });
 }
@@ -645,6 +815,8 @@ fn show_converter_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
 }
 
 fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    const PIP_SHAPES: [&str; 4] = ["Off", "Circle", "Rounded", "Rectangle"];
+    let cur_pip = PIP_SHAPES.get(app.ui.movavi.capture_pip_shape).copied().unwrap_or("Off");
     egui::Grid::new("movavi-capture-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tl!("Cursor Halo Radius:"));
         let mut rad = app.ui.movavi.capture_halo_radius_px.min(160);
@@ -659,9 +831,26 @@ fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ui.label(tl!("Keystroke HUD:"));
         ui.text_edit_singleline(&mut app.ui.movavi.capture_keystroke);
         ui.end_row();
+        ui.label(tl!("Webcam PiP Mask:"));
+        craft_ui::ComboBox::from_id_salt("movavi-pip-shape").selected_text(cur_pip).width(160.0).show_ui(ui, |ui| {
+            for (idx, lbl) in PIP_SHAPES.iter().enumerate() {
+                if ui.selectable_label(app.ui.movavi.capture_pip_shape == idx, *lbl).clicked() {
+                    app.ui.movavi.capture_pip_shape = idx;
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(tl!("Gecata Target FPS:"));
+        let mut gfps = app.ui.movavi.gecata_fps.clamp(15, 240);
+        ui.add(egui::Slider::new(&mut gfps, 15..=240).suffix(" FPS"));
+        app.ui.movavi.gecata_fps = gfps;
+        ui.end_row();
     });
     ui.add_space(4.0);
-    ui.checkbox(&mut app.ui.movavi.capture_show_arrow, tl!("Show Shaped Arrow"));
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut app.ui.movavi.capture_show_arrow, tl!("Show Shaped Arrow"));
+        ui.checkbox(&mut app.ui.movavi.gecata_hud_enabled, tl!("Gecata Game FPS/GPU HUD"));
+    });
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         if ui.button(tl!("Apply Capture Overlays")).clicked()
@@ -678,6 +867,21 @@ fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         if ui.button(tl!("Vertical Video Backdrop")).clicked()
             && let Some(clip) = first_target_video_clip(app)
             && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "vertical_backdrop" }))
+        {
+            app.ui.status = e.to_string();
+        }
+    });
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        if ui.button(tl!("Camera Shake")).clicked()
+            && let Some(clip) = first_target_video_clip(app)
+            && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "camera_shake" }))
+        {
+            app.ui.status = e.to_string();
+        }
+        if ui.button(tl!("Tilt-Shift")).clicked()
+            && let Some(clip) = first_target_video_clip(app)
+            && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "tilt_shift" }))
         {
             app.ui.status = e.to_string();
         }
@@ -709,6 +913,16 @@ fn apply_capture_overlays_to_selected_clip(app: &mut FilmcraftApp) -> Result<(),
     let _ = app.session.execute(
         "effects.setParam",
         json!({ "clip": clip, "effect": "capture_overlays", "param": "step_badge", "value": f64::from(app.ui.movavi.capture_step_badge) }),
+    );
+    let _ = app
+        .session
+        .execute("effects.setParam", json!({ "clip": clip, "effect": "capture_overlays", "param": "gecata_hud", "value": app.ui.movavi.gecata_hud_enabled }));
+    let _ = app
+        .session
+        .execute("effects.setParam", json!({ "clip": clip, "effect": "capture_overlays", "param": "gecata_fps", "value": f64::from(app.ui.movavi.gecata_fps) }));
+    let _ = app.session.execute(
+        "effects.setParam",
+        json!({ "clip": clip, "effect": "capture_overlays", "param": "pip_shape", "value": app.ui.movavi.capture_pip_shape.min(3) }),
     );
     if !app.ui.movavi.capture_keystroke.trim().is_empty() {
         let _ = app.session.execute(
@@ -819,15 +1033,26 @@ mod tests {
             .unwrap();
         assert_eq!(silence["keepSegments"].as_array().unwrap().len(), 2);
 
-        // Movavi Suite Studio dialog opens and renders all 3 tabs cleanly in headless egui
-        let opened = route(&mut app, "movavi.quick.openStudio", &json!({ "open": true, "tab": 0 })).unwrap().unwrap();
+        // Movavi 2027 Modular Blocks & AI Auto-Subtitles quick actions
+        let blk = route(&mut app, "movavi.quick.applyBlocks", &json!({ "template": "tiktok_hook_drop" })).unwrap().unwrap();
+        assert!(blk["blocksPlaced"].as_u64().unwrap() >= 3);
+        let subs = route(&mut app, "movavi.quick.autoSubtitles", &json!({ "transcript": "Hello Movavi Suite 2027 world", "style": "NeonKaraoke" }))
+            .unwrap()
+            .unwrap();
+        assert!(subs["cuesAdded"].as_u64().unwrap() >= 1);
+
+        // Movavi Suite Studio dialog opens and renders all 4 tabs cleanly in headless egui
+        let opened = route(&mut app, "movavi.quick.openStudio", &json!({ "open": true, "tab": 3 })).unwrap().unwrap();
         assert_eq!(opened["studioOpen"], json!(true));
+        assert_eq!(opened["tab"], json!(3));
         let ctx = egui::Context::default();
-        for tab in 0..=2u8 {
+        for tab in 0..=3u8 {
             app.ui.movavi.studio_tab = tab;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_studio(&mut app, ui.ctx()));
             out.textures_delta.clear();
         }
+        app.ui.movavi.gecata_hud_enabled = true;
+        app.ui.movavi.capture_pip_shape = 1;
         apply_capture_overlays_to_selected_clip(&mut app).expect("apply capture_overlays onto V1 clip");
         assert!(app.session.active_sequence().unwrap().video_tracks[0].items[0].effects.iter().any(|e| e.effect == "capture_overlays"));
 
@@ -845,27 +1070,32 @@ mod tests {
             pos: egui::pos2(x, y),
             force: Some(0.5),
         };
+        let run_touch = |app: &mut FilmcraftApp, input: egui::RawInput| {
+            let mut out = ctx.run_ui(input, |ui| app.tick_tablet_gestures(ui.ctx()));
+            out.textures_delta.clear();
+        };
         // 2-finger quick tap -> Undo `gaussian_blur`!
-        let _ = ctx.run_ui(
+        run_touch(
+            &mut app,
             egui::RawInput {
                 time: Some(1.0),
                 events: vec![mk_touch(1, egui::TouchPhase::Start, 100.0, 100.0), mk_touch(2, egui::TouchPhase::Start, 160.0, 100.0)],
                 ..Default::default()
             },
-            |ui| app.tick_tablet_gestures(ui.ctx()),
         );
-        let _ = ctx.run_ui(
+        run_touch(
+            &mut app,
             egui::RawInput {
                 time: Some(1.12),
                 events: vec![mk_touch(1, egui::TouchPhase::End, 101.0, 101.0), mk_touch(2, egui::TouchPhase::End, 160.0, 101.0)],
                 ..Default::default()
             },
-            |ui| app.tick_tablet_gestures(ui.ctx()),
         );
         assert_eq!(app.session.active_sequence().unwrap().video_tracks[0].items[0].effects.len(), count_before - 1);
 
         // 3-finger quick tap -> Redo `gaussian_blur`!
-        let _ = ctx.run_ui(
+        run_touch(
+            &mut app,
             egui::RawInput {
                 time: Some(2.0),
                 events: vec![
@@ -875,9 +1105,9 @@ mod tests {
                 ],
                 ..Default::default()
             },
-            |ui| app.tick_tablet_gestures(ui.ctx()),
         );
-        let _ = ctx.run_ui(
+        run_touch(
+            &mut app,
             egui::RawInput {
                 time: Some(2.14),
                 events: vec![
@@ -887,7 +1117,6 @@ mod tests {
                 ],
                 ..Default::default()
             },
-            |ui| app.tick_tablet_gestures(ui.ctx()),
         );
         assert_eq!(app.session.active_sequence().unwrap().video_tracks[0].items[0].effects.len(), count_before);
     }

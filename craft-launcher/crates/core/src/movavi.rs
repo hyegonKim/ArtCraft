@@ -42,27 +42,32 @@ pub const MOVAVI_SUITE_27_PALETTE: MovaviCreatorPalette = MovaviCreatorPalette {
 
 // ─── Movavi Suite 27 -> ArtCraft 1:1 Counterpart Matrix ─────────────────────────────────────────
 
-/// Product identifier in the Movavi Suite 27 lineup.
+/// Product identifier in the Movavi Suite 27 & Movavi Unlimited 2027 lineup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MovaviProductId {
     MovaviSuite27,
     MovaviVideoEditor,
     MovaviVideoConverter,
     MovaviScreenRecorder,
+    MovaviGecata,
+    MovaviSplitMovie,
     MovaviPhotoEditor,
+    MovaviPhotoBatch,
+    MovaviPhotoManager,
     MovaviSlideshowMaker,
+    MovaviPdfChef,
     MovaviMediaPlayer,
     MovaviVideoCapture,
     MovaviEffectsStore,
 }
 
-/// Static 1:1 counterpart specification mapping a Movavi Suite 27 module to ArtCraft apps.
+/// Static 1:1 counterpart specification mapping a Movavi Suite 27 / Unlimited 2027 module to ArtCraft apps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MovaviProductSpec {
     pub id: MovaviProductId,
     /// Canonical Movavi product name.
     pub movavi_name: &'static str,
-    /// Observed Movavi Suite 27 release version.
+    /// Observed Movavi Suite 27 / Unlimited release version.
     pub movavi_version: &'static str,
     /// Primary ArtCraft counterpart label (`"ArtCraft Launcher"`, `"FilmCraft"`, ...).
     pub primary_artcraft_name: &'static str,
@@ -82,27 +87,27 @@ impl MovaviProductSpec {
     }
 }
 
-/// Complete 9-product Movavi Suite 27 -> ArtCraft counterpart matrix.
-pub const MOVAVI_SUITE_27_PRODUCTS: [MovaviProductSpec; 9] = [
+/// Complete 14-product Movavi Suite 27 / Unlimited 2027 -> ArtCraft counterpart matrix.
+pub const MOVAVI_SUITE_27_PRODUCTS: [MovaviProductSpec; 14] = [
     MovaviProductSpec {
         id: MovaviProductId::MovaviSuite27,
-        movavi_name: "Movavi Suite 27",
+        movavi_name: "Movavi Suite 27 / Unlimited 2027",
         movavi_version: "27.0.0.0",
         primary_artcraft_name: "ArtCraft Launcher (Craft-Launcher)",
         primary_app_id: crate::catalog::LAUNCHER_ID,
-        secondary_app_ids: &["filmcraft", "photocraft", "soundcraft", "craft-anything"],
-        parity_notes: "Unified creator hub with Split-Category left navigation, Task-First Quick Action cards, MigrateFavoritesCards auto-favorites (>= 3 launches), and Universal File Drop/Open Router.",
-        supported_extensions: &[".mepx", ".mepb", ".mepj", ".mpack", ".fcproj", ".pcraft", ".scraft"],
+        secondary_app_ids: &["filmcraft", "photocraft", "lightcraft", "soundcraft", "pdfcraft", "deckcraft", "craft-anything"],
+        parity_notes: "Unified creator hub with #191B23/#0090FF Dark Creator Hub palette, 9-tab Split-Category navigation, 18 Task-First Quick Action cards, MigrateFavoritesCards auto-favorites (>= 3 launches), OS Movavi install scanner, and Universal File Router.",
+        supported_extensions: &[".mepx", ".mepb", ".mepj", ".mpack", ".fcproj", ".pcraft", ".scraft", ".pdf", ".pptx"],
     },
     MovaviProductSpec {
         id: MovaviProductId::MovaviVideoEditor,
-        movavi_name: "Movavi Video Editor",
+        movavi_name: "Movavi Video Editor 2027",
         movavi_version: "27.4",
         primary_artcraft_name: "FilmCraft",
         primary_app_id: "filmcraft",
         secondary_app_ids: &["effectcraft", "soundcraft"],
-        parity_notes: "Multi-track NLE timeline, .mepx/.mepb/.mepj project import, AI motion tracking, chroma key, .mpack overlays/LUTs/titles, and .prm/.aex/.ofx/.frei0r/.vpydll Zero-JIT C/C++ plug-in hosting.",
-        supported_extensions: &[".mepx", ".mepb", ".mepj", ".fcproj", ".mp4", ".mov", ".mkv", ".webm", ".prm", ".ofx", ".frei0r", ".vpydll"],
+        parity_notes: "Modular Video Templates & Blocks, Auto-Subtitles with word-by-word karaoke highlighting & .srt export, Auto-Tracked 9:16 cropping, Quick Video Denoise, AI Motion Tracking, AI Background Removal, EditorSerialization .mepx/.mepj/.mepb interchange, and 67 EffectsOgl filters.",
+        supported_extensions: &[".mepx", ".mepb", ".mepj", ".fcproj", ".srt", ".mp4", ".mov", ".mkv", ".webm", ".prm", ".ofx", ".frei0r", ".vpydll"],
     },
     MovaviProductSpec {
         id: MovaviProductId::MovaviVideoConverter,
@@ -111,7 +116,7 @@ pub const MOVAVI_SUITE_27_PRODUCTS: [MovaviProductSpec; 9] = [
         primary_artcraft_name: "FilmCraft",
         primary_app_id: "filmcraft",
         secondary_app_ids: &["soundcraft"],
-        parity_notes: "SuperSpeed lossless stream-copy remuxing, batch hardware-accelerated transcoding, AI upscaling, and multi-format audio extraction.",
+        parity_notes: "SuperSpeed lossless ISO-BMFF keyframe cutter/remuxer, CropDetector automatic black-bar detection, Smart Fit bitrate solver, up-to-8x AI upscaling, watch-folder batch queue, and 180+ format transcode.",
         supported_extensions: &[".mp4", ".mkv", ".mov", ".webm", ".avi", ".ts", ".m4v", ".mp3", ".flac", ".wav", ".aac", ".opus"],
     },
     MovaviProductSpec {
@@ -121,28 +126,78 @@ pub const MOVAVI_SUITE_27_PRODUCTS: [MovaviProductSpec; 9] = [
         primary_artcraft_name: "FilmCraft",
         primary_app_id: "filmcraft",
         secondary_app_ids: &["photocraft"],
-        parity_notes: "Desktop region/window + webcam PiP capture, dual system/microphone audio streams, cursor/keystroke overlays, and scrolling screenshot capture.",
+        parity_notes: "Region/window + EffectPIPShape webcam PiP capture, live real-time drawing shapes/pointers on recordings, conflict-checked SCScheduler timer, cursor/keystroke HUD overlays, and scrolling screenshot stitching.",
         supported_extensions: &[".mp4", ".mkv", ".webm", ".png", ".webp"],
     },
     MovaviProductSpec {
+        id: MovaviProductId::MovaviGecata,
+        movavi_name: "Gecata by Movavi (Game Recorder)",
+        movavi_version: "6.1.2",
+        primary_artcraft_name: "FilmCraft",
+        primary_app_id: "filmcraft",
+        secondary_app_ids: &["soundcraft"],
+        parity_notes: "4K 120 fps game & streaming capture (SCCapture/SCProject), live FPS/GPU telemetry HUD overlay, dual-track Game + Microphone audio separation, instant replay buffer, and RTMP streaming project profiles.",
+        supported_extensions: &[".mp4", ".mkv", ".wav", ".fcproj"],
+    },
+    MovaviProductSpec {
+        id: MovaviProductId::MovaviSplitMovie,
+        movavi_name: "Movavi SplitMovie",
+        movavi_version: "27.0",
+        primary_artcraft_name: "FilmCraft",
+        primary_app_id: "filmcraft",
+        secondary_app_ids: &[],
+        parity_notes: "Multi-segment lossless GOP/keyframe stream-copy trimmer & splitter (FilterCutControllerStreamRawImpl) exporting clean fast-start MP4 segments with zero quality loss.",
+        supported_extensions: &[".mp4", ".mov", ".m4v", ".mkv"],
+    },
+    MovaviProductSpec {
         id: MovaviProductId::MovaviPhotoEditor,
-        movavi_name: "Movavi Photo Editor",
+        movavi_name: "Movavi Photo Editor 2027",
         movavi_version: "24.0",
         primary_artcraft_name: "PhotoCraft",
         primary_app_id: "photocraft",
         secondary_app_ids: &["lightcraft"],
-        parity_notes: "1-click Magic Photo Enhance, old photo crease/scratch restoration, AI background & object removal, RAW develop handoff, and .8bf/.8bi C++ plug-ins.",
+        parity_notes: "1-click Magic Photo Enhance with interactive Before/After Split-Wipe, old photo restoration, AI background swap, AI object removal inpainting, atmospheric light-leak/fog/bokeh effects, and .8bf/.8bi C++ plug-ins.",
         supported_extensions: &[".pcraft", ".psd", ".png", ".jpg", ".jpeg", ".webp", ".avif", ".heic", ".tiff", ".dng", ".8bf", ".8bi"],
+    },
+    MovaviProductSpec {
+        id: MovaviProductId::MovaviPhotoBatch,
+        movavi_name: "Movavi Photo Batch",
+        movavi_version: "24.0",
+        primary_artcraft_name: "PhotoCraft",
+        primary_app_id: "photocraft",
+        secondary_app_ids: &["lightcraft"],
+        parity_notes: "Batch Magic Auto-Enhance, proportional resize, text/caption watermarking, sequential template renaming, and multi-format image conversion.",
+        supported_extensions: &[".png", ".jpg", ".jpeg", ".webp", ".avif", ".tiff", ".bmp"],
+    },
+    MovaviProductSpec {
+        id: MovaviProductId::MovaviPhotoManager,
+        movavi_name: "Movavi Photo Manager",
+        movavi_version: "24.0",
+        primary_artcraft_name: "LightCraft",
+        primary_app_id: "lightcraft",
+        secondary_app_ids: &["photocraft"],
+        parity_notes: "Facial-recognition people albums, GPS geolocation places view, perceptual-hash duplicate/similar photo finder, scene auto-tagging, and Movavi .mpack LUT preset import.",
+        supported_extensions: &[".dng", ".cr3", ".nef", ".arw", ".jpg", ".heic", ".cube", ".mpack"],
     },
     MovaviProductSpec {
         id: MovaviProductId::MovaviSlideshowMaker,
         movavi_name: "Movavi Slideshow Maker",
         movavi_version: "24.0",
-        primary_artcraft_name: "FilmCraft",
+        primary_artcraft_name: "FilmCraft & DeckCraft",
         primary_app_id: "filmcraft",
         secondary_app_ids: &["deckcraft", "soundcraft"],
-        parity_notes: "Quick Montage Wizard with beat-synced transitions, ken-burns pan/zoom, animated title packs, and automatic music duration remix.",
+        parity_notes: "FilmMaker Montage Wizard with beat-synced transitions, Ken Burns pan/zoom keyframes, themed color grades, audio fade-in/out remixing, and DeckCraft .pptx presentation export.",
         supported_extensions: &[".mepx", ".fcproj", ".mp4", ".pptx"],
+    },
+    MovaviProductSpec {
+        id: MovaviProductId::MovaviPdfChef,
+        movavi_name: "PDFChef by Movavi",
+        movavi_version: "22.2",
+        primary_artcraft_name: "PdfCraft",
+        primary_app_id: "pdfcraft",
+        secondary_app_ids: &["wordcraft", "photocraft"],
+        parity_notes: "Clean-room PDFCore/PDFMerger workflows: Presentation Mode reader, undoable text & image content editing, multi-PDF merge, page split/extract/reorder/rotate, PDF <-> Image/Text conversion, mobile scan cleanup, and digital signatures.",
+        supported_extensions: &[".pdf", ".xfdf", ".png", ".jpg", ".docx", ".rtf", ".api"],
     },
     MovaviProductSpec {
         id: MovaviProductId::MovaviMediaPlayer,
@@ -151,7 +206,7 @@ pub const MOVAVI_SUITE_27_PRODUCTS: [MovaviProductSpec; 9] = [
         primary_artcraft_name: "FilmCraft",
         primary_app_id: "filmcraft",
         secondary_app_ids: &["soundcraft"],
-        parity_notes: "Instant 4K/8K container playback, frame-accurate transport scrubbing, waveform/loudness metering, and subtitle track inspection.",
+        parity_notes: "Instant 4K/8K container playback, frame-accurate transport scrubbing, BS.1770 loudness metering, snapshot frame grabber, and subtitle track inspection.",
         supported_extensions: &[".mp4", ".mkv", ".mov", ".webm", ".avi", ".flac", ".wav", ".mp3", ".ogg"],
     },
     MovaviProductSpec {
@@ -161,24 +216,24 @@ pub const MOVAVI_SUITE_27_PRODUCTS: [MovaviProductSpec; 9] = [
         primary_artcraft_name: "FilmCraft",
         primary_app_id: "filmcraft",
         secondary_app_ids: &["soundcraft"],
-        parity_notes: "Live UVC webcam, HDMI capture card, and legacy VHS/DV digitization ingest with real-time 1-click denoise.",
-        supported_extensions: &[".mp4", ".mov", ".mxf", ".avi", ".wav"],
+        parity_notes: "Live UVC webcam, HDMI capture card, and legacy VHS/DV25 PAL/NTSC digitization ingest with deinterlacing and real-time 1-click denoise.",
+        supported_extensions: &[".mp4", ".mov", ".mxf", ".dv", ".avi", ".wav"],
     },
     MovaviProductSpec {
         id: MovaviProductId::MovaviEffectsStore,
-        movavi_name: "Movavi Effects Store (.mpack)",
+        movavi_name: "Movavi Effects & Templates Store (.mpack)",
         movavi_version: "4.0",
         primary_artcraft_name: "Craft-Extensions & Craft-Anything",
         primary_app_id: "craft-anything",
-        secondary_app_ids: &["filmcraft", "effectcraft", "photocraft", "soundcraft"],
-        parity_notes: "Clean-room Package::InApp (config_V4/config.json) & ZIP .mpack bundle discovery, SHA-256 verification, and routing across Titles, Transitions, Stickers, Callouts, LUTs, Intro/Outro, Audio, and Overlays.",
+        secondary_app_ids: &["filmcraft", "effectcraft", "photocraft", "lightcraft", "soundcraft", "deckcraft"],
+        parity_notes: "Package::InApp (config_V4/config.json) & .mpack reader AND authoring exporter across all 11 categories: Titles, Transitions, Stickers, Callouts, LUTs, Intro/Outro, Audio, Overlays, Backgrounds, Frames, and Templates/Blocks.",
         supported_extensions: &[".mpack", ".cube", ".3dl", ".zxp", ".ccx"],
     },
 ];
 
 // ─── Split-Category Left Navigation ─────────────────────────────────────────────────────────────
 
-/// Split-category filter tabs modeled on Movavi Suite 27's left navigation rail.
+/// Split-category filter tabs modeled on Movavi Suite 27 / Unlimited 2027's left navigation rail.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CreatorHubCategory {
     #[default]
@@ -188,13 +243,23 @@ pub enum CreatorHubCategory {
     Audio,
     ScreenCapture,
     Converter,
+    DocumentsPdf,
     Favorites,
     EffectsPlugins,
 }
 
 impl CreatorHubCategory {
-    pub const ALL: [Self; 8] =
-        [Self::AllHome, Self::Video, Self::Photo, Self::Audio, Self::ScreenCapture, Self::Converter, Self::Favorites, Self::EffectsPlugins];
+    pub const ALL: [Self; 9] = [
+        Self::AllHome,
+        Self::Video,
+        Self::Photo,
+        Self::Audio,
+        Self::ScreenCapture,
+        Self::Converter,
+        Self::DocumentsPdf,
+        Self::Favorites,
+        Self::EffectsPlugins,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
@@ -204,6 +269,7 @@ impl CreatorHubCategory {
             Self::Audio => "audio",
             Self::ScreenCapture => "screen_capture",
             Self::Converter => "converter",
+            Self::DocumentsPdf => "pdf_docs",
             Self::Favorites => "favorites",
             Self::EffectsPlugins => "effects_plugins",
         }
@@ -215,8 +281,9 @@ impl CreatorHubCategory {
             Self::Video => "Video",
             Self::Photo => "Photo",
             Self::Audio => "Audio",
-            Self::ScreenCapture => "Screen Capture",
+            Self::ScreenCapture => "Screen & Game",
             Self::Converter => "Converter",
+            Self::DocumentsPdf => "PDF & Docs",
             Self::Favorites => "Favorites",
             Self::EffectsPlugins => "Effects & Plug-ins",
         }
@@ -243,8 +310,9 @@ impl QuickActionSpec {
     }
 }
 
-/// Task-first creator workflow cards spanning Video, Converter, Screen Capture, Photo, Audio, and Effects.
-pub const QUICK_ACTIONS: [QuickActionSpec; 10] = [
+/// Task-first creator workflow cards spanning Video, Templates/Blocks, AI Subtitles, Converter,
+/// SplitMovie, Screen & Gecata Game Capture, Photo, Photo Batch/Manager, Audio, PDFChef, and Effects.
+pub const QUICK_ACTIONS: [QuickActionSpec; 18] = [
     QuickActionSpec {
         id: "create-video-project",
         title: "Create Video Project",
@@ -255,36 +323,81 @@ pub const QUICK_ACTIONS: [QuickActionSpec; 10] = [
         movavi_origin: "Movavi Video Editor 27.4",
     },
     QuickActionSpec {
+        id: "templates-blocks-builder",
+        title: "Movavi Templates & Blocks",
+        subtitle: "Assemble & reorder modular Intro, Countdown, Quick-Cut, Collage & Outro Blocks",
+        category: CreatorHubCategory::Video,
+        target_app_id: "filmcraft",
+        workflow_args: &["--workflow", "templates-blocks"],
+        movavi_origin: "Movavi Video Editor 2027 Templates",
+    },
+    QuickActionSpec {
+        id: "auto-subtitles-karaoke",
+        title: "AI Auto-Subtitles & Word Highlight",
+        subtitle: "Generate synced captions with karaoke word-by-word highlighting & .srt export",
+        category: CreatorHubCategory::Video,
+        target_app_id: "filmcraft",
+        workflow_args: &["--workflow", "auto-subtitles"],
+        movavi_origin: "Movavi Video Editor 2027 AI Tools",
+    },
+    QuickActionSpec {
         id: "quick-montage-wizard",
         title: "Quick Montage Wizard",
-        subtitle: "Auto-cut clips & photos to music beats with themed transitions",
+        subtitle: "Auto-cut clips & photos to music beats with Ken Burns, LUT grade & fades",
         category: CreatorHubCategory::Video,
         target_app_id: "filmcraft",
         workflow_args: &["--workflow", "montage-wizard"],
-        movavi_origin: "Movavi Slideshow Maker / Video Editor 27.4",
+        movavi_origin: "Movavi Slideshow Maker / FilmMaker.dll",
+    },
+    QuickActionSpec {
+        id: "slideshow-deck-maker",
+        title: "Slideshow Presentation (.pptx)",
+        subtitle: "Build animated photo & title slide decks with transitions and PDF/PPTX export",
+        category: CreatorHubCategory::DocumentsPdf,
+        target_app_id: "deckcraft",
+        workflow_args: &["--workflow", "movavi-slideshow"],
+        movavi_origin: "Movavi Slideshow Maker",
     },
     QuickActionSpec {
         id: "convert-media-superspeed",
-        title: "Convert Media (SuperSpeed)",
-        subtitle: "Lossless stream-copy remux & batch hardware video/audio transcode",
+        title: "Convert Media (SuperSpeed & 8x AI)",
+        subtitle: "Lossless stream-copy remux, black-bar CropDetector, Smart Fit & AI upscale",
         category: CreatorHubCategory::Converter,
         target_app_id: "filmcraft",
         workflow_args: &["--workflow", "superspeed-convert"],
         movavi_origin: "Movavi Video Converter 24.6",
     },
     QuickActionSpec {
+        id: "split-movie-lossless",
+        title: "SplitMovie Lossless Cutter",
+        subtitle: "Slice MP4/MOV recordings into multiple fast-start segments without re-encoding",
+        category: CreatorHubCategory::Converter,
+        target_app_id: "filmcraft",
+        workflow_args: &["--workflow", "split-movie"],
+        movavi_origin: "Movavi SplitMovie / EncoderLossless.dll",
+    },
+    QuickActionSpec {
         id: "record-screen-webcam",
-        title: "Record Screen & Webcam",
-        subtitle: "Capture desktop region, webcam PiP, system audio & mic in 60 fps",
+        title: "Record Screen, Webcam & Live Draw",
+        subtitle: "Capture desktop region, circular webcam PiP, live pointer drawings & schedule",
         category: CreatorHubCategory::ScreenCapture,
         target_app_id: "filmcraft",
         workflow_args: &["--workflow", "screen-webcam-capture"],
         movavi_origin: "Movavi Screen Recorder 24.8.2",
     },
     QuickActionSpec {
+        id: "gecata-game-recorder",
+        title: "Gecata Game & Dual-Track Capture",
+        subtitle: "4K 120 fps game capture with FPS HUD overlay & separate Game + Mic audio tracks",
+        category: CreatorHubCategory::ScreenCapture,
+        target_app_id: "filmcraft",
+        workflow_args: &["--workflow", "gecata-capture"],
+        movavi_origin: "Gecata by Movavi 6.1.2 (SCCapture.dll)",
+    },
+    QuickActionSpec {
         id: "scrolling-screenshot",
-        title: "Scrolling Screenshot",
-        subtitle: "Stitch tall windows or web pages & annotate with callouts",
+        title: "Scrolling Screenshot & Annotator",
+        subtitle: "Stitch tall windows/pages & annotate with Shaped Arrows, badges & loupes",
         category: CreatorHubCategory::ScreenCapture,
         target_app_id: "photocraft",
         workflow_args: &["--workflow", "scrolling-screenshot"],
@@ -292,12 +405,12 @@ pub const QUICK_ACTIONS: [QuickActionSpec; 10] = [
     },
     QuickActionSpec {
         id: "magic-photo-enhance",
-        title: "Magic Photo Enhance",
-        subtitle: "1-click AI exposure, white-balance, contrast & detail enhancement",
+        title: "Magic Photo Enhance & AI Swap",
+        subtitle: "Interactive Split-Wipe enhance, AI background swap, object removal & light leaks",
         category: CreatorHubCategory::Photo,
         target_app_id: "photocraft",
         workflow_args: &["--workflow", "magic-enhance"],
-        movavi_origin: "Movavi Photo Editor",
+        movavi_origin: "Movavi Photo Editor 2027",
     },
     QuickActionSpec {
         id: "restore-old-photo",
@@ -306,7 +419,34 @@ pub const QUICK_ACTIONS: [QuickActionSpec; 10] = [
         category: CreatorHubCategory::Photo,
         target_app_id: "photocraft",
         workflow_args: &["--workflow", "restore-old-photo"],
-        movavi_origin: "Movavi Photo Editor",
+        movavi_origin: "Movavi Photo Editor 2027",
+    },
+    QuickActionSpec {
+        id: "photo-batch-processor",
+        title: "Photo Batch Enhance & Watermark",
+        subtitle: "Batch auto-enhance, resize, caption-watermark, rename & convert folders",
+        category: CreatorHubCategory::Photo,
+        target_app_id: "photocraft",
+        workflow_args: &["--workflow", "photo-batch"],
+        movavi_origin: "Movavi Photo Batch",
+    },
+    QuickActionSpec {
+        id: "photo-manager-organizer",
+        title: "Photo Manager (Faces & Duplicates)",
+        subtitle: "Organize catalog by faces, GPS places & perceptual duplicate detection",
+        category: CreatorHubCategory::Photo,
+        target_app_id: "lightcraft",
+        workflow_args: &["--workflow", "photo-manager"],
+        movavi_origin: "Movavi Photo Manager",
+    },
+    QuickActionSpec {
+        id: "pdfchef-merge-edit-sign",
+        title: "PDFChef Merge, Split, Edit & Sign",
+        subtitle: "Edit PDF text/images, merge & reorder pages, convert PDF <-> Images & sign",
+        category: CreatorHubCategory::DocumentsPdf,
+        target_app_id: "pdfcraft",
+        workflow_args: &["--workflow", "pdfchef-studio"],
+        movavi_origin: "PDFChef by Movavi (PDFCore.dll)",
     },
     QuickActionSpec {
         id: "remove-audio-noise",
@@ -320,7 +460,7 @@ pub const QUICK_ACTIONS: [QuickActionSpec; 10] = [
     QuickActionSpec {
         id: "voice-changer-beat-sync",
         title: "Voice Changer & Beat Sync",
-        subtitle: "Robot/Chipmunk/Radio/Alien voice presets & automatic BPM beat markers",
+        subtitle: "7 voice presets, timeline BPM beat markers & automatic silence stripping",
         category: CreatorHubCategory::Audio,
         target_app_id: "soundcraft",
         workflow_args: &["--workflow", "voice-changer-beats"],
@@ -328,12 +468,12 @@ pub const QUICK_ACTIONS: [QuickActionSpec; 10] = [
     },
     QuickActionSpec {
         id: "inspect-mpack-plugins",
-        title: "Inspect .mpack & C++ Plug-ins",
-        subtitle: "Browse Movavi .mpack effect packs & 17-format Zero-JIT C/C++ plug-ins",
+        title: "Effects Store (.mpack) & C++ Plug-ins",
+        subtitle: "Import/export Movavi .mpack bundles & inspect 17-format Zero-JIT C/C++ plug-ins",
         category: CreatorHubCategory::EffectsPlugins,
         target_app_id: "filmcraft",
         workflow_args: &["--workflow", "inspect-extensions"],
-        movavi_origin: "Movavi Effects Store (.mpack)",
+        movavi_origin: "Movavi Effects Store (.mpack v4)",
     },
 ];
 
@@ -630,14 +770,22 @@ pub fn route_universal_file(path_or_ext: &str) -> Option<UniversalFileRoute> {
 
 fn route_special_binary_filename(file_name_lower: &str) -> Option<UniversalFileRoute> {
     if file_name_lower.ends_with(".dll") {
+        let is_pdf = file_name_lower.starts_with("pdf") || file_name_lower.contains("pdfium") || file_name_lower.contains("pdfchef");
         let is_audio = file_name_lower.contains("speex")
             || file_name_lower.contains("audio")
             || file_name_lower.contains("ladspa")
             || file_name_lower.contains("sound");
-        let (primary_id, secondary_ids, action_ids): (&str, &[&str], &[&str]) = if is_audio {
-            ("soundcraft", &["filmcraft"], &["remove-audio-noise", "voice-changer-beat-sync"])
+        let (primary_id, secondary_ids, action_ids, label): (&str, &[&str], &[&str], &'static str) = if is_pdf {
+            ("pdfcraft", &["wordcraft"], &["pdfchef-merge-edit-sign", "inspect-mpack-plugins"], "Movavi PDFChef / PDFCore C++ DLL")
+        } else if is_audio {
+            ("soundcraft", &["filmcraft"], &["remove-audio-noise", "voice-changer-beat-sync"], "Movavi / Native C/C++ Audio Filter DLL")
         } else {
-            ("filmcraft", &["effectcraft", "soundcraft"], &["create-video-project", "inspect-mpack-plugins"])
+            (
+                "filmcraft",
+                &["effectcraft", "soundcraft"],
+                &["create-video-project", "inspect-mpack-plugins"],
+                "Movavi / Native C/C++ Filter DLL",
+            )
         };
         let primary_app = CraftApp::by_id(primary_id)?;
         let secondary_apps = secondary_ids.iter().copied().filter_map(CraftApp::by_id).collect();
@@ -645,7 +793,7 @@ fn route_special_binary_filename(file_name_lower: &str) -> Option<UniversalFileR
         return Some(UniversalFileRoute {
             extension: ".DLL".to_string(),
             kind: RoutedFileKind::BinaryCppPlugin,
-            format_label: "Movavi / Native C/C++ Filter DLL",
+            format_label: label,
             primary_app,
             secondary_apps,
             suggested_actions,
@@ -657,6 +805,35 @@ fn route_special_binary_filename(file_name_lower: &str) -> Option<UniversalFileR
         }
         if file_name_lower.contains("frei0r") {
             return route_universal_file(".frei0r");
+        }
+        if file_name_lower.contains("pdfcore") || file_name_lower.contains("pdfmerger") || file_name_lower.contains("pdfchef") {
+            let primary_app = CraftApp::by_id("pdfcraft")?;
+            let ext = if file_name_lower.ends_with(".dylib") { ".DYLIB" } else { ".SO" };
+            return Some(UniversalFileRoute {
+                extension: ext.to_string(),
+                kind: RoutedFileKind::BinaryCppPlugin,
+                format_label: "Movavi PDFChef Native C++ Module",
+                primary_app,
+                secondary_apps: CraftApp::by_id("wordcraft").into_iter().collect(),
+                suggested_actions: QuickActionSpec::by_id("pdfchef-merge-edit-sign").into_iter().collect(),
+            });
+        }
+        if file_name_lower.contains("effectsogl")
+            || file_name_lower.contains("filtersspeex")
+            || file_name_lower.contains("libfnd")
+            || file_name_lower.contains("movavi")
+        {
+            let is_audio = file_name_lower.contains("speex") || file_name_lower.contains("audio");
+            let primary_app = CraftApp::by_id(if is_audio { "soundcraft" } else { "filmcraft" })?;
+            let ext = if file_name_lower.ends_with(".dylib") { ".DYLIB" } else { ".SO" };
+            return Some(UniversalFileRoute {
+                extension: ext.to_string(),
+                kind: RoutedFileKind::BinaryCppPlugin,
+                format_label: "Movavi Cross-Platform C++ Module",
+                primary_app,
+                secondary_apps: CraftApp::by_id("effectcraft").into_iter().collect(),
+                suggested_actions: QuickActionSpec::by_id("inspect-mpack-plugins").into_iter().collect(),
+            });
         }
     }
     None
@@ -694,25 +871,115 @@ fn classify_extension(ext: &str) -> (RoutedFileKind, &'static str) {
 
 fn suggest_actions_for_extension(ext: &str, primary_id: &str) -> Vec<&'static QuickActionSpec> {
     let ids: &[&str] = match ext {
-        "mepx" | "mepb" | "mepj" => &["create-video-project", "quick-montage-wizard", "convert-media-superspeed"],
-        "mpack" | "zxp" | "ccx" => &["inspect-mpack-plugins", "create-video-project"],
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "mxf" | "ts" | "m4v" => {
-            &["create-video-project", "convert-media-superspeed", "quick-montage-wizard"]
-        }
+        "mepx" | "mepb" | "mepj" => &[
+            "create-video-project",
+            "templates-blocks-builder",
+            "auto-subtitles-karaoke",
+            "quick-montage-wizard",
+        ],
+        "mpack" | "zxp" | "ccx" => &["inspect-mpack-plugins", "templates-blocks-builder", "create-video-project"],
+        "mp4" | "mov" | "mkv" | "webm" | "avi" | "mxf" | "ts" | "m4v" | "dv" => &[
+            "create-video-project",
+            "auto-subtitles-karaoke",
+            "convert-media-superspeed",
+            "split-movie-lossless",
+        ],
+        "pdf" | "xfdf" => &["pdfchef-merge-edit-sign"],
+        "pptx" | "ppt" => &["slideshow-deck-maker", "quick-montage-wizard"],
+        "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" => &["photo-manager-organizer", "magic-photo-enhance"],
         "png" | "jpg" | "jpeg" | "webp" | "avif" | "heic" | "tiff" | "tif" | "bmp" | "psd" | "psb" | "pcraft" => {
-            &["magic-photo-enhance", "restore-old-photo"]
+            &["magic-photo-enhance", "restore-old-photo", "photo-batch-processor"]
         }
         "wav" | "flac" | "mp3" | "ogg" | "m4a" | "aac" | "opus" | "wma" | "sesx" | "scraft" => &["remove-audio-noise", "voice-changer-beat-sync"],
         "clap" | "vst3" | "ladspa" | "amio" => &["remove-audio-noise", "inspect-mpack-plugins"],
         "prm" | "aex" | "ofx" | "frei0r" | "vpydll" => &["create-video-project", "inspect-mpack-plugins"],
         _ => match primary_id {
-            "filmcraft" | "effectcraft" => &["create-video-project"],
-            "photocraft" | "lightcraft" => &["magic-photo-enhance"],
+            "filmcraft" | "effectcraft" => &["create-video-project", "templates-blocks-builder"],
+            "photocraft" => &["magic-photo-enhance", "photo-batch-processor"],
+            "lightcraft" => &["photo-manager-organizer", "magic-photo-enhance"],
             "soundcraft" => &["remove-audio-noise"],
+            "pdfcraft" => &["pdfchef-merge-edit-sign"],
+            "deckcraft" => &["slideshow-deck-maker"],
             _ => &[],
         },
     };
     ids.iter().copied().filter_map(QuickActionSpec::by_id).collect()
+}
+
+// ─── Cross-Platform Movavi Installation & `.mpack` Store Probe Catalog ──────────────────────────
+
+/// Static probe entry for discovering local Windows/macOS installations of Movavi Suite apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MovaviInstallProbe {
+    pub product: MovaviProductId,
+    /// Relative executable candidates under `%APPDATA%` / `%PROGRAMFILES%` on Windows.
+    pub windows_rel_exes: &'static [&'static str],
+    /// Bundle names under `/Applications` or `~/Applications` on macOS.
+    pub macos_bundles: &'static [&'static str],
+}
+
+/// Canonical installation probe table across Windows and macOS Movavi Suite 27 / Unlimited 2027 apps.
+pub const MOVAVI_INSTALL_PROBES: [MovaviInstallProbe; 8] = [
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviSuite27,
+        windows_rel_exes: &[r"Movavi Suite 27\MovaviSuite.exe", r"Movavi Video Suite 2027\MovaviSuite.exe", r"Movavi Suite\MovaviSuite.exe"],
+        macos_bundles: &["Movavi Video Suite 27.app", "Movavi Video Suite.app"],
+    },
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviVideoEditor,
+        windows_rel_exes: &[
+            r"Movavi Video Editor 27\VideoEditorPlus.exe",
+            r"Movavi Video Editor 2027\VideoEditorPlus.exe",
+            r"Movavi Video Editor\VideoEditor.exe",
+        ],
+        macos_bundles: &["Movavi Video Editor 27.app", "Movavi Video Editor.app"],
+    },
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviVideoConverter,
+        windows_rel_exes: &[r"Movavi Video Converter 24\converter.exe", r"Movavi Video Converter Premium\converter.exe"],
+        macos_bundles: &["Movavi Video Converter 24.app", "Movavi Video Converter.app"],
+    },
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviScreenRecorder,
+        windows_rel_exes: &[r"Movavi Screen Recorder 24\ScreenRecorder.exe", r"Movavi Screen Recorder\ScreenRecorder.exe"],
+        macos_bundles: &["Movavi Screen Recorder 24.app", "Movavi Screen Recorder.app"],
+    },
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviGecata,
+        windows_rel_exes: &[r"Gecata by Movavi 6\Gecata.exe", r"Movavi Gecata 6\Gecata.exe"],
+        macos_bundles: &[],
+    },
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviPhotoEditor,
+        windows_rel_exes: &[r"Movavi Photo Editor 24\MovaviPhotoEditor.exe", r"Movavi Picverse\MovaviPicverse.exe"],
+        macos_bundles: &["Movavi Photo Editor 24.app", "Movavi Photo Editor.app"],
+    },
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviPdfChef,
+        windows_rel_exes: &[r"PDFChef by Movavi\PDFEditor.exe", r"Movavi PDFChef 2022\PDFEditor.exe"],
+        macos_bundles: &["PDFChef by Movavi.app", "PDFChef 2022.app"],
+    },
+    MovaviInstallProbe {
+        product: MovaviProductId::MovaviVideoCapture,
+        windows_rel_exes: &[r"Movavi Video Editor 27\VideoCapture.exe", r"Movavi Video Suite 27\VideoCapture.exe"],
+        macos_bundles: &[],
+    },
+];
+
+/// Pure path-list matcher resolving which Movavi products appear in a set of candidate filesystem paths.
+pub fn match_installed_movavi_paths(existing_paths: &[String]) -> Vec<(MovaviProductId, String)> {
+    let mut found = Vec::new();
+    for probe in &MOVAVI_INSTALL_PROBES {
+        let hit = existing_paths.iter().find(|p| {
+            let norm = p.replace('\\', "/").to_ascii_lowercase();
+            probe.windows_rel_exes.iter().any(|rel| norm.ends_with(&rel.replace('\\', "/").to_ascii_lowercase()))
+                || probe.macos_bundles.iter().any(|b| norm.ends_with(&b.to_ascii_lowercase()))
+        });
+        if let Some(matched) = hit {
+            found.push((probe.product, matched.clone()));
+        }
+    }
+    found
 }
 
 #[cfg(test)]
@@ -721,8 +988,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn movavi_suite_27_counterpart_matrix_maps_all_9_products_to_valid_catalog_apps() {
-        assert_eq!(MOVAVI_SUITE_27_PRODUCTS.len(), 9);
+    fn movavi_suite_27_counterpart_matrix_maps_all_14_products_to_valid_catalog_apps() {
+        assert_eq!(MOVAVI_SUITE_27_PRODUCTS.len(), 14);
         assert_eq!(MOVAVI_SUITE_27_PALETTE.main_canvas, [0x19, 0x1B, 0x23]);
         assert_eq!(MOVAVI_SUITE_27_PALETTE.card_surface, [0x22, 0x25, 0x32]);
         assert_eq!(MOVAVI_SUITE_27_PALETTE.electric_accent, [0x00, 0x90, 0xFF]);
@@ -744,11 +1011,15 @@ mod tests {
 
     #[test]
     fn quick_actions_and_migrate_favorites_tracker_trigger_at_three_launches() {
-        assert_eq!(CreatorHubCategory::ALL.len(), 8);
+        assert_eq!(CreatorHubCategory::ALL.len(), 9);
+        assert_eq!(QUICK_ACTIONS.len(), 18);
         for action in &QUICK_ACTIONS {
             assert!(CraftApp::by_id(action.target_app_id).is_some(), "missing {}", action.target_app_id);
             assert!(!action.workflow_args.is_empty());
         }
+
+        let pdf_actions = filter_quick_actions(CreatorHubCategory::DocumentsPdf, &BTreeSet::new());
+        assert_eq!(pdf_actions.len(), 2);
 
         let mut tracker = FavoriteUsageState::default();
         assert_eq!(tracker.record_action_launch("remove-audio-noise"), 1);
@@ -775,7 +1046,7 @@ mod tests {
     }
 
     #[test]
-    fn universal_router_handles_movavi_projects_mpack_media_and_all_17_binary_plugin_formats() {
+    fn universal_router_handles_movavi_projects_mpack_pdfchef_and_all_17_binary_plugin_formats() {
         assert_eq!(BINARY_PLUGIN_FORMATS.len(), 17);
         for fmt_spec in &BINARY_PLUGIN_FORMATS {
             let sample = if fmt_spec.extension == ".dll" { "FiltersDenoise.dll".to_string() } else { format!("SamplePlugin{}", fmt_spec.extension) };
@@ -787,6 +1058,17 @@ mod tests {
         let speex = route_universal_file(r"C:\Program Files\Movavi\FiltersSpeex.dll").unwrap();
         assert_eq!(speex.primary_app.id, "soundcraft");
         assert_eq!(speex.kind, RoutedFileKind::BinaryCppPlugin);
+
+        let pdfcore_win = route_universal_file(r"C:\Program Files\PDFChef by Movavi\PDFCore.dll").unwrap();
+        assert_eq!(pdfcore_win.primary_app.id, "pdfcraft");
+        let pdfcore_mac = route_universal_file("/Applications/PDFChef 2022.app/Contents/Frameworks/libPDFCore.dylib").unwrap();
+        assert_eq!(pdfcore_mac.primary_app.id, "pdfcraft");
+        let fx_mac = route_universal_file("/Applications/Movavi Video Editor 27.app/Contents/Frameworks/libEffectsOgl.dylib").unwrap();
+        assert_eq!(fx_mac.primary_app.id, "filmcraft");
+
+        let pdf_doc = route_universal_file("contract.pdf").unwrap();
+        assert_eq!(pdf_doc.primary_app.id, "pdfcraft");
+        assert!(pdf_doc.suggested_actions.iter().any(|a| a.id == "pdfchef-merge-edit-sign"));
 
         for proj_ext in ["vacation.mepx", "intro.mepb", "legacy.mepj"] {
             let r = route_universal_file(proj_ext).unwrap();
@@ -802,5 +1084,15 @@ mod tests {
         assert!(mpack.secondary_apps.iter().any(|a| a.id == "craft-anything"));
         assert!(mpack.secondary_apps.iter().any(|a| a.id == "photocraft"));
         assert!(mpack.secondary_apps.iter().any(|a| a.id == "soundcraft"));
+
+        let detected = match_installed_movavi_paths(&[
+            r"C:\Users\c\AppData\Roaming\Movavi Video Editor 27\VideoEditorPlus.exe".to_string(),
+            "/Applications/PDFChef 2022.app".to_string(),
+            r"C:\Program Files (x86)\Gecata by Movavi 6\Gecata.exe".to_string(),
+        ]);
+        assert_eq!(detected.len(), 3);
+        assert!(detected.iter().any(|(id, _)| *id == MovaviProductId::MovaviVideoEditor));
+        assert!(detected.iter().any(|(id, _)| *id == MovaviProductId::MovaviPdfChef));
+        assert!(detected.iter().any(|(id, _)| *id == MovaviProductId::MovaviGecata));
     }
 }

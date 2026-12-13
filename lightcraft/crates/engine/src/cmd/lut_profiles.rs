@@ -54,7 +54,7 @@ fn cube_files(paths: &[String]) -> (Vec<(String, String, Option<String>)>, Vec<V
                     Err(e) => failed.push(json!([stem(&ep), e.to_string()])),
                 }
             }
-        } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")) {
+        } else if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip") || x.eq_ignore_ascii_case("mpack")) {
             let b = match std::fs::read(path) {
                 Ok(b) => b,
                 Err(e) => {
@@ -62,13 +62,19 @@ fn cube_files(paths: &[String]) -> (Vec<(String, String, Option<String>)>, Vec<V
                     continue;
                 }
             };
-            for (inner, data) in crate::preset_import::read_zip(&b).unwrap_or_default() {
+            let entries = crate::preset_import::read_zip(&b).unwrap_or_default();
+            let pack_title = crate::preset_import::movavi_pack_title(&entries);
+            for (inner, data) in entries {
                 if inner.to_ascii_lowercase().ends_with(".cube") {
                     let ip = Path::new(&inner);
-                    let group = ip
+                    let dir_name = ip
                         .parent()
                         .and_then(|d| d.file_name())
                         .map(|n| n.to_string_lossy().to_string())
+                        .filter(|d| !d.eq_ignore_ascii_case("luts") && !d.eq_ignore_ascii_case("profiles"));
+                    let group = pack_title
+                        .clone()
+                        .or(dir_name)
                         .or_else(|| path.file_stem().map(|n| n.to_string_lossy().to_string()));
                     out.push((
                         ip.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
@@ -84,7 +90,7 @@ fn cube_files(paths: &[String]) -> (Vec<(String, String, Option<String>)>, Vec<V
             }
         } else if !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("dcp")) {
             // (a .dcp is a camera profile: `dcp_profiles::import_files` takes it)
-            failed.push(json!([stem(path), "not a .cube, .dcp or .zip file"]));
+            failed.push(json!([stem(path), "not a .cube, .dcp, .zip or .mpack file"]));
         }
     }
     (out, failed)
