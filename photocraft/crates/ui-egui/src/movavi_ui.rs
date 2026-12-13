@@ -132,6 +132,10 @@ pub struct MovaviUiState {
     pub batch_watermark: String,
     /// Movavi Effects Store `.mpack` file path for 1-click LUT / overlay pack import.
     pub mpack_path: String,
+    /// Active AI Sky Replacement preset (`"sunset"`, `"goldenHour"`, `"sunnyClouds"`, `"dramaticStorm"`, `"starryNight"`, `"aurora"`).
+    pub sky_preset: String,
+    /// Active Movavi Frame border preset (`"polaroid"`, `"filmstrip35mm"`, `"vintagePostcard"`, `"cleanMatte"`, `"softVignette"`).
+    pub frame_preset: String,
 }
 
 impl Default for MovaviUiState {
@@ -146,6 +150,8 @@ impl Default for MovaviUiState {
             batch_max_edge: 0,
             batch_watermark: String::new(),
             mpack_path: String::new(),
+            sky_preset: "sunset".into(),
+            frame_preset: "polaroid".into(),
         }
     }
 }
@@ -170,9 +176,13 @@ pub const MOVAVI_WORKFLOWS: &[(&str, &str)] = &[
     ("photo.magicEnhance", "Magic Enhance"),
     ("photo.restoreOldPhoto", "Restore Old Photo"),
     ("photo.portraitRetouch", "Portrait Retouch & Bokeh"),
+    ("photo.beautyRetouch", "Beauty & Makeup Retouch"),
+    ("photo.aiSkyReplace", "AI Sky Replacement"),
+    ("photo.aiDenoiseSharp", "AI Denoise & Deblur"),
     ("photo.aiBackgroundSwap", "AI Background Swap"),
     ("photo.aiObjectRemove", "AI Object Removal"),
     ("photo.atmosphericEffect", "Atmospheric Effects"),
+    ("photo.applyMovaviFrame", "Movavi Photo Frame"),
     ("photo.batchProcess", "Movavi Photo Batch"),
     ("capture.stitchScrolling", "Stitch Scrolling Capture"),
 ];
@@ -183,6 +193,23 @@ const ATMOSPHERIC_PRESETS: &[(&str, &str)] = &[
     ("fog", "Misty Fog"),
     ("bokehLights", "Bokeh Lights"),
     ("filmDust", "Vintage Film Dust"),
+];
+
+const SKY_PRESETS: &[(&str, &str)] = &[
+    ("sunset", "Sunset"),
+    ("goldenHour", "Golden Hour"),
+    ("sunnyClouds", "Sunny Clouds"),
+    ("dramaticStorm", "Dramatic Storm"),
+    ("starryNight", "Starry Night"),
+    ("aurora", "Northern Aurora"),
+];
+
+const FRAME_PRESETS: &[(&str, &str)] = &[
+    ("polaroid", "Polaroid"),
+    ("filmstrip35mm", "35mm Filmstrip"),
+    ("vintagePostcard", "Vintage Postcard"),
+    ("cleanMatte", "Gallery Matte"),
+    ("softVignette", "Soft Vignette"),
 ];
 
 /// Activates a Creator Hub `--workflow <slug>` startup preset (`magic-enhance`,
@@ -292,6 +319,30 @@ pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         });
     });
 
+    let cur_sky = SKY_PRESETS.iter().find(|&&(id, _)| id == app.ui.movavi.sky_preset).map_or("Sunset", |&(_, lbl)| lbl);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("AI Sky")).color(t.text_dim));
+        craft_ui::ComboBox::from_id_salt("movavi-photo-sky").selected_text(cur_sky).width(140.0).show_ui(ui, |ui| {
+            for &(id, lbl) in SKY_PRESETS {
+                if ui.selectable_label(app.ui.movavi.sky_preset == id, lbl).clicked() {
+                    app.ui.movavi.sky_preset = id.to_string();
+                }
+            }
+        });
+    });
+
+    let cur_frame = FRAME_PRESETS.iter().find(|&&(id, _)| id == app.ui.movavi.frame_preset).map_or("Polaroid", |&(_, lbl)| lbl);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Photo Frame")).color(t.text_dim));
+        craft_ui::ComboBox::from_id_salt("movavi-photo-frame").selected_text(cur_frame).width(140.0).show_ui(ui, |ui| {
+            for &(id, lbl) in FRAME_PRESETS {
+                if ui.selectable_label(app.ui.movavi.frame_preset == id, lbl).clicked() {
+                    app.ui.movavi.frame_preset = id.to_string();
+                }
+            }
+        });
+    });
+
     let _ = widgets::checkbox(ui, &mut app.ui.movavi.restore_colorize, tl!("Colorize B&W in Old Photo Restore"));
     ui.add_space(4.0);
 
@@ -333,6 +384,10 @@ fn build_workflow_params(st: &MovaviUiState, cmd: &str) -> serde_json::Value {
         "photo.magicEnhance" => json!({ "intensity": st.effect_intensity }),
         "photo.restoreOldPhoto" => json!({ "intensity": st.effect_intensity, "colorize": st.restore_colorize }),
         "photo.atmosphericEffect" => json!({ "preset": st.atmospheric_preset, "intensity": st.effect_intensity }),
+        "photo.aiSkyReplace" => json!({ "preset": st.sky_preset, "relightForeground": st.effect_intensity }),
+        "photo.beautyRetouch" => json!({ "redEyeFix": 0.90, "teethWhiten": st.effect_intensity, "blemishHeal": st.effect_intensity }),
+        "photo.aiDenoiseSharp" => json!({ "chromaDenoise": st.effect_intensity, "deblurSharpness": 0.50 }),
+        "photo.applyMovaviFrame" => json!({ "preset": st.frame_preset }),
         "photo.batchProcess" => {
             let mut p = json!({ "magicEnhance": true });
             if st.batch_max_edge >= 64 {

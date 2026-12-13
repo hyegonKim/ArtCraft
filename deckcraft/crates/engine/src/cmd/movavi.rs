@@ -13,15 +13,26 @@ use super::{CommandSpec, NO_ID_SPACE, bad, base64_decode, cmd, f64_param, has_do
 use crate::{Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
-    vec![cmd!(
-        "movavi.buildSlideshow",
-        "Movavi Slideshow Wizard",
-        ["Insert", "Slides"],
-        None,
-        "{title?, subtitle?, bpm?: number, beatsPerSlide?: number, transition?: fade|morph|push|wipe|split|zoom, slides?: [{title, caption?, pictureBase64?}]} → {created, advanceAfterMs, transition}",
-        has_doc,
-        build_slideshow
-    )]
+    vec![
+        cmd!(
+            "movavi.buildSlideshow",
+            "Movavi Slideshow Wizard",
+            ["Insert", "Slides"],
+            None,
+            "{theme?: travel|family|wedding|cinematic|birthday|corporate, title?, subtitle?, bpm?: number, beatsPerSlide?: number, transition?: fade|morph|push|wipe|split|zoom, slides?: [{title, caption?, pictureBase64?}]} → {created, advanceAfterMs, transition, theme}",
+            has_doc,
+            build_slideshow
+        ),
+        cmd!(
+            "movavi.importPack",
+            "Import Movavi Pack (.mpack)",
+            ["Insert", "Slides"],
+            None,
+            "{path?: string, base64?: string} → {packTitle, slidesAdded, picturesPlaced}",
+            has_doc,
+            import_movavi_pack
+        ),
+    ]
 }
 
 struct SlideSpec {
@@ -30,18 +41,84 @@ struct SlideSpec {
     picture: Option<(String, Vec<u8>)>,
 }
 
+fn theme_defaults(theme: &str) -> (&'static str, f64, &'static str, [(&'static str, &'static str); 3]) {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "family" => (
+            "family",
+            96.0,
+            "fade",
+            [
+                ("Warm Memories", "Family moments timed smoothly to acoustic beats."),
+                ("Together", "Chapter highlights with gentle cross-dissolves."),
+                ("Until Next Time", "Created with DeckCraft Movavi Slideshow Wizard."),
+            ],
+        ),
+        "wedding" => (
+            "wedding",
+            84.0,
+            "morph",
+            [
+                ("Our Story", "Elegant beat-locked wedding montage."),
+                ("The Ceremony & Vows", "Soft morphing transitions across portrait & landscape shots."),
+                ("Forever Begins", "Thank you for celebrating with us."),
+            ],
+        ),
+        "cinematic" => (
+            "cinematic",
+            110.0,
+            "zoom",
+            [
+                ("Prologue", "Widescreen dramatic chapter opener."),
+                ("Main Sequence", "Beat-synced visual storytelling."),
+                ("Credits & Finale", "Directed in DeckCraft."),
+            ],
+        ),
+        "birthday" => (
+            "birthday",
+            128.0,
+            "push",
+            [
+                ("Celebration Time!", "Upbeat party montage synced to 128 BPM."),
+                ("Best Wishes & Highlights", "Snapshots from an unforgettable day."),
+                ("Cheers to Another Year!", "Party finale slide."),
+            ],
+        ),
+        "corporate" => (
+            "corporate",
+            116.0,
+            "wipe",
+            [
+                ("Executive Overview", "Key milestones & product showcase."),
+                ("Impact & Metrics", "Clean beat-paced presentation chapters."),
+                ("Next Steps", "Summary & contact."),
+            ],
+        ),
+        _ => (
+            "travel",
+            120.0,
+            "fade",
+            [
+                ("Opening Montage", "Drop photos or video stills onto each beat-timed chapter slide."),
+                ("Story Highlights", "Transitions and slide advance durations stay locked to the soundtrack BPM."),
+                ("Finale & Credits", "Created with DeckCraft Movavi Slideshow Wizard."),
+            ],
+        ),
+    }
+}
+
 fn build_slideshow(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "movavi.buildSlideshow";
+    let (theme_id, def_bpm, def_trans, def_chapters) = theme_defaults(str_param(p, "theme").unwrap_or("travel"));
     let deck_title = str_param(p, "title").map(str::trim).filter(|t| !t.is_empty()).unwrap_or("Movavi Slideshow 2027");
     let deck_subtitle = str_param(p, "subtitle")
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .unwrap_or("Beat-synced photo & chapter presentation");
-    let bpm = f64_param(p, "bpm").unwrap_or(120.0).clamp(30.0, 300.0);
+    let bpm = f64_param(p, "bpm").unwrap_or(def_bpm).clamp(30.0, 300.0);
     let beats_per_slide = f64_param(p, "beatsPerSlide").unwrap_or(8.0).clamp(1.0, 64.0);
     let advance_after_ms = ((60_000.0 / bpm) * beats_per_slide).round().clamp(500.0, 86_400_000.0) as u32;
 
-    let req_trans = str_param(p, "transition").map(str::trim).filter(|t| !t.is_empty()).unwrap_or("fade");
+    let req_trans = str_param(p, "transition").map(str::trim).filter(|t| !t.is_empty()).unwrap_or(def_trans);
     let trans_info = TRANSITIONS
         .iter()
         .find(|t| t.0.eq_ignore_ascii_case(req_trans))
@@ -69,21 +146,9 @@ fn build_slideshow(s: &mut Session, p: &Value) -> Result<Value> {
             specs.push(SlideSpec { title, caption, picture });
         }
     } else {
-        specs.push(SlideSpec {
-            title: "Opening Montage".into(),
-            caption: "Drop photos or video stills onto each beat-timed chapter slide.".into(),
-            picture: None,
-        });
-        specs.push(SlideSpec {
-            title: "Story Highlights".into(),
-            caption: "Transitions and slide advance durations stay locked to the soundtrack BPM.".into(),
-            picture: None,
-        });
-        specs.push(SlideSpec {
-            title: "Finale & Credits".into(),
-            caption: "Created with DeckCraft Movavi Slideshow Wizard.".into(),
-            picture: None,
-        });
+        for (t, c) in def_chapters {
+            specs.push(SlideSpec { title: t.into(), caption: c.into(), picture: None });
+        }
     }
 
     let make_transition = || Transition {
@@ -158,6 +223,111 @@ fn build_slideshow(s: &mut Session, p: &Value) -> Result<Value> {
         "advanceAfterMs": advance_after_ms,
         "transition": trans_kind,
         "bpm": bpm,
+        "theme": theme_id,
+    }))
+}
+
+fn scan_stored_pkzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut entries = Vec::new();
+    let mut pos = 0usize;
+    while pos + 30 <= bytes.len() && entries.len() < 256 {
+        if &bytes[pos..pos + 4] != b"PK\x03\x04" {
+            pos += 1;
+            continue;
+        }
+        let method = u16::from_le_bytes([bytes[pos + 8], bytes[pos + 9]]);
+        let comp_sz = u32::from_le_bytes([bytes[pos + 18], bytes[pos + 19], bytes[pos + 20], bytes[pos + 21]]) as usize;
+        let name_len = u16::from_le_bytes([bytes[pos + 26], bytes[pos + 27]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[pos + 28], bytes[pos + 29]]) as usize;
+        let data_start = pos.saturating_add(30).saturating_add(name_len).saturating_add(extra_len);
+        let data_end = data_start.saturating_add(comp_sz);
+        if data_end > bytes.len() {
+            break;
+        }
+        if method == 0
+            && let Ok(name) = std::str::from_utf8(&bytes[pos + 30..pos + 30 + name_len])
+            && !name.contains("..")
+        {
+            entries.push((name.to_string(), bytes[data_start..data_end].to_vec()));
+        }
+        pos = data_end;
+    }
+    entries
+}
+
+fn import_movavi_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.importPack";
+    let raw = if let Some(b64) = str_param(p, "base64").map(str::trim).filter(|v| !v.is_empty()) {
+        base64_decode(b64).ok_or_else(|| bad(CMD, "invalid base64 in `base64`"))?
+    } else if let Some(path) = str_param(p, "path").map(str::trim).filter(|v| !v.is_empty()) {
+        crate::io::read_file(path).map_err(|e| bad(CMD, e))?
+    } else {
+        return Err(bad(CMD, "provide `path` or `base64` for the Movavi `.mpack` bundle"));
+    };
+
+    let entries = scan_stored_pkzip(&raw);
+    let cfg_json: Value = entries
+        .iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case("config_V4/config.json") || n.to_ascii_lowercase().ends_with("config.json"))
+        .and_then(|(_, d)| serde_json::from_slice(d).ok())
+        .or_else(|| serde_json::from_slice(&raw).ok())
+        .ok_or_else(|| bad(CMD, "missing valid `config_V4/config.json` or `config.json` in `.mpack`"))?;
+
+    let pack_title = cfg_json
+        .get("title")
+        .or_else(|| cfg_json.get("name"))
+        .and_then(Value::as_str)
+        .unwrap_or("Movavi Slide Pack")
+        .to_string();
+
+    let image_assets: Vec<(String, Vec<u8>)> = entries
+        .into_iter()
+        .filter(|(n, d)| {
+            let l = n.to_ascii_lowercase();
+            !d.is_empty() && (l.ends_with(".png") || l.ends_with(".jpg") || l.ends_with(".jpeg"))
+        })
+        .collect();
+
+    let mut slides_added = 0usize;
+    let mut pics_placed = 0usize;
+    s.edit(|doc, sel| {
+        let content_layout = defaults::layout_of_kind(doc, LayoutType::TitleAndContent)
+            .or_else(|| doc.slides.first().map(|sl| sl.layout))
+            .unwrap_or_default();
+        let slide_sz = doc.slide_size;
+        if image_assets.is_empty() {
+            let mut sl = defaults::new_slide(doc, content_layout).ok_or_else(|| bad(CMD, NO_ID_SPACE))?;
+            populate_chapter_slide(&mut sl, &pack_title, "Imported from Movavi Effects Store (.mpack)");
+            doc.slides.push(Arc::new(sl));
+            slides_added += 1;
+        } else {
+            for (rel_name, img_bytes) in image_assets {
+                let mut sl = defaults::new_slide(doc, content_layout).ok_or_else(|| bad(CMD, NO_ID_SPACE))?;
+                let stem = rel_name.rsplit('/').next().unwrap_or(&rel_name);
+                populate_chapter_slide(&mut sl, &pack_title, stem);
+                let ct = super::insert::content_type(stem, &img_bytes);
+                let media = doc.add_media(stem, ct, img_bytes).ok_or_else(|| bad(CMD, NO_ID_SPACE))?;
+                let shape_id = ShapeId(doc.alloc_id().ok_or_else(|| bad(CMD, NO_ID_SPACE))?);
+                sl.shapes.push(Shape {
+                    id: shape_id,
+                    name: stem.to_string(),
+                    xfrm: Some(Xfrm::new(slide_sz.width * 0.2, slide_sz.height * 0.25, slide_sz.width * 0.6, slide_sz.height * 0.55)),
+                    kind: ShapeKind::Picture { fill: PictureFill { media, ..Default::default() } },
+                    ..Default::default()
+                });
+                doc.slides.push(Arc::new(sl));
+                slides_added += 1;
+                pics_placed += 1;
+            }
+        }
+        sel.slide = doc.slides.len().saturating_sub(1);
+        Ok(())
+    })?;
+
+    Ok(json!({
+        "packTitle": pack_title,
+        "slidesAdded": slides_added,
+        "picturesPlaced": pics_placed,
     }))
 }
 
@@ -197,13 +367,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn movavi_build_slideshow_creates_beat_timed_slides_in_one_undo_step() {
+    fn movavi_build_slideshow_and_import_pack_create_slides_in_one_undo_step() {
         let mut s = Session::with_new();
         let png_1x1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
         let res = s
             .execute(
                 "movavi.buildSlideshow",
                 &json!({
+                    "theme": "wedding",
                     "title": "Summer Trip 2027",
                     "subtitle": "Seoul to Jeju",
                     "bpm": 120.0,
@@ -219,6 +390,7 @@ mod tests {
         assert_eq!(res["created"], 3);
         assert_eq!(res["advanceAfterMs"], 2000);
         assert_eq!(res["transition"], "morph");
+        assert_eq!(res["theme"], "wedding");
 
         let st = s.doc().unwrap();
         assert_eq!(st.doc.slides.len(), 3);
@@ -232,5 +404,23 @@ mod tests {
         // Single undo restores the initial blank presentation.
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
+
+        // Import a stored `.mpack` containing `config_V4/config.json` + a PNG asset
+        let png_bytes = base64_decode(png_1x1).unwrap();
+        let cfg = br#"{"title":"Movavi Wedding Frames","version":"4.0"}"#;
+        let mut zip_buf = Vec::new();
+        for (name, body) in [("config_V4/config.json", &cfg[..]), ("frames/gold_frame.png", png_bytes.as_slice())] {
+            zip_buf.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+            zip_buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            zip_buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            zip_buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            zip_buf.extend_from_slice(&0u16.to_le_bytes());
+            zip_buf.extend_from_slice(name.as_bytes());
+            zip_buf.extend_from_slice(body);
+        }
+        let b64_zip = super::super::base64_encode(&zip_buf);
+        let imp = s.execute("movavi.importPack", &json!({ "base64": b64_zip })).unwrap();
+        assert_eq!(imp["packTitle"], "Movavi Wedding Frames");
+        assert_eq!(imp["picturesPlaced"], 1);
     }
 }

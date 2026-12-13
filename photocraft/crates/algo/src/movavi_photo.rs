@@ -1005,6 +1005,400 @@ pub fn split_wipe_rgba(before_rgba: &[f32], after_rgba: &[f32], width: u32, heig
     Ok(out)
 }
 
+// ─── Movavi Photo Editor 2027: AI Sky Replacement, Beauty Retouch, AI Denoise/Deblur & Frames ──
+
+/// Built-in sky atmospheres in Movavi Photo Editor (`photo.aiSkyReplace`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SkyPreset {
+    #[default]
+    Sunset,
+    GoldenHour,
+    SunnyClouds,
+    DramaticStorm,
+    StarryNight,
+    Aurora,
+}
+
+impl SkyPreset {
+    pub fn from_name(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+            "goldenhour" | "golden" => Self::GoldenHour,
+            "sunnyclouds" | "sunny" | "day" => Self::SunnyClouds,
+            "dramaticstorm" | "storm" => Self::DramaticStorm,
+            "starrynight" | "night" | "stars" => Self::StarryNight,
+            "aurora" | "northernlights" => Self::Aurora,
+            _ => Self::Sunset,
+        }
+    }
+
+    fn colors(self) -> ([f32; 3], [f32; 3], [f32; 3]) {
+        // (zenith_rgb, horizon_rgb, foreground_cast_rgb)
+        match self {
+            Self::Sunset => ([0.22, 0.18, 0.48], [0.98, 0.52, 0.24], [1.06, 0.96, 0.88]),
+            Self::GoldenHour => ([0.28, 0.48, 0.78], [0.99, 0.78, 0.42], [1.05, 1.01, 0.90]),
+            Self::SunnyClouds => ([0.16, 0.50, 0.92], [0.70, 0.88, 0.99], [1.00, 1.01, 1.03]),
+            Self::DramaticStorm => ([0.14, 0.18, 0.26], [0.44, 0.48, 0.54], [0.93, 0.95, 1.00]),
+            Self::StarryNight => ([0.03, 0.05, 0.14], [0.12, 0.20, 0.36], [0.84, 0.90, 1.08]),
+            Self::Aurora => ([0.04, 0.14, 0.22], [0.18, 0.84, 0.58], [0.90, 1.05, 0.98]),
+        }
+    }
+}
+
+/// Parameters for `photo.aiSkyReplace`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiSkyReplaceParams {
+    pub preset: SkyPreset,
+    pub horizon_y: f32,
+    pub feather: f32,
+    pub relight_foreground: f32,
+}
+
+impl Default for AiSkyReplaceParams {
+    fn default() -> Self {
+        Self { preset: SkyPreset::Sunset, horizon_y: 0.52, feather: 0.18, relight_foreground: 0.45 }
+    }
+}
+
+pub fn ai_sky_replace_rgba(rgba: &mut [f32], width: u32, height: u32, params: &AiSkyReplaceParams) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let (zenith, horizon, fg_cast) = params.preset.colors();
+    let hy = params.horizon_y.clamp(0.15, 0.85);
+    let fth = params.feather.clamp(0.03, 0.45);
+    let relight = params.relight_foreground.clamp(0.0, 1.0);
+
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / (h as f32);
+        let prior = (1.0 - ((ny - (hy - fth * 0.5)) / fth.max(1e-3)).clamp(0.0, 1.0)).clamp(0.0, 1.0);
+        let t_sky = (ny / hy.max(0.05)).clamp(0.0, 1.0);
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / (w as f32);
+            let idx = (y * w + x) * 4;
+            let (r, g, b) = (rgba[idx].clamp(0.0, 1.0), rgba[idx + 1].clamp(0.0, 1.0), rgba[idx + 2].clamp(0.0, 1.0));
+            let lum = luma(r, g, b);
+            // Sky chromaticity: bright overcast or blue/cyan dominance, avoiding warm dark foreground objects
+            let blue_sky = ((b - r * 0.72) * 2.2).clamp(0.0, 1.0);
+            let overcast = ((lum - 0.52) * 2.4 * (1.0 - (r - b).abs() * 2.0)).clamp(0.0, 1.0);
+            let sky_prob = (prior * (0.35 + 0.65 * blue_sky.max(overcast))).clamp(0.0, 1.0);
+
+            // Procedural cloud / star / aurora detail
+            let cloud_wave = ((nx * 9.5 + ny * 3.2).sin() * (nx * 4.3 - ny * 6.1).cos()).max(0.0) * 0.14;
+            let star_sparkle = if matches!(params.preset, SkyPreset::StarryNight) && ((x * 73 + y * 137) % 197 == 0) { 0.55 } else { 0.0 };
+            let sky_r = (zenith[0] * (1.0 - t_sky) + horizon[0] * t_sky + cloud_wave + star_sparkle).clamp(0.0, 1.0);
+            let sky_g = (zenith[1] * (1.0 - t_sky) + horizon[1] * t_sky + cloud_wave + star_sparkle).clamp(0.0, 1.0);
+            let sky_b = (zenith[2] * (1.0 - t_sky) + horizon[2] * t_sky + cloud_wave + star_sparkle).clamp(0.0, 1.0);
+
+            let fg_weight = (1.0 - sky_prob) * relight * 0.35;
+            let relit_r = (r * (1.0 - fg_weight + fg_weight * fg_cast[0])).clamp(0.0, 1.0);
+            let relit_g = (g * (1.0 - fg_weight + fg_weight * fg_cast[1])).clamp(0.0, 1.0);
+            let relit_b = (b * (1.0 - fg_weight + fg_weight * fg_cast[2])).clamp(0.0, 1.0);
+
+            rgba[idx] = relit_r * (1.0 - sky_prob) + sky_r * sky_prob;
+            rgba[idx + 1] = relit_g * (1.0 - sky_prob) + sky_g * sky_prob;
+            rgba[idx + 2] = relit_b * (1.0 - sky_prob) + sky_b * sky_prob;
+        }
+    }
+}
+
+pub fn ai_sky_replace_surface(surface: &Surface, bounds: Rect, params: &AiSkyReplaceParams) -> Surface {
+    if bounds.is_empty() {
+        return surface.clone();
+    }
+    let mut rgba = read_surface_rgba(surface, bounds);
+    ai_sky_replace_rgba(&mut rgba, bounds.width(), bounds.height(), params);
+    let mut out = surface.clone();
+    write_surface_rgba(&mut out, bounds, &rgba);
+    out
+}
+
+/// Parameters for Movavi Photo Editor's full `Beauty & Makeup Retouch` (`photo.beautyRetouch`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct BeautyRetouchParams {
+    pub red_eye_fix: f32,
+    pub teeth_whiten: f32,
+    pub blemish_heal: f32,
+    pub eye_brighten: f32,
+    pub lip_tint: f32,
+    pub glamour_glow: f32,
+}
+
+impl Default for BeautyRetouchParams {
+    fn default() -> Self {
+        Self { red_eye_fix: 0.90, teeth_whiten: 0.65, blemish_heal: 0.70, eye_brighten: 0.45, lip_tint: 0.30, glamour_glow: 0.25 }
+    }
+}
+
+pub fn beauty_retouch_rgba(rgba: &mut [f32], width: u32, height: u32, params: &BeautyRetouchParams) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let src = rgba.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let (mut r, mut g, mut b) = (src[idx].clamp(0.0, 1.0), src[idx + 1].clamp(0.0, 1.0), src[idx + 2].clamp(0.0, 1.0));
+            let (hue, sat, val) = rgb_to_hsv(r, g, b);
+
+            // 1. Red-Eye Removal: intense red pupil reflex (`r > 1.75 * max(g, b)` & low g/b)
+            let gb_max = g.max(b).max(1e-4);
+            if params.red_eye_fix > 0.01 && r > 0.28 && r / gb_max > 1.75 && sat > 0.45 && (hue < 18.0 || hue > 342.0) {
+                let dark = (0.35 * g + 0.45 * b).clamp(0.04, 0.28);
+                let k = params.red_eye_fix.clamp(0.0, 1.0);
+                r = r * (1.0 - k) + dark * k;
+                g = g * (1.0 - k * 0.4) + dark * (k * 0.4);
+                b = b * (1.0 - k * 0.3) + dark * (k * 0.3);
+            }
+
+            // 2. Blemish & Spot Healing on skin tones (3x3 local average suppresses isolated pimple/spot outliers)
+            let sk = skin_tone_weight(r, g, b);
+            if sk > 0.05 && params.blemish_heal > 0.01 && x > 0 && y > 0 && x + 1 < w && y + 1 < h {
+                let mut mean = [0.0f32; 3];
+                for dy in 0..3 {
+                    for dx in 0..3 {
+                        let ni = ((y + dy - 1) * w + (x + dx - 1)) * 4;
+                        mean[0] += src[ni];
+                        mean[1] += src[ni + 1];
+                        mean[2] += src[ni + 2];
+                    }
+                }
+                mean[0] /= 9.0;
+                mean[1] /= 9.0;
+                mean[2] /= 9.0;
+                let heal = (sk * params.blemish_heal.clamp(0.0, 1.0) * 0.75).clamp(0.0, 0.85);
+                r = r * (1.0 - heal) + mean[0] * heal;
+                g = g * (1.0 - heal) + mean[1] * heal;
+                b = b * (1.0 - heal) + mean[2] * heal;
+            }
+
+            // 3. Teeth Whitening: bright warm ivory tones (`val > 0.52`, low-moderate saturation, yellow hue `28..68`)
+            if params.teeth_whiten > 0.01 && val > 0.50 && (0.04..=0.34).contains(&sat) && (26.0..=70.0).contains(&hue) {
+                let tw = params.teeth_whiten.clamp(0.0, 1.0) * ((val - 0.50) / 0.35).clamp(0.0, 1.0);
+                let neutral = (luma(r, g, b) + 0.09 * tw).clamp(0.0, 1.0);
+                r = r * (1.0 - tw * 0.65) + neutral * (tw * 0.65);
+                g = g * (1.0 - tw * 0.65) + neutral * (tw * 0.65);
+                b = b * (1.0 - tw * 0.78) + neutral * (tw * 0.78);
+            }
+
+            // 4. Lip Tint: rose/coral hue (`335..360` or `0..16`, moderate brightness)
+            if params.lip_tint > 0.01 && (0.18..=0.72).contains(&val) && (0.18..=0.68).contains(&sat) && (hue >= 332.0 || hue <= 15.0) {
+                let lt = params.lip_tint.clamp(0.0, 1.0) * 0.25;
+                r = (r + lt * 0.35).clamp(0.0, 1.0);
+                g = (g * (1.0 - lt * 0.18)).clamp(0.0, 1.0);
+                b = (b + lt * 0.10).clamp(0.0, 1.0);
+            }
+
+            // 5. Eye Brightening & Glamour Soft Glow
+            if params.eye_brighten > 0.01 && sat < 0.22 && val > 0.45 {
+                let eb = params.eye_brighten.clamp(0.0, 1.0) * 0.07;
+                r = (r + eb).clamp(0.0, 1.0);
+                g = (g + eb).clamp(0.0, 1.0);
+                b = (b + eb).clamp(0.0, 1.0);
+            }
+            if params.glamour_glow > 0.01 {
+                let gl = params.glamour_glow.clamp(0.0, 1.0) * 0.12 * luma(r, g, b);
+                r = (1.0 - (1.0 - r) * (1.0 - gl)).clamp(0.0, 1.0);
+                g = (1.0 - (1.0 - g) * (1.0 - gl)).clamp(0.0, 1.0);
+                b = (1.0 - (1.0 - b) * (1.0 - gl)).clamp(0.0, 1.0);
+            }
+
+            rgba[idx] = r;
+            rgba[idx + 1] = g;
+            rgba[idx + 2] = b;
+        }
+    }
+}
+
+pub fn beauty_retouch_surface(surface: &Surface, bounds: Rect, params: &BeautyRetouchParams) -> Surface {
+    if bounds.is_empty() {
+        return surface.clone();
+    }
+    let mut rgba = read_surface_rgba(surface, bounds);
+    beauty_retouch_rgba(&mut rgba, bounds.width(), bounds.height(), params);
+    let mut out = surface.clone();
+    write_surface_rgba(&mut out, bounds, &rgba);
+    out
+}
+
+/// Parameters for Movavi Photo Editor's `AI Denoise & Motion Deblur` (`photo.aiDenoiseSharp`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct AiDenoiseSharpParams {
+    pub luma_denoise: f32,
+    pub chroma_denoise: f32,
+    pub deblur_sharpness: f32,
+}
+
+impl Default for AiDenoiseSharpParams {
+    fn default() -> Self {
+        Self { luma_denoise: 0.55, chroma_denoise: 0.80, deblur_sharpness: 0.45 }
+    }
+}
+
+pub fn ai_denoise_sharp_rgba(rgba: &mut [f32], width: u32, height: u32, params: &AiDenoiseSharpParams) {
+    let (w, h) = (width as usize, height as usize);
+    if w < 3 || h < 3 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let src = rgba.to_vec();
+    let sigma_l = (0.04 + 0.18 * params.luma_denoise.clamp(0.0, 1.0)).max(1e-3);
+    let sigma_c = (0.06 + 0.30 * params.chroma_denoise.clamp(0.0, 1.0)).max(1e-3);
+    let sharp = params.deblur_sharpness.clamp(0.0, 1.0);
+
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let idx = (y * w + x) * 4;
+            let (r0, g0, b0) = (src[idx], src[idx + 1], src[idx + 2]);
+            let y0 = luma(r0, g0, b0);
+
+            let (mut wy_sum, mut wc_sum) = (0.0f32, 0.0f32);
+            let (mut y_acc, mut cb_acc, mut cr_acc, mut lap_y) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for dy in 0..3 {
+                for dx in 0..3 {
+                    let ni = ((y + dy - 1) * w + (x + dx - 1)) * 4;
+                    let yn = luma(src[ni], src[ni + 1], src[ni + 2]);
+                    let cbn = src[ni + 2] - yn;
+                    let crn = src[ni] - yn;
+                    let dy_diff = (yn - y0).abs();
+                    let wy = (-dy_diff * dy_diff / (2.0 * sigma_l * sigma_l)).exp();
+                    let wc = (-dy_diff * dy_diff / (2.0 * sigma_c * sigma_c)).exp();
+                    y_acc += yn * wy;
+                    wy_sum += wy;
+                    cb_acc += cbn * wc;
+                    cr_acc += crn * wc;
+                    wc_sum += wc;
+                    lap_y += yn;
+                }
+            }
+            let y_den = y_acc / wy_sum.max(1e-5);
+            let cb_den = cb_acc / wc_sum.max(1e-5);
+            let cr_den = cr_acc / wc_sum.max(1e-5);
+            let detail = y0 - (lap_y / 9.0);
+            let y_out = (y_den + detail * sharp * 1.15).clamp(0.0, 1.0);
+            let r_out = (y_out + cr_den).clamp(0.0, 1.0);
+            let b_out = (y_out + cb_den).clamp(0.0, 1.0);
+            let g_out = ((y_out - 0.2126 * r_out - 0.0722 * b_out) / 0.7152).clamp(0.0, 1.0);
+            rgba[idx] = r_out;
+            rgba[idx + 1] = g_out;
+            rgba[idx + 2] = b_out;
+        }
+    }
+}
+
+pub fn ai_denoise_sharp_surface(surface: &Surface, bounds: Rect, params: &AiDenoiseSharpParams) -> Surface {
+    if bounds.is_empty() {
+        return surface.clone();
+    }
+    let mut rgba = read_surface_rgba(surface, bounds);
+    ai_denoise_sharp_rgba(&mut rgba, bounds.width(), bounds.height(), params);
+    let mut out = surface.clone();
+    write_surface_rgba(&mut out, bounds, &rgba);
+    out
+}
+
+/// Decorative border presets in Movavi Photo Editor (`photo.applyMovaviFrame`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MovaviFramePreset {
+    #[default]
+    Polaroid,
+    Filmstrip35mm,
+    VintagePostcard,
+    CleanMatte,
+    SoftVignette,
+}
+
+impl MovaviFramePreset {
+    pub fn from_name(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+            "filmstrip35mm" | "filmstrip" | "35mm" => Self::Filmstrip35mm,
+            "vintagepostcard" | "postcard" | "vintage" => Self::VintagePostcard,
+            "cleanmatte" | "matte" | "gallery" => Self::CleanMatte,
+            "softvignette" | "vignette" => Self::SoftVignette,
+            _ => Self::Polaroid,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MovaviFrameParams {
+    pub preset: MovaviFramePreset,
+    pub thickness: f32,
+}
+
+impl Default for MovaviFrameParams {
+    fn default() -> Self {
+        Self { preset: MovaviFramePreset::Polaroid, thickness: 0.08 }
+    }
+}
+
+pub fn apply_movavi_frame_rgba(rgba: &mut [f32], width: u32, height: u32, params: &MovaviFrameParams) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let t = params.thickness.clamp(0.02, 0.25);
+    for y in 0..h {
+        let ny = (y as f32 + 0.5) / (h as f32);
+        for x in 0..w {
+            let nx = (x as f32 + 0.5) / (w as f32);
+            let idx = (y * w + x) * 4;
+            match params.preset {
+                MovaviFramePreset::Polaroid => {
+                    if nx < t || nx > 1.0 - t || ny < t || ny > 1.0 - t * 2.4 {
+                        rgba[idx..idx + 4].copy_from_slice(&[0.97, 0.96, 0.93, 1.0]);
+                    }
+                }
+                MovaviFramePreset::Filmstrip35mm => {
+                    let band = t * 1.4;
+                    if ny < band || ny > 1.0 - band {
+                        let hole_x = (nx * 12.0).fract();
+                        let in_hole = (0.25..=0.68).contains(&hole_x) && (ny > band * 0.25 && ny < band * 0.75 || ny > 1.0 - band * 0.75 && ny < 1.0 - band * 0.25);
+                        let col = if in_hole { [0.92, 0.92, 0.90, 1.0] } else { [0.07, 0.07, 0.08, 1.0] };
+                        rgba[idx..idx + 4].copy_from_slice(&col);
+                    }
+                }
+                MovaviFramePreset::VintagePostcard => {
+                    if nx < t || nx > 1.0 - t || ny < t || ny > 1.0 - t {
+                        rgba[idx..idx + 4].copy_from_slice(&[0.91, 0.85, 0.73, 1.0]);
+                    }
+                }
+                MovaviFramePreset::CleanMatte => {
+                    if nx < t || nx > 1.0 - t || ny < t || ny > 1.0 - t {
+                        rgba[idx..idx + 4].copy_from_slice(&[0.99, 0.99, 0.99, 1.0]);
+                    }
+                }
+                MovaviFramePreset::SoftVignette => {
+                    let dx = (nx - 0.5) * 2.0;
+                    let dy = (ny - 0.5) * 2.0;
+                    let r2 = dx * dx + dy * dy;
+                    let shade = (1.0 - (r2 - 0.45).max(0.0) * (1.5 + t * 4.0)).clamp(0.18, 1.0);
+                    rgba[idx] *= shade;
+                    rgba[idx + 1] *= shade;
+                    rgba[idx + 2] *= shade;
+                }
+            }
+        }
+    }
+}
+
+pub fn apply_movavi_frame_surface(surface: &Surface, bounds: Rect, params: &MovaviFrameParams) -> Surface {
+    if bounds.is_empty() {
+        return surface.clone();
+    }
+    let mut rgba = read_surface_rgba(surface, bounds);
+    apply_movavi_frame_rgba(&mut rgba, bounds.width(), bounds.height(), params);
+    let mut out = surface.clone();
+    write_surface_rgba(&mut out, bounds, &rgba);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

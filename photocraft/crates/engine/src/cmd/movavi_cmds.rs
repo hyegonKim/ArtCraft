@@ -12,9 +12,10 @@
 //!   fine pores, elliptical subject bokeh blur, subtle eye/catchlight clarity).
 
 use photocraft_algo::movavi_photo::{
-    AiBackgroundSwapParams, AiObjectRemoveParams, AtmosphericEffectParams, AtmosphericPreset, BgSwapMode, MagicEnhanceParams, OldPhotoRestoreParams,
-    PortraitRetouchParams, ai_background_swap_surface, ai_object_remove_surface, atmospheric_effect_surface, magic_enhance_rgba,
-    magic_enhance_surface, portrait_retouch_surface, restore_old_photo_surface,
+    AiBackgroundSwapParams, AiDenoiseSharpParams, AiObjectRemoveParams, AiSkyReplaceParams, AtmosphericEffectParams, AtmosphericPreset,
+    BeautyRetouchParams, BgSwapMode, MagicEnhanceParams, MovaviFrameParams, MovaviFramePreset, OldPhotoRestoreParams, PortraitRetouchParams,
+    SkyPreset, ai_background_swap_surface, ai_denoise_sharp_surface, ai_object_remove_surface, ai_sky_replace_surface, apply_movavi_frame_surface,
+    atmospheric_effect_surface, beauty_retouch_surface, magic_enhance_rgba, magic_enhance_surface, portrait_retouch_surface, restore_old_photo_surface,
 };
 use photocraft_algo::screenshot_annotator::{AnnotationItem, annotate_screenshot_surface};
 use photocraft_algo::scrolling_stitch::{ScrollingStitchOptions, ViewportFrame, stitch_scrolling_frames};
@@ -157,6 +158,47 @@ pub fn parse_atmospheric_params(cmd: &str, p: &Value) -> Result<AtmosphericEffec
     })
 }
 
+pub fn parse_ai_sky_replace_params(cmd: &str, p: &Value) -> Result<AiSkyReplaceParams> {
+    let def = AiSkyReplaceParams::default();
+    let preset = p.get("preset").and_then(Value::as_str).map_or(def.preset, SkyPreset::from_name);
+    Ok(AiSkyReplaceParams {
+        preset,
+        horizon_y: checked_f32(cmd, p, "horizonY", def.horizon_y, 0.15, 0.85)?,
+        feather: checked_f32(cmd, p, "feather", def.feather, 0.03, 0.45)?,
+        relight_foreground: checked_f32(cmd, p, "relightForeground", def.relight_foreground, 0.0, 1.0)?,
+    })
+}
+
+pub fn parse_beauty_retouch_params(cmd: &str, p: &Value) -> Result<BeautyRetouchParams> {
+    let def = BeautyRetouchParams::default();
+    Ok(BeautyRetouchParams {
+        red_eye_fix: checked_f32(cmd, p, "redEyeFix", def.red_eye_fix, 0.0, 1.0)?,
+        teeth_whiten: checked_f32(cmd, p, "teethWhiten", def.teeth_whiten, 0.0, 1.0)?,
+        blemish_heal: checked_f32(cmd, p, "blemishHeal", def.blemish_heal, 0.0, 1.0)?,
+        eye_brighten: checked_f32(cmd, p, "eyeBrighten", def.eye_brighten, 0.0, 1.0)?,
+        lip_tint: checked_f32(cmd, p, "lipTint", def.lip_tint, 0.0, 1.0)?,
+        glamour_glow: checked_f32(cmd, p, "glamourGlow", def.glamour_glow, 0.0, 1.0)?,
+    })
+}
+
+pub fn parse_ai_denoise_sharp_params(cmd: &str, p: &Value) -> Result<AiDenoiseSharpParams> {
+    let def = AiDenoiseSharpParams::default();
+    Ok(AiDenoiseSharpParams {
+        luma_denoise: checked_f32(cmd, p, "lumaDenoise", def.luma_denoise, 0.0, 1.0)?,
+        chroma_denoise: checked_f32(cmd, p, "chromaDenoise", def.chroma_denoise, 0.0, 1.0)?,
+        deblur_sharpness: checked_f32(cmd, p, "deblurSharpness", def.deblur_sharpness, 0.0, 1.0)?,
+    })
+}
+
+pub fn parse_movavi_frame_params(cmd: &str, p: &Value) -> Result<MovaviFrameParams> {
+    let def = MovaviFrameParams::default();
+    let preset = p.get("preset").and_then(Value::as_str).map_or(def.preset, MovaviFramePreset::from_name);
+    Ok(MovaviFrameParams {
+        preset,
+        thickness: checked_f32(cmd, p, "thickness", def.thickness, 0.02, 0.25)?,
+    })
+}
+
 fn has_rgb_or_gray_filterable(s: &Session) -> std::result::Result<(), String> {
     let st = s.active().ok_or("no document open")?;
     if matches!(st.doc.mode, ColorMode::Bitmap | ColorMode::Indexed) {
@@ -178,6 +220,10 @@ pub fn apply_to_surface(id: &str, params: &Value, surf: &Surface, canvas: Rect) 
         "photo.aiBackgroundSwap" => Some(ai_background_swap_surface(surf, area, &parse_ai_bg_swap_params(id, params).unwrap_or_default())),
         "photo.aiObjectRemove" => Some(ai_object_remove_surface(surf, area, &parse_ai_object_remove_params(id, params).unwrap_or_default())),
         "photo.atmosphericEffect" => Some(atmospheric_effect_surface(surf, area, &parse_atmospheric_params(id, params).unwrap_or_default())),
+        "photo.aiSkyReplace" => Some(ai_sky_replace_surface(surf, area, &parse_ai_sky_replace_params(id, params).unwrap_or_default())),
+        "photo.beautyRetouch" => Some(beauty_retouch_surface(surf, area, &parse_beauty_retouch_params(id, params).unwrap_or_default())),
+        "photo.aiDenoiseSharp" => Some(ai_denoise_sharp_surface(surf, area, &parse_ai_denoise_sharp_params(id, params).unwrap_or_default())),
+        "photo.applyMovaviFrame" => Some(apply_movavi_frame_surface(surf, area, &parse_movavi_frame_params(id, params).unwrap_or_default())),
         _ => None,
     }
 }
@@ -805,6 +851,46 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
         CommandSpec {
+            id: "photo.aiSkyReplace",
+            label: "AI Sky Replacement…",
+            menu: &["Filter", "Movavi Photo"],
+            shortcut: None,
+            params: r##"{"preset":["sunset","goldenHour","sunnyClouds","dramaticStorm","starryNight","aurora"]="sunset","horizonY":0.15..0.85=0.52,"feather":0.03..0.45=0.18,"relightForeground":0..1=0.45}"##,
+            enabled: has_rgb_or_gray_filterable,
+            run: run_ai_sky_replace,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.beautyRetouch",
+            label: "Beauty & Makeup Retouch…",
+            menu: &["Filter", "Movavi Photo"],
+            shortcut: None,
+            params: r##"{"redEyeFix":0..1=0.9,"teethWhiten":0..1=0.65,"blemishHeal":0..1=0.7,"eyeBrighten":0..1=0.45,"lipTint":0..1=0.3,"glamourGlow":0..1=0.25}"##,
+            enabled: has_rgb_or_gray_filterable,
+            run: run_beauty_retouch,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.aiDenoiseSharp",
+            label: "AI Denoise & Deblur…",
+            menu: &["Filter", "Movavi Photo"],
+            shortcut: None,
+            params: r##"{"lumaDenoise":0..1=0.55,"chromaDenoise":0..1=0.8,"deblurSharpness":0..1=0.45}"##,
+            enabled: has_rgb_or_gray_filterable,
+            run: run_ai_denoise_sharp,
+            journal: true,
+        },
+        CommandSpec {
+            id: "photo.applyMovaviFrame",
+            label: "Movavi Photo Frame…",
+            menu: &["Filter", "Movavi Photo"],
+            shortcut: None,
+            params: r##"{"preset":["polaroid","filmstrip35mm","vintagePostcard","cleanMatte","softVignette"]="polaroid","thickness":0.02..0.25=0.08}"##,
+            enabled: has_rgb_or_gray_filterable,
+            run: run_movavi_frame,
+            journal: true,
+        },
+        CommandSpec {
             id: "photo.batchProcess",
             label: "Movavi Photo Batch…",
             menu: &["File", "Automate"],
@@ -825,6 +911,34 @@ pub fn specs() -> Vec<CommandSpec> {
             journal: true,
         },
     ]
+}
+
+fn run_ai_sky_replace(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.aiSkyReplace";
+    let parsed = parse_ai_sky_replace_params(CMD, p)?;
+    let pj = serde_json::to_value(parsed).unwrap_or_else(|_| json!({}));
+    run_layer_photo_filter(s, CMD, "AI Sky Replacement", pj, p, |surf, area| Ok(ai_sky_replace_surface(surf, area, &parsed)))
+}
+
+fn run_beauty_retouch(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.beautyRetouch";
+    let parsed = parse_beauty_retouch_params(CMD, p)?;
+    let pj = serde_json::to_value(parsed).unwrap_or_else(|_| json!({}));
+    run_layer_photo_filter(s, CMD, "Beauty & Makeup Retouch", pj, p, |surf, area| Ok(beauty_retouch_surface(surf, area, &parsed)))
+}
+
+fn run_ai_denoise_sharp(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.aiDenoiseSharp";
+    let parsed = parse_ai_denoise_sharp_params(CMD, p)?;
+    let pj = serde_json::to_value(parsed).unwrap_or_else(|_| json!({}));
+    run_layer_photo_filter(s, CMD, "AI Denoise & Deblur", pj, p, |surf, area| Ok(ai_denoise_sharp_surface(surf, area, &parsed)))
+}
+
+fn run_movavi_frame(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "photo.applyMovaviFrame";
+    let parsed = parse_movavi_frame_params(CMD, p)?;
+    let pj = serde_json::to_value(parsed).unwrap_or_else(|_| json!({}));
+    run_layer_photo_filter(s, CMD, "Movavi Photo Frame", pj, p, |surf, area| Ok(apply_movavi_frame_surface(surf, area, &parsed)))
 }
 
 #[cfg(test)]
@@ -890,10 +1004,14 @@ mod tests {
             .expect("capture.annotate");
         assert_eq!(ann["annotations"], 3);
 
-        // 3. Run 1-Click Magic Enhance, Restore Old Photo, Portrait Retouch, AI BG Swap, Object Removal, Atmospheric
+        // 3. Run all Movavi Photo Editor 2027 1-Click filters (including Sky Replace, Beauty Retouch, Denoise/Deblur, Frames)
         s.execute("photo.magicEnhance", json!({ "intensity": 0.9 })).expect("photo.magicEnhance");
         s.execute("photo.restoreOldPhoto", json!({ "colorize": true })).expect("photo.restoreOldPhoto");
         s.execute("photo.portraitRetouch", json!({ "skinSmooth": 0.7, "bokehAmount": 0.5 })).expect("photo.portraitRetouch");
+        s.execute("photo.beautyRetouch", json!({ "redEyeFix": 0.95, "teethWhiten": 0.75 })).expect("photo.beautyRetouch");
+        s.execute("photo.aiSkyReplace", json!({ "preset": "aurora" })).expect("photo.aiSkyReplace");
+        s.execute("photo.aiDenoiseSharp", json!({ "chromaDenoise": 0.85, "deblurSharpness": 0.5 })).expect("photo.aiDenoiseSharp");
+        s.execute("photo.applyMovaviFrame", json!({ "preset": "filmstrip35mm" })).expect("photo.applyMovaviFrame");
         s.execute("photo.aiBackgroundSwap", json!({ "mode": "blur" })).expect("photo.aiBackgroundSwap");
         s.execute("photo.aiObjectRemove", json!({ "rectNorm": [0.3, 0.3, 0.5, 0.5] })).expect("photo.aiObjectRemove");
         s.execute("photo.atmosphericEffect", json!({ "preset": "sunRays", "intensity": 0.6 })).expect("photo.atmosphericEffect");

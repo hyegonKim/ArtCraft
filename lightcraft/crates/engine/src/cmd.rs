@@ -35,6 +35,7 @@ mod masks;
 mod merge;
 pub mod metadata;
 pub mod missing;
+pub mod movavi_manager;
 mod organize;
 mod prefs;
 mod preset_files;
@@ -191,6 +192,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(bridge::specs());
         v.extend(tether::specs());
         v.extend(video::specs());
+        v.extend(movavi_manager::specs());
         v.extend(crate::plugins_8bf::specs());
         v
     })

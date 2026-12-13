@@ -1064,6 +1064,18 @@ fn build_effects() -> Vec<EffectDef> {
                 f("saturation_boost", "Miniature Color Boost", 18.0, 0.0, 80.0, "%"),
             ],
         ),
+        video(
+            "movavi_stabilize",
+            "Movavi Video Stabilization",
+            &["Video Effects", "Movavi Suite"],
+            vec![
+                f("smoothness", "Trajectory Smoothing", 65.0, 0.0, 100.0, "%"),
+                f("max_crop", "Edge Crop Compensation", 8.0, 1.0, 25.0, "%"),
+                fs("offset_x", "Stabilize Shift X", 0.0, (-25.0, 25.0), (-15.0, 15.0), "%", 2),
+                fs("offset_y", "Stabilize Shift Y", 0.0, (-25.0, 25.0), (-15.0, 15.0), "%", 2),
+                f("roll_comp", "Tilt & Rolling Shutter Comp", 35.0, 0.0, 100.0, "%"),
+            ],
+        ),
         // ---- audio effects ----
         // (defined in effect/audio.rs; appended below)
         EffectDef {
@@ -1170,6 +1182,7 @@ pub fn search_aliases(def: &EffectDef) -> &'static [&'static str] {
         "movavi_bg_remove" => &["Movavi", "AI Background Removal", "No Green Screen", "Portrait Matting", "AI 배경 제거"],
         "camera_shake" => &["Movavi", "EffectCameraShake", "Handheld Shake", "카메라 흔들림"],
         "tilt_shift" => &["Movavi", "EffectTiltShift", "Miniature Blur", "틸트 시프트"],
+        "movavi_stabilize" => &["Movavi", "Video Stabilization", "FileStabilizer", "VideoAnalyzer", "Deshake", "손떨림 보정"],
         "dctl_transition" => &["DCTL", "OpenFX", "ResolveFX", "DaVinci", "Shader Transition"],
         "color_space_transform" => &["CST", "ACES", "DaVinci Wide Gamut", "LogC", "S-Log3", "OpenFX", "ResolveFX"],
         "film_halation" => &["Halation", "ResolveFX", "OpenFX", "Emulsion", "필름 할레이션"],

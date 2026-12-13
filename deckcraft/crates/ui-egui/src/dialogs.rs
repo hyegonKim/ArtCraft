@@ -78,6 +78,7 @@ fn title(id: &str) -> &'static str {
         "smartResize" => "Smart Resize",
         "bulkCsv" => "Bulk Create from CSV",
         "qrCode" => "Insert QR Code",
+        "movaviSlideshow" => "Movavi Slideshow Wizard",
         _ => "DeckCraft",
     }
 }
