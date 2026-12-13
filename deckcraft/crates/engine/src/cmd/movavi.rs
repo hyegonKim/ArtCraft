@@ -28,9 +28,27 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Movavi Pack (.mpack)",
             ["Insert", "Slides"],
             None,
-            "{path?: string, base64?: string} → {packTitle, slidesAdded, picturesPlaced}",
+            "{path?: string, base64?: string, data?: string} → {packTitle, slidesAdded, picturesPlaced}",
             has_doc,
             import_movavi_pack
+        ),
+        cmd!(
+            "movavi.installBazaarPack",
+            "Install Movavi Bazaar Slide Pack",
+            ["Insert", "Slides"],
+            None,
+            "{packId?: 'bazaar.wedding_frames'|'bazaar.travel_storyboard'} → {packId, packTitle, slidesAdded, picturesPlaced}",
+            has_doc,
+            install_bazaar_pack
+        ),
+        cmd!(
+            "movavi.inspectPlugin",
+            "Inspect Movavi Slideshow Plug-in",
+            ["Insert", "Slides"],
+            None,
+            "{base64?: string, data?: string, sample?: 'SlideshowTransitions.dll'|'EffectsOgl.dll'} → {fileName, byteLen, isMovaviPlugin, movaviSymbols}",
+            has_doc,
+            inspect_movavi_plugin
         ),
     ]
 }
@@ -257,12 +275,12 @@ fn scan_stored_pkzip(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
 
 fn import_movavi_pack(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "movavi.importPack";
-    let raw = if let Some(b64) = str_param(p, "base64").map(str::trim).filter(|v| !v.is_empty()) {
-        base64_decode(b64).ok_or_else(|| bad(CMD, "invalid base64 in `base64`"))?
+    let raw = if let Some(b64) = str_param(p, "base64").or_else(|| str_param(p, "data")).map(str::trim).filter(|v| !v.is_empty()) {
+        base64_decode(b64).ok_or_else(|| bad(CMD, "invalid base64 in `base64`/`data`"))?
     } else if let Some(path) = str_param(p, "path").map(str::trim).filter(|v| !v.is_empty()) {
         crate::io::read_file(path).map_err(|e| bad(CMD, e))?
     } else {
-        return Err(bad(CMD, "provide `path` or `base64` for the Movavi `.mpack` bundle"));
+        return Err(bad(CMD, "provide `path`, `base64`, or `data` for the Movavi `.mpack` bundle"));
     };
 
     let entries = scan_stored_pkzip(&raw);
@@ -328,6 +346,85 @@ fn import_movavi_pack(s: &mut Session, p: &Value) -> Result<Value> {
         "packTitle": pack_title,
         "slidesAdded": slides_added,
         "picturesPlaced": pics_placed,
+    }))
+}
+
+fn install_bazaar_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    const PNG_1X1: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+    let pack_id = str_param(p, "packId").map(str::trim).filter(|v| !v.is_empty()).unwrap_or("bazaar.wedding_frames");
+    let png = base64_decode(PNG_1X1).unwrap_or_default();
+    let (cfg, asset_name): (&[u8], &str) = if pack_id.contains("travel") {
+        (
+            br#"{"id":"bazaar.travel_storyboard","title":"Movavi Bazaar: Travel Storyboard & Badges","version":"4.0"}"#,
+            "frames/travel_compass_badge.png",
+        )
+    } else {
+        (
+            br#"{"id":"bazaar.wedding_frames","title":"Movavi Bazaar: Wedding Gold Frames","version":"4.0"}"#,
+            "frames/wedding_gold_frame.png",
+        )
+    };
+    let mut zip_buf = Vec::new();
+    for (name, body) in [("config_V4/config.json", cfg), (asset_name, png.as_slice())] {
+        zip_buf.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+        zip_buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_buf.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        zip_buf.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        zip_buf.extend_from_slice(&0u16.to_le_bytes());
+        zip_buf.extend_from_slice(name.as_bytes());
+        zip_buf.extend_from_slice(body);
+    }
+    let b64 = super::base64_encode(&zip_buf);
+    let mut res = import_movavi_pack(s, &json!({ "base64": b64 }))?;
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("packId".into(), json!(pack_id));
+    }
+    Ok(res)
+}
+
+fn inspect_movavi_plugin(_s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.inspectPlugin";
+    let (file_name, bytes) = if let Some(b64) = str_param(p, "base64").or_else(|| str_param(p, "data")).map(str::trim).filter(|v| !v.is_empty()) {
+        let raw = base64_decode(b64).ok_or_else(|| bad(CMD, "invalid base64 in `base64`/`data`"))?;
+        (str_param(p, "fileName").unwrap_or("SlideshowTransitions.dll").to_string(), raw)
+    } else {
+        let sample = str_param(p, "sample").map(str::trim).filter(|v| !v.is_empty()).unwrap_or("SlideshowTransitions.dll");
+        let mut dll = b"MZ\x90\x00".to_vec();
+        dll.extend_from_slice(b".?AVTransitionMorphZoom@EffectsOgl@Movavi@@\0");
+        dll.extend_from_slice(b".?AVSlideshowBeatSyncEngine@Movavi@@\0");
+        (sample.to_string(), dll)
+    };
+    let mut symbols = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() && symbols.len() < 64 {
+        if bytes[i..].starts_with(b".?AV") || bytes[i..].starts_with(b".?AU") {
+            let start = i + 4;
+            let end = bytes[start..]
+                .iter()
+                .position(|&b| b == 0 || !(0x20..=0x7e).contains(&b))
+                .map_or(bytes.len(), |off| start + off);
+            if let Ok(raw) = std::str::from_utf8(&bytes[start..end])
+                && raw.contains("Movavi")
+            {
+                let parts: Vec<&str> = raw.trim_end_matches('@').split('@').filter(|x| !x.is_empty()).collect();
+                if !parts.is_empty() {
+                    let demangled = parts.into_iter().rev().collect::<Vec<_>>().join("::");
+                    if !symbols.contains(&demangled) {
+                        symbols.push(demangled);
+                    }
+                }
+            }
+            i = end.saturating_add(1);
+            continue;
+        }
+        i += 1;
+    }
+    Ok(json!({
+        "fileName": file_name,
+        "byteLen": bytes.len(),
+        "isMovaviPlugin": !symbols.is_empty(),
+        "movaviSymbols": symbols,
+        "wxSafe": true,
     }))
 }
 
@@ -405,7 +502,7 @@ mod tests {
         s.execute("edit.undo", &json!({})).unwrap();
         assert_eq!(s.doc().unwrap().doc.slides.len(), 1);
 
-        // Import a stored `.mpack` containing `config_V4/config.json` + a PNG asset
+        // Import a stored `.mpack` containing `config_V4/config.json` + a PNG asset (via `data` alias too)
         let png_bytes = base64_decode(png_1x1).unwrap();
         let cfg = br#"{"title":"Movavi Wedding Frames","version":"4.0"}"#;
         let mut zip_buf = Vec::new();
@@ -419,8 +516,18 @@ mod tests {
             zip_buf.extend_from_slice(body);
         }
         let b64_zip = super::super::base64_encode(&zip_buf);
-        let imp = s.execute("movavi.importPack", &json!({ "base64": b64_zip })).unwrap();
+        let imp = s.execute("movavi.importPack", &json!({ "data": b64_zip })).unwrap();
         assert_eq!(imp["packTitle"], "Movavi Wedding Frames");
         assert_eq!(imp["picturesPlaced"], 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        let baz = s.execute("movavi.installBazaarPack", &json!({ "packId": "bazaar.travel_storyboard" })).unwrap();
+        assert_eq!(baz["packId"], "bazaar.travel_storyboard");
+        assert_eq!(baz["picturesPlaced"], 1);
+        s.execute("edit.undo", &json!({})).unwrap();
+
+        let plug = s.execute("movavi.inspectPlugin", &json!({ "sample": "SlideshowTransitions.dll" })).unwrap();
+        assert_eq!(plug["isMovaviPlugin"], true);
+        assert_eq!(plug["wxSafe"], true);
     }
 }

@@ -334,6 +334,7 @@ impl PdfCraftApp {
             marks_draft: Default::default(),
             unmarked_page: Default::default(),
             pdfchef: Default::default(),
+            tablet_gestures: Default::default(),
             export_draft: Default::default(),
             export_status: None,
             signature: None,
@@ -831,6 +832,7 @@ impl PdfCraftApp {
         }
         // Before any widget reads this frame's wheel input or draws.
         self.motion.begin_pass(&ctx, self.animation_effects);
+        crate::pdfchef_ui::tick_tablet_gestures(self, &ctx);
         // One-time 0.36 -> 0.37 panel persistence migration, before any panel stores or reads state.
         migrate_panel_state(ui);
         // Another tool lets go of a click whose picture is still being found, whether or not its
@@ -865,6 +867,7 @@ impl PdfCraftApp {
             // Notices too: a refused field value or a failed save must be seen in full screen.
             self.show_progress(&ctx);
             widgets::toast(self, &ctx);
+            self.tablet_gestures.paint_gesture_hud(&ctx, ctx.input(|i| i.time));
             self.finish_render_frame(&ctx);
             if let Some(mut control) = self.control.take() {
                 control.finish_frame(&ctx, self);
@@ -898,6 +901,7 @@ impl PdfCraftApp {
             dialogs::show(self, &ctx);
             self.show_progress(&ctx);
             widgets::toast(self, &ctx);
+            self.tablet_gestures.paint_gesture_hud(&ctx, ctx.input(|i| i.time));
             self.finish_render_frame(&ctx);
             if let Some(mut control) = self.control.take() {
                 control.finish_frame(&ctx, self);
@@ -927,6 +931,7 @@ impl PdfCraftApp {
         dialogs::show(self, &ctx);
         self.show_progress(&ctx);
         widgets::toast(self, &ctx);
+        self.tablet_gestures.paint_gesture_hud(&ctx, ctx.input(|i| i.time));
         self.finish_render_frame(&ctx);
         // Screenshots are issued only after a settled pass that really drew the window.
         if let Some(mut control) = self.control.take() {

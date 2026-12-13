@@ -131,7 +131,8 @@ impl SoundApp {
         self.injected_events.clear();
     }
 
-    /// Load dropped audio into the sampler track under the drop point; leave everything else for
+    /// Load dropped audio into the sampler track under the drop point; route in-memory Mobile/Pad
+    /// `.mpack` and `.craftpkg`/`.clap`/`.dll` drops without a host path; leave everything else for
     /// the native/browser shell to open or import.
     pub(super) fn route_dropped_files(&mut self) {
         if self.pending_drops.is_empty() {
@@ -139,6 +140,48 @@ impl SoundApp {
         }
         let mut claimed = false;
         for (file, pos) in std::mem::take(&mut self.pending_drops) {
+            let file_name = file
+                .path()
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "dropped.bin".to_string());
+            let lower = file_name.to_ascii_lowercase();
+            if !file.path().exists()
+                && let Ok(bytes) = file.bytes()
+                && !bytes.is_empty()
+            {
+                if lower.ends_with(".mpack") {
+                    let hex = encode_hex(&bytes);
+                    match self.run("audio.importMovaviPack", json!({ "hex": hex, "placeOnTrack": true })) {
+                        Ok(v) => {
+                            self.ops.movavi_status =
+                                format!("Imported {} sound(s) from `{}`", v["importedSounds"].as_u64().unwrap_or(0), file_name);
+                            self.ui.show_movavi_studio = true;
+                            self.ui.movavi_studio_tab = 2;
+                        }
+                        Err(e) => self.ops.movavi_status = e,
+                    }
+                    continue;
+                }
+                if lower.ends_with(".craftpkg")
+                    || lower.ends_with(".clap")
+                    || lower.ends_with(".dll")
+                    || lower.ends_with(".dylib")
+                    || lower.ends_with(".so")
+                {
+                    let hex = encode_hex(&bytes);
+                    match self.run("audio.movaviInspectPlugin", json!({ "hex": hex, "fileName": file_name })) {
+                        Ok(v) => {
+                            self.ops.movavi_status =
+                                format!("Loaded W^X plug-in `{}` ({})", v["name"].as_str().unwrap_or(&file_name), v["id"].as_str().unwrap_or("clap"));
+                            self.ui.show_movavi_studio = true;
+                            self.ui.movavi_studio_tab = 4;
+                        }
+                        Err(e) => self.ops.movavi_status = e,
+                    }
+                    continue;
+                }
+            }
             // As before, one dropped audio file goes to the sampler under the pointer; the rest
             // are left to the shell.
             let claim = !claimed && sampler_window::is_audio_name(file.path());
@@ -160,4 +203,14 @@ impl SoundApp {
             }
         }
     }
+}
+
+fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0F) as usize] as char);
+    }
+    out
 }

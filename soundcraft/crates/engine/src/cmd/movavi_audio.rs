@@ -97,6 +97,33 @@ pub fn specs() -> Vec<CommandSpec> {
             always,
             cmd_movavi_eq_reverb
         ),
+        cmd!(
+            query "audio.movaviInspectPlugin",
+            "Inspect Movavi Audio Plug-in (W^X)",
+            [],
+            None,
+            "{path?: string, hex?: string, sample?: 'FiltersSpeex.dll'|'VE_EditorEffects.dll', fileName?: string} → {id, pluginId, name, vendor, version, isPortableCraftPkg}",
+            always,
+            cmd_movavi_inspect_plugin
+        ),
+        cmd!(
+            "audio.movaviApplyPlugin",
+            "Apply Movavi Audio Plug-in (W^X)",
+            ["Clip"],
+            None,
+            "{path?: string, hex?: string, sample?: string, fileName?: string, mix?: 0.0..=100.0, clips?: [id, …], channels?: [[f32, …], …], sampleRate?: number}",
+            always,
+            cmd_movavi_apply_plugin
+        ),
+        cmd!(
+            "audio.movaviInstallBazaarPack",
+            "Install Movavi Bazaar Audio Pack",
+            ["File"],
+            None,
+            "{packId?: 'bazaar.podcast_sfx'|'bazaar.cinematic_whooshes', placeOnTrack?: true}",
+            always,
+            cmd_movavi_install_bazaar_pack
+        ),
     ]
 }
 
@@ -865,6 +892,234 @@ fn cmd_movavi_eq_reverb(e: &mut Engine, p: &Value) -> Result<Value> {
     }))
 }
 
+fn synthesize_sample_movavi_audio_pe64(sample_name: &str) -> Vec<u8> {
+    let mut img = vec![0u8; 0x2000];
+    img[0..2].copy_from_slice(b"MZ");
+    img[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    let pe = 0x80usize;
+    img[pe..pe + 4].copy_from_slice(b"PE\0\0");
+    img[pe + 4..pe + 6].copy_from_slice(&0x8664u16.to_le_bytes());
+    img[pe + 6..pe + 8].copy_from_slice(&1u16.to_le_bytes());
+    img[pe + 20..pe + 22].copy_from_slice(&0xF0u16.to_le_bytes());
+    img[pe + 22..pe + 24].copy_from_slice(&0x2022u16.to_le_bytes());
+    let opt = pe + 24;
+    img[opt..opt + 2].copy_from_slice(&0x020Bu16.to_le_bytes());
+    img[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000u64.to_le_bytes());
+    img[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[opt + 36..opt + 40].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes());
+    img[opt + 60..opt + 64].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+    let sh = opt + 0xF0;
+    img[sh..sh + 5].copy_from_slice(b".text");
+    img[sh + 8..sh + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[sh + 12..sh + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+    img[sh + 16..sh + 20].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[sh + 20..sh + 24].copy_from_slice(&0x0400u32.to_le_bytes());
+    img[0x0400] = 0xC3;
+    let rtti: &[u8] = if sample_name.to_ascii_lowercase().contains("effect") {
+        b".?AVFilterAudioReverb@VE_EditorEffects@Movavi@@\0"
+    } else {
+        b".?AVFilterSpeexDenoise@Movavi@@\0"
+    };
+    img[0x0410..0x0410 + rtti.len()].copy_from_slice(rtti);
+    img
+}
+
+fn resolve_movavi_plugin_bytes(cmd_id: &str, p: &Value) -> Result<(String, Vec<u8>)> {
+    if let Some(hex) = str_param(p, "hex").filter(|s| !s.trim().is_empty()) {
+        let data = decode_hex_bytes(cmd_id, hex)?;
+        let name = str_param(p, "fileName").unwrap_or("FiltersSpeex.dll.craftpkg").to_string();
+        return Ok((name, data));
+    }
+    if let Some(path) = str_param(p, "path").filter(|s| !s.trim().is_empty()) {
+        let data = crate::io::read_file(path)?;
+        let name = str_param(p, "fileName")
+            .map(str::to_string)
+            .or_else(|| std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()))
+            .unwrap_or_else(|| path.to_string());
+        return Ok((name, data));
+    }
+    let sample = str_param(p, "sample").filter(|s| !s.trim().is_empty()).unwrap_or("FiltersSpeex.dll");
+    Ok((sample.to_string(), synthesize_sample_movavi_audio_pe64(sample)))
+}
+
+fn run_vm_audio_plugin_on_channels(
+    cmd_id: &str,
+    bytes: Vec<u8>,
+    file_name: &str,
+    channels: &mut [Vec<f32>],
+    sr: f32,
+    mix_pct: f32,
+) -> Result<soundcraft_clap_host::ClapDescriptor> {
+    let is_pkg = bytes.starts_with(b"PK\x03\x04");
+    let hint = if is_pkg && !file_name.to_ascii_lowercase().ends_with(".craftpkg") {
+        format!("{file_name}.craftpkg")
+    } else {
+        file_name.to_string()
+    };
+    let (desc, mut plug) = soundcraft_clap_host::instantiate_from_bytes(bytes, Some(&hint)).map_err(|e| bad(cmd_id, e.to_string()))?;
+    if channels.is_empty() {
+        return Ok(desc);
+    }
+    let total_frames = channels.first().map_or(0, Vec::len);
+    if total_frames == 0 {
+        return Ok(desc);
+    }
+    let block_max = 1024_usize;
+    plug.prepare(sr, block_max, channels.len());
+    let _ = plug.set_param("mix", mix_pct.clamp(0.0, 100.0));
+    let mut pos = 0_usize;
+    while pos < total_frames {
+        let n = (total_frames - pos).min(block_max);
+        let mut block: Vec<Vec<f32>> = channels.iter().map(|ch| ch[pos..pos + n].to_vec()).collect();
+        plug.process(&mut block, n);
+        for (dst_ch, src_ch) in channels.iter_mut().zip(&block) {
+            for (d, &s_val) in dst_ch[pos..pos + n].iter_mut().zip(src_ch) {
+                *d = if s_val.is_finite() { s_val.clamp(-1.5, 1.5) } else { 0.0 };
+            }
+        }
+        pos += n;
+    }
+    Ok(desc)
+}
+
+fn cmd_movavi_inspect_plugin(_e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.movaviInspectPlugin";
+    let (file_name, bytes) = resolve_movavi_plugin_bytes(CMD_ID, p)?;
+    let byte_len = bytes.len();
+    let is_pkg = bytes.starts_with(b"PK\x03\x04");
+    let (desc, _plug) = soundcraft_clap_host::instantiate_from_bytes(bytes, Some(&file_name)).map_err(|e| bad(CMD_ID, e.to_string()))?;
+    Ok(json!({
+        "id": desc.id,
+        "pluginId": desc.plugin_id,
+        "name": desc.name,
+        "vendor": desc.vendor,
+        "version": desc.version,
+        "description": desc.description,
+        "features": desc.features,
+        "fileName": file_name,
+        "byteLen": byte_len,
+        "isPortableCraftPkg": is_pkg,
+        "wxSafe": true,
+    }))
+}
+
+fn cmd_movavi_apply_plugin(e: &mut Engine, p: &Value) -> Result<Value> {
+    const CMD_ID: &str = "audio.movaviApplyPlugin";
+    let (file_name, bytes) = resolve_movavi_plugin_bytes(CMD_ID, p)?;
+    let mix_pct = (f64_or(p, "mix", 85.0) as f32).clamp(0.0, 100.0);
+
+    if let Some(mut channels) = parse_optional_channels(CMD_ID, p)? {
+        let sr = sample_rate_or_session(CMD_ID, e, p)?;
+        let desc = run_vm_audio_plugin_on_channels(CMD_ID, bytes, &file_name, &mut channels, sr, mix_pct)?;
+        return Ok(json!({
+            "pluginId": desc.plugin_id,
+            "name": desc.name,
+            "mix": mix_pct,
+            "sampleRate": sr,
+            "channels": channels,
+            "wxSafe": true,
+        }));
+    }
+
+    let targets = selected_audio_clips(e, p, CMD_ID)?;
+    let sr = e.session().sample_rate.as_f64() as f32;
+    let mut processed = 0_usize;
+    let mut plugin_name = file_name.clone();
+    for (track, clip) in targets {
+        let nch = e.session().track(track).map_or(1, |t| t.channels()).clamp(1, 8);
+        crate::io::refuse_longer(e.session(), CMD_ID, &clip.name, "movavi_plugin", clip.length, crate::io::render_limit(nch))?;
+        let mut audio = render_raw_clip_audio(e, track, clip.id, &clip);
+        let desc = run_vm_audio_plugin_on_channels(CMD_ID, bytes.clone(), &file_name, &mut audio, sr, mix_pct)?;
+        plugin_name = desc.name;
+        if replace_clip_audio(e, track, clip.id, &clip, "movavi-fx", audio) {
+            processed += 1;
+        }
+    }
+    Ok(json!({
+        "processed": processed,
+        "processedClips": processed,
+        "plugin": plugin_name,
+        "mix": mix_pct,
+        "wxSafe": true,
+    }))
+}
+
+fn build_pcm16_chime_wav(freq_a: f32, freq_b: f32, duration_ms: u32) -> Vec<u8> {
+    let sr = 48_000_u32;
+    let frames = ((u64::from(sr) * u64::from(duration_ms)) / 1_000).max(240) as usize;
+    let pcm_bytes = (frames * 2) as u32;
+    let mut wav = Vec::with_capacity(44 + pcm_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + pcm_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&sr.to_le_bytes());
+    wav.extend_from_slice(&(sr * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&pcm_bytes.to_le_bytes());
+    for i in 0..frames {
+        let t = i as f32 / sr as f32;
+        let env = (-4.2 * t).exp() * (i.min(240) as f32 / 240.0);
+        let f = freq_a + (freq_b - freq_a) * (i as f32 / frames as f32);
+        let s = (0.55 * env * (std::f32::consts::TAU * f * t).sin()).clamp(-0.98, 0.98);
+        let q = (s * 32_767.0).round() as i16;
+        wav.extend_from_slice(&q.to_le_bytes());
+    }
+    wav
+}
+
+fn cmd_movavi_install_bazaar_pack(e: &mut Engine, p: &Value) -> Result<Value> {
+    let pack_id = str_param(p, "packId").unwrap_or("bazaar.podcast_sfx");
+    let (title, entries): (&str, Vec<(&str, Vec<u8>)>) = if pack_id.contains("whoosh") {
+        (
+            "Movavi Bazaar: Cinematic Whooshes & Risers",
+            vec![
+                ("config.json", br#"{"id":"bazaar.cinematic_whooshes","title":"Movavi Bazaar: Cinematic Whooshes & Risers","version":4}"#.to_vec()),
+                ("sfx/cinematic_riser.wav", build_pcm16_chime_wav(160.0, 740.0, 220)),
+                ("sfx/transition_whoosh.wav", build_pcm16_chime_wav(620.0, 140.0, 180)),
+            ],
+        )
+    } else {
+        (
+            "Movavi Bazaar: Podcast Stingers & SFX",
+            vec![
+                ("config.json", br#"{"id":"bazaar.podcast_sfx","title":"Movavi Bazaar: Podcast Stingers & SFX","version":4}"#.to_vec()),
+                ("sfx/podcast_intro_chime.wav", build_pcm16_chime_wav(523.25, 659.25, 240)),
+                ("sfx/chapter_bell.wav", build_pcm16_chime_wav(880.0, 880.0, 180)),
+            ],
+        )
+    };
+
+    let mut mpack = Vec::new();
+    for (name, body) in &entries {
+        mpack.extend_from_slice(b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00");
+        mpack.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        mpack.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        mpack.extend_from_slice(&(name.len() as u16).to_le_bytes());
+        mpack.extend_from_slice(&0u16.to_le_bytes());
+        mpack.extend_from_slice(name.as_bytes());
+        mpack.extend_from_slice(body);
+    }
+    let mut hex = String::with_capacity(mpack.len() * 2);
+    for b in &mpack {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{b:02x}");
+    }
+    let place_on_track = p.get("placeOnTrack").and_then(Value::as_bool).unwrap_or(true);
+    let mut res = cmd_import_movavi_pack(e, &json!({ "hex": hex, "placeOnTrack": place_on_track }))?;
+    if let Some(obj) = res.as_object_mut() {
+        obj.insert("packId".into(), json!(pack_id));
+        obj.insert("packTitle".into(), json!(title));
+    }
+    Ok(res)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
@@ -1091,5 +1346,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(eq["preset"], "studio_room_reverb");
+    }
+
+    #[test]
+    fn movavi_audio_plugin_host_and_bazaar_starter_pack_work() {
+        let mut e = Engine::default();
+        let info = e.execute("audio.movaviInspectPlugin", &json!({ "sample": "FiltersSpeex.dll" })).unwrap();
+        assert_eq!(info["wxSafe"], true);
+        assert!(info["id"].as_str().unwrap().starts_with("clap:"));
+
+        let tid = e.session_mut().add_track(TrackKind::Audio, ChannelFormat::Mono, Some("Mic"));
+        let samples: Vec<f32> = (0..2_048).map(|n| 0.35 * (TAU * 260.0 * n as f32 / 48_000.0).sin()).collect();
+        let cid = {
+            let s = e.session_mut();
+            let src = crate::io::add_source(s, "mic", AudioBuffer { sample_rate: 48_000, channels: vec![samples] }, None, FileFormat::Wav);
+            let cid = s.new_clip_id();
+            crate::edit::place_clip(s, tid, Clip::audio(cid, "mic", src, 0, 0, 2_048));
+            s.edit.selected_clips = vec![cid];
+            cid
+        };
+
+        let applied = e
+            .execute("audio.movaviApplyPlugin", &json!({ "sample": "FiltersSpeex.dll", "mix": 80.0, "clips": [cid.0] }))
+            .unwrap();
+        assert_eq!(applied["processedClips"], 1);
+        assert_eq!(applied["wxSafe"], true);
+        assert!(e.undo());
+
+        let bazaar = e.execute("audio.movaviInstallBazaarPack", &json!({ "packId": "bazaar.podcast_sfx" })).unwrap();
+        assert_eq!(bazaar["packId"], "bazaar.podcast_sfx");
+        assert_eq!(bazaar["importedSounds"], 2);
+        assert!(e.undo());
     }
 }

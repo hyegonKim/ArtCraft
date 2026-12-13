@@ -283,16 +283,33 @@ fn snapping_toggle(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painte
     x
 }
 
-/// Right side: community buttons, appearance and workspaces; `left` is where the tools end.
+/// Right side: community buttons, appearance, Movavi Studio pill and workspaces; `left` is where the tools end.
 fn right_side(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, rect: Rect, left: f32, cy: f32) {
     let t = app.tokens;
     let rx = community_buttons(app, ui, p, rect.max.x - 10.0, cy);
-    let mut rx = appearance_button(app, ui, rx, cy);
+    let rx = appearance_button(app, ui, rx, cy);
+    let mut rx = movavi_pill_button(app, ui, p, rx, cy);
     rx -= 10.0;
     p.line_segment([pos2(rx, cy - 10.0), pos2(rx, cy + 10.0)], Stroke::new(1.0, t.separator));
     rx -= 10.0;
     let rx = workspace_menu(app, ui, p, rx, cy);
     workspace_tabs(app, ui, p, rx, left, cy);
+}
+
+fn movavi_pill_button(app: &mut EffectcraftApp, ui: &mut egui::Ui, p: &egui::Painter, rx: f32, cy: f32) -> f32 {
+    let t = app.tokens;
+    let label = p.layout_no_wrap("Movavi FX".to_string(), Tokens::semibold(11.5), Color32::WHITE);
+    let w = label.size().x + 20.0;
+    let r = Rect::from_min_max(pos2(rx - w, cy - 13.0), pos2(rx, cy + 13.0));
+    let resp = ui.interact(r, egui::Id::unique("hdr-movavi-fx"), Sense::click());
+    let bg = if app.movavi_ui.open || resp.hovered() { t.accent } else { Color32::from_rgb(0x9b, 0x38, 0x76) };
+    p.rect_filled(r, 13.0, bg);
+    p.galley(pos2(r.min.x + 10.0, cy - label.size().y / 2.0), label, Color32::WHITE);
+    app.auto.add("header.movaviStudio", r, "Movavi Effects & Plug-in Studio");
+    if resp.on_hover_text("Movavi Effects Store (.mpack / Bazaar), W^X C++ Plug-ins & Touch Studio").clicked() {
+        app.movavi_ui.open = !app.movavi_ui.open;
+    }
+    r.min.x - 4.0
 }
 
 /// The Discord pill and the GitHub and website buttons, right to left from `rx`; returns the new `rx`.

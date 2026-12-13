@@ -527,6 +527,13 @@ impl WordApp {
                 crate::updates_ui::check(self);
                 Value::Null
             }
+            "ui.movaviStudio" | "ui.pdfchefStudio" => {
+                self.movavi_ui.open = p.get("open").or_else(|| p.get("value")).and_then(Value::as_bool).unwrap_or(!self.movavi_ui.open);
+                if let Some(tab) = p.get("tab").and_then(Value::as_u64) {
+                    self.movavi_ui.active_tab = (tab as u8).min(1);
+                }
+                json!({ "open": self.movavi_ui.open, "tab": self.movavi_ui.active_tab })
+            }
             "ui.tab" => {
                 let tab = s("tab").unwrap_or("Home").to_string();
                 if tab == "File" {

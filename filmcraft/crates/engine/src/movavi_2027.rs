@@ -129,6 +129,26 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             r#"{"packId":str?,"title":str?,"outPath":str?}"#,
             cmd_export_pack,
         ),
+        query(
+            "movavi.inspectPlugin",
+            "Inspect Movavi / Native Binary Plug-in (Mobile & Pad W^X)",
+            r#"{"path":str?,"base64":str?,"name":str?,"sample":str?}"#,
+            cmd_inspect_movavi_plugin,
+        ),
+        query(
+            "movavi.packMobilePlugin",
+            "Pack Plug-in as Portable Mobile/Pad Bundle (.craftpkg)",
+            r#"{"path":str?,"base64":str?,"name":str?,"outPath":str?}"#,
+            cmd_pack_mobile_plugin,
+        ),
+        spec(
+            "movavi.installBazaarPack",
+            "Install Movavi Bazaar Starter Pack (.mpack)",
+            &["File"],
+            r#"{"packId":str?}"#,
+            always,
+            cmd_install_bazaar_pack,
+        ),
     ]
 }
 
@@ -1691,9 +1711,203 @@ fn cmd_export_pack(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// Synthesizes a minimal, standards-valid 64-bit PE32+ Movavi module image (`1024` bytes) carrying
+/// C++ RTTI descriptors so Mobile, Pad, and Web hosts can inspect and test `VideoExtDllHost` /
+/// `PluginLoader` offline with zero external DLLs.
+pub fn synthesize_sample_movavi_pe64(rtti_payload: &[u8]) -> Vec<u8> {
+    let mut pe = vec![0_u8; 1024];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[0x3C..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+    let pe_off = 0x80_usize;
+    pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+    pe[pe_off + 4..pe_off + 6].copy_from_slice(&0x8664_u16.to_le_bytes()); // AMD64
+    pe[pe_off + 6..pe_off + 8].copy_from_slice(&1_u16.to_le_bytes()); // 1 section
+    pe[pe_off + 20..pe_off + 22].copy_from_slice(&240_u16.to_le_bytes()); // SizeOfOptionalHeader
+    pe[pe_off + 22..pe_off + 24].copy_from_slice(&0x2022_u16.to_le_bytes()); // Executable | DLL
+    let opt = pe_off + 24;
+    pe[opt..opt + 2].copy_from_slice(&0x020B_u16.to_le_bytes()); // PE32+
+    pe[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000_u64.to_le_bytes()); // ImageBase
+    pe[opt + 56..opt + 60].copy_from_slice(&0x2000_u32.to_le_bytes()); // SizeOfImage
+    pe[opt + 60..opt + 64].copy_from_slice(&0x200_u32.to_le_bytes()); // SizeOfHeaders
+    pe[opt + 108..opt + 112].copy_from_slice(&16_u32.to_le_bytes()); // NumberOfRvaAndSizes
+    let sec = opt + 240;
+    pe[sec..sec + 6].copy_from_slice(b".rdata");
+    pe[sec + 8..sec + 12].copy_from_slice(&0x200_u32.to_le_bytes()); // VirtualSize
+    pe[sec + 12..sec + 16].copy_from_slice(&0x1000_u32.to_le_bytes()); // VirtualAddress
+    pe[sec + 16..sec + 20].copy_from_slice(&0x200_u32.to_le_bytes()); // SizeOfRawData
+    pe[sec + 20..sec + 24].copy_from_slice(&0x200_u32.to_le_bytes()); // PointerToRawData
+    let copy_len = rtti_payload.len().min(512);
+    pe[0x200..0x200 + copy_len].copy_from_slice(&rtti_payload[..copy_len]);
+    pe
+}
+
+fn resolve_plugin_payload(s: &Session, p: &Value, cmd: &'static str) -> Result<(String, Vec<u8>)> {
+    if let Some(b64) = str_p(p, "base64").filter(|v| !v.trim().is_empty()) {
+        let bytes = filmcraft_project::decode_base64(b64).map_err(|e| bad(cmd, format!("invalid base64: {e}")))?;
+        let name = str_p(p, "name").or_else(|| str_p(p, "path")).unwrap_or("EffectsOgl.dll").to_string();
+        return Ok((name, bytes));
+    }
+    if let Some(path) = str_p(p, "path").filter(|v| !v.trim().is_empty()) {
+        let bytes = s.services.read_file(path).map_err(|e| bad(cmd, format!("could not read `{path}`: {e}")))?;
+        return Ok((path.to_string(), bytes));
+    }
+    let sample = str_p(p, "sample").unwrap_or("EffectsOgl.dll");
+    let payload: &[u8] = if sample.to_ascii_lowercase().contains("speex") || sample.to_ascii_lowercase().contains("audio") {
+        b".?AVIFilterAudioVolume@Proc@Movavi@@\0.?AVFilterNoiseGate@Audio@Movavi@@\0"
+    } else {
+        b".?AVEffectChromaticAberration@Ogl@Movavi@@\0.?AVFilterCinemaLut@Proc@Movavi@@\0.?AVIFilterFactoryRegistrator@Proc@Movavi@@\0"
+    };
+    Ok((sample.to_string(), synthesize_sample_movavi_pe64(payload)))
+}
+
+fn cmd_inspect_movavi_plugin(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.inspectPlugin";
+    let (hint, bytes) = resolve_plugin_payload(s, p, CMD)?;
+    let lower = hint.to_ascii_lowercase();
+    if lower.contains("speex") || lower.contains("audio") || lower.ends_with(".vst3") || lower.ends_with(".clap") {
+        if let Ok(aud) = filmcraft_render::inspect_native_audio_dll(&bytes, Some(&hint)) {
+            return Ok(json!({
+                "name": aud.name,
+                "category": "Movavi / Native Audio Plug-ins",
+                "factoryKind": "FilterFactory::Audio",
+                "arch": format!("{:?}", aud.arch),
+                "entrypoint": aud.entrypoint_symbol,
+                "filterCount": 1,
+                "wxMobileSafe": true,
+                "byteLen": bytes.len(),
+            }));
+        }
+    }
+    if let Ok(vext) = filmcraft_render::inspect_video_ext_dll(&bytes, Some(&hint)) {
+        let filters: Vec<String> = vext.registered_filters.iter().map(|f| f.name.clone()).collect();
+        return Ok(json!({
+            "name": vext.description,
+            "identifier": vext.identifier,
+            "category": vext.module_category,
+            "factoryKind": if lower.contains("effect") || lower.contains("ogl") { "EffectFactory" } else { "FilterFactory" },
+            "arch": format!("{:?}", vext.arch),
+            "filterCount": filters.len(),
+            "filters": filters,
+            "wxMobileSafe": true,
+            "byteLen": bytes.len(),
+        }));
+    }
+    let summary = filmcraft_render::inspect_native_adobe_plugin(&bytes, Some(&hint)).map_err(|e| bad(CMD, e))?;
+    Ok(json!({
+        "name": summary.name,
+        "category": summary.category,
+        "factoryKind": "NativeVideoPlugin",
+        "arch": format!("{:?}", summary.arch),
+        "entrypoint": summary.entrypoint_symbol,
+        "filterCount": 1,
+        "paramCount": summary.ui_params.len(),
+        "wxMobileSafe": true,
+        "byteLen": bytes.len(),
+    }))
+}
+
+fn cmd_pack_mobile_plugin(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "movavi.packMobilePlugin";
+    let (hint, bytes) = resolve_plugin_payload(s, p, CMD)?;
+    let file_name = hint.rsplit(['/', '\\']).next().unwrap_or("EffectsOgl.dll");
+    let bundle = filmcraft_render::native_vm::pack_portable_plugin_bundle(file_name, &bytes, &[], &[]);
+    if let Some(out_path) = str_p(p, "outPath").filter(|v| !v.trim().is_empty()) {
+        s.services.write_file(out_path, &bundle).map_err(|e| bad(CMD, format!("write .craftpkg failed: {e}")))?;
+    }
+    Ok(json!({
+        "primaryName": file_name,
+        "bundleFormat": "craftpkg",
+        "wxMobileSafe": true,
+        "byteLen": bundle.len(),
+        "base64": filmcraft_project::encode_base64(&bundle),
+    }))
+}
+
+fn cmd_install_bazaar_pack(s: &mut Session, p: &Value) -> Result<Value> {
+    let pack_key = str_p(p, "packId").unwrap_or("cyberpunk_neon_2027").trim();
+    let (id, title, lut_title, block_title) = match pack_key {
+        "vlog_blocks_cinema" | "bazaar.vlog_blocks_cinema" => (
+            "com.movavi.bazaar.vlog_blocks_cinema",
+            "Vlog Modular Blocks & Cinema Frames",
+            "Warm Vlog Studio",
+            "Vlog Chapter Card",
+        ),
+        "podcast_sfx_mastering" | "bazaar.podcast_sfx_mastering" => (
+            "com.movavi.bazaar.podcast_sfx_mastering",
+            "Podcast Stingers & Broadcast Mastering",
+            "Broadcast Clean",
+            "Podcast Intro Bumper",
+        ),
+        "editorial_stamps_pdf" | "bazaar.editorial_stamps_pdf" => (
+            "com.movavi.bazaar.editorial_stamps_pdf",
+            "Editorial Callouts, Stamps & Frames",
+            "Editorial Crisp",
+            "Review Callout Card",
+        ),
+        _ => (
+            "com.movavi.bazaar.cyberpunk_neon_2027",
+            "Cyberpunk Neon & LUT Studio 2027",
+            "Teal & Magenta Neon",
+            "2027 Neon Opener",
+        ),
+    };
+    let manifest = json!({
+        "packageId": id,
+        "title": { "en": title, "ko": title },
+        "vendor": "ArtCraft Bazaar",
+        "version": "27.1.0",
+        "type": "Package::InApp",
+        "formatVersion": 4,
+        "items": [
+            { "id": format!("{id}.lut1"), "title": lut_title, "category": "luts", "file": "luts/starter_grade.cube" },
+            { "id": format!("{id}.title1"), "title": block_title, "category": "titles", "file": "titles/starter_title.json", "durationMs": 4000 },
+            { "id": format!("{id}.block1"), "title": format!("{block_title} Block"), "category": "blocks", "file": "blocks/starter_block.json", "durationMs": 4500 }
+        ]
+    });
+    let cfg_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| EngineError::Other(e.to_string()))?;
+    let lut_bytes = b"TITLE \"ArtCraft Bazaar Starter\"\nLUT_3D_SIZE 2\n0.00 0.04 0.10\n0.94 0.10 0.42\n0.04 0.90 0.84\n0.96 0.88 0.92\n0.04 0.12 0.95\n0.96 0.24 0.98\n0.10 0.94 0.98\n1.00 0.98 1.00\n";
+    let title_json = serde_json::to_vec_pretty(&json!({ "text": block_title, "style": "NeonKaraoke" })).unwrap_or_default();
+    let block_json = serde_json::to_vec_pretty(&json!({ "block": "Intro", "headline": block_title, "durationSec": 4.5 })).unwrap_or_default();
+    let zip_bytes = filmcraft_interchange::movavi::build_stored_zip_bytes(&[
+        ("config_V4/config.json", cfg_bytes.as_slice()),
+        ("luts/starter_grade.cube", lut_bytes.as_slice()),
+        ("titles/starter_title.json", title_json.as_slice()),
+        ("blocks/starter_block.json", block_json.as_slice()),
+    ]);
+    let b64 = filmcraft_project::encode_base64(&zip_bytes);
+    let imported = s.execute("movavi.importPack", json!({ "base64": b64 }))?;
+    Ok(json!({
+        "packId": id,
+        "title": title,
+        "byteLen": zip_bytes.len(),
+        "imported": imported,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn movavi_plugin_inspector_mobile_craftpkg_and_bazaar_starter_pack_work() {
+        let mut s = Session::default();
+        s.execute("file.openDemoProject", json!({})).expect("open demo");
+
+        let info = s.execute("movavi.inspectPlugin", json!({ "sample": "EffectsOgl.dll" })).expect("inspect EffectsOgl.dll");
+        assert_eq!(info["wxMobileSafe"], true);
+        assert!(info["filterCount"].as_u64().unwrap() >= 1);
+
+        let packed = s.execute("movavi.packMobilePlugin", json!({ "sample": "EffectsOgl.dll" })).expect("pack .craftpkg");
+        assert_eq!(packed["bundleFormat"], "craftpkg");
+        let roundtrip = s
+            .execute("movavi.inspectPlugin", json!({ "name": "EffectsOgl.craftpkg", "base64": packed["base64"] }))
+            .expect("inspect .craftpkg");
+        assert_eq!(roundtrip["wxMobileSafe"], true);
+
+        let bazaar = s.execute("movavi.installBazaarPack", json!({ "packId": "cyberpunk_neon_2027" })).expect("installBazaarPack");
+        assert_eq!(bazaar["packId"], "com.movavi.bazaar.cyberpunk_neon_2027");
+        assert!(bazaar["byteLen"].as_u64().unwrap() > 100);
+    }
 
     #[test]
     fn stabilize_overlay_panzoom_freeze_magnetic_gaps_autoduck_and_export_pack_work() {

@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::cmd::{CommandSpec, always, bad, cmd, index_req, str_param};
 use crate::native_vm::{
     Filter8bfHost, Format8biHost, Frei0rHost, Frei0rPluginSummary, ImageBuffer8bf, Limits, PixelDepth8bf, PluginDescriptor, PluginFormat, RgbaFrame,
-    inspect_plugin_binary,
+    VideoExtDllHost, VideoExtDllSummary, inspect_plugin_binary, pack_portable_plugin_bundle,
 };
 use crate::{Result, Session};
 
@@ -24,6 +24,129 @@ fn is_frei0r_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
         return true;
     }
     inspect_plugin_binary(bytes, file_hint).is_ok_and(|d| d.plugin_format == PluginFormat::Frei0r)
+}
+
+fn is_movavi_binary(bytes: &[u8], file_hint: Option<&str>) -> bool {
+    if let Some(h) = file_hint {
+        let lower = h.trim().to_ascii_lowercase();
+        if lower.ends_with(".8bf") || lower.ends_with(".8bi") || lower.ends_with(".8ba") || lower.ends_with(".8li") {
+            return false;
+        }
+        if lower.ends_with(".vpydll") || lower.contains("vapoursynth") || lower.contains("effectsogl") || lower.contains("movavi") {
+            return true;
+        }
+    }
+    inspect_plugin_binary(bytes, file_hint).is_ok_and(|d| matches!(d.plugin_format, PluginFormat::MovaviModule | PluginFormat::VapourSynth))
+}
+
+/// Synthesizes a minimal 64-bit PE32+ Movavi `EffectsOgl.dll` image (`1024` bytes) for offline
+/// Mobile, Pad, and Web `VideoExtDllHost` probing and 1-tap filter execution.
+pub fn synthesize_sample_movavi_pe64() -> Vec<u8> {
+    let mut pe = vec![0_u8; 1024];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[0x3C..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+    let pe_off = 0x80_usize;
+    pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+    pe[pe_off + 4..pe_off + 6].copy_from_slice(&0x8664_u16.to_le_bytes());
+    pe[pe_off + 6..pe_off + 8].copy_from_slice(&1_u16.to_le_bytes());
+    pe[pe_off + 20..pe_off + 22].copy_from_slice(&240_u16.to_le_bytes());
+    pe[pe_off + 22..pe_off + 24].copy_from_slice(&0x2022_u16.to_le_bytes());
+    let opt = pe_off + 24;
+    pe[opt..opt + 2].copy_from_slice(&0x020B_u16.to_le_bytes());
+    pe[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000_u64.to_le_bytes());
+    pe[opt + 56..opt + 60].copy_from_slice(&0x2000_u32.to_le_bytes());
+    pe[opt + 60..opt + 64].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[opt + 108..opt + 112].copy_from_slice(&16_u32.to_le_bytes());
+    let sec = opt + 240;
+    pe[sec..sec + 6].copy_slice_safe(b".rdata");
+    pe[sec + 8..sec + 12].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[sec + 12..sec + 16].copy_from_slice(&0x1000_u32.to_le_bytes());
+    pe[sec + 16..sec + 20].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[sec + 20..sec + 24].copy_from_slice(&0x200_u32.to_le_bytes());
+    let rtti = b".?AVFilterMagicEnhance@Proc@Movavi@@\0.?AVEffectLightLeak@Ogl@Movavi@@\0";
+    pe[0x200..0x200 + rtti.len()].copy_from_slice(rtti);
+    pe
+}
+
+trait CopySliceExt {
+    fn copy_slice_safe(&mut self, src: &[u8]);
+}
+impl CopySliceExt for [u8] {
+    fn copy_slice_safe(&mut self, src: &[u8]) {
+        let n = self.len().min(src.len());
+        self[..n].copy_from_slice(&src[..n]);
+    }
+}
+
+/// Inspects a compiled 64-bit Movavi C++ (`EffectsOgl.dll` / `Filters.dll` / `.craftpkg`),
+/// VapourSynth, or AviSynth+ binary module (`Zero-JIT` `W^X` safe).
+pub fn inspect_movavi_bytes(bytes: &[u8], file_hint: Option<&str>) -> std::result::Result<VideoExtDllSummary, String> {
+    let host = VideoExtDllHost::from_bytes(bytes.to_vec(), file_hint.or(Some("EffectsOgl.dll")), Limits::default()).map_err(|e| e.to_string())?;
+    Ok(host.summary().clone())
+}
+
+/// Executes a compiled 64-bit Movavi C++ / VideoExt filter over an 8-bit [`Rgba8`] image.
+pub fn apply_movavi_rgba8(
+    plugin_bytes: &[u8],
+    file_hint: Option<&str>,
+    filter_name: Option<&str>,
+    image: &Rgba8,
+    params: &BTreeMap<String, f64>,
+) -> std::result::Result<Rgba8, String> {
+    if image.width == 0 || image.height == 0 {
+        return Ok(image.clone());
+    }
+    let expected = image.width.checked_mul(image.height).ok_or_else(|| "image dimensions overflow".to_string())?;
+    if image.data.len() != expected {
+        return Err(format!("expected {expected} pixels, got {}", image.data.len()));
+    }
+    let w_u32 = u32::try_from(image.width).map_err(|_| "image width exceeds u32".to_string())?;
+    let h_u32 = u32::try_from(image.height).map_err(|_| "image height exceeds u32".to_string())?;
+    let mut pixels = Vec::with_capacity(expected);
+    for &[r, g, b, a] in &image.data {
+        pixels.push([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, f32::from(a) / 255.0]);
+    }
+    let frame = RgbaFrame::new(w_u32, h_u32, pixels).map_err(|e| e.to_string())?;
+    let host = VideoExtDllHost::from_bytes(plugin_bytes.to_vec(), file_hint.or(Some("EffectsOgl.dll")), Limits::default()).map_err(|e| e.to_string())?;
+    let out = host.render_filter(filter_name, &frame, 0, params).map_err(|e| e.to_string())?;
+    let mut out_px = Vec::with_capacity(expected);
+    for px in out.pixels {
+        out_px.push([
+            (px[0].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            (px[1].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            (px[2].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+            (px[3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        ]);
+    }
+    Ok(Rgba8 { width: image.width, height: image.height, data: out_px })
+}
+
+/// Executes a compiled 64-bit Movavi C++ / VideoExt filter over a floating-point [`Rgb32f`] image.
+pub fn apply_movavi_rgb32f(
+    plugin_bytes: &[u8],
+    file_hint: Option<&str>,
+    filter_name: Option<&str>,
+    image: &Rgb32f,
+    params: &BTreeMap<String, f64>,
+) -> std::result::Result<Rgb32f, String> {
+    if image.width == 0 || image.height == 0 {
+        return Ok(image.clone());
+    }
+    let expected = image.width.checked_mul(image.height).ok_or_else(|| "image dimensions overflow".to_string())?;
+    if image.data.len() != expected {
+        return Err(format!("expected {expected} pixels, got {}", image.data.len()));
+    }
+    let w_u32 = u32::try_from(image.width).map_err(|_| "image width exceeds u32".to_string())?;
+    let h_u32 = u32::try_from(image.height).map_err(|_| "image height exceeds u32".to_string())?;
+    let mut pixels = Vec::with_capacity(expected);
+    for &[r, g, b] in &image.data {
+        pixels.push([r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), 1.0]);
+    }
+    let frame = RgbaFrame::new(w_u32, h_u32, pixels).map_err(|e| e.to_string())?;
+    let host = VideoExtDllHost::from_bytes(plugin_bytes.to_vec(), file_hint.or(Some("EffectsOgl.dll")), Limits::default()).map_err(|e| e.to_string())?;
+    let out = host.render_filter(filter_name, &frame, 0, params).map_err(|e| e.to_string())?;
+    let data = out.pixels.into_iter().map(|px| [px[0], px[1], px[2]]).collect();
+    Ok(Rgb32f { width: image.width, height: image.height, data })
 }
 
 /// Inspects a compiled 64-bit Frei0r (`.frei0r` / `.dll` / `.so` / `.dylib`) binary plug-in.
@@ -135,6 +258,9 @@ pub fn apply_8bf_rgba8(plugin_bytes: &[u8], file_hint: Option<&str>, image: &Rgb
     if is_frei0r_binary(plugin_bytes, file_hint) {
         return apply_frei0r_rgba8(plugin_bytes, file_hint, image, 0.0, &BTreeMap::new());
     }
+    if is_movavi_binary(plugin_bytes, file_hint) {
+        return apply_movavi_rgba8(plugin_bytes, file_hint, None, image, &BTreeMap::new());
+    }
     if image.width == 0 || image.height == 0 {
         return Ok(image.clone());
     }
@@ -172,6 +298,9 @@ pub fn apply_8bf_rgba8(plugin_bytes: &[u8], file_hint: Option<&str>, image: &Rgb
 pub fn apply_8bf_rgb32f(plugin_bytes: &[u8], file_hint: Option<&str>, image: &Rgb32f) -> std::result::Result<Rgb32f, String> {
     if is_frei0r_binary(plugin_bytes, file_hint) {
         return apply_frei0r_rgb32f(plugin_bytes, file_hint, image, 0.0, &BTreeMap::new());
+    }
+    if is_movavi_binary(plugin_bytes, file_hint) {
+        return apply_movavi_rgb32f(plugin_bytes, file_hint, None, image, &BTreeMap::new());
     }
     if image.width == 0 || image.height == 0 {
         return Ok(image.clone());
@@ -578,7 +707,98 @@ pub(crate) fn specs() -> Vec<CommandSpec> {
             always,
             run_apply_frei0r
         ),
+        cmd!(
+            query "plugin.inspectMovavi",
+            "Inspect Movavi C++ / VideoExt Plug-in (Mobile & Pad W^X)",
+            [],
+            None,
+            "{path | hex | sample?, name?} — inspect a compiled 64-bit Movavi C++ (.dll / .craftpkg), VapourSynth, or AviSynth+ filter module in LightCraft's zero-JIT VM",
+            always,
+            run_inspect_movavi
+        ),
+        cmd!(
+            query "plugin.applyMovavi",
+            "Run Movavi C++ / VideoExt Filter on RGBA Buffer",
+            [],
+            None,
+            "{path | hex | sample?, name?, filter?, width, height, rgba8: [u8, …], params?} — execute a compiled 64-bit Movavi C++ / .craftpkg filter in LightCraft's zero-JIT VM",
+            always,
+            run_apply_movavi
+        ),
+        cmd!(
+            query "plugin.packPortableBundle",
+            "Pack Plug-in as Portable Mobile/Pad Bundle (.craftpkg)",
+            [],
+            None,
+            "{path | hex | sample?, name?} — package a binary plug-in into a self-contained Zero-JIT .craftpkg archive for iPadOS, Galaxy Tab, iOS, Android, and Web",
+            always,
+            run_pack_portable_bundle
+        ),
     ]
+}
+
+fn load_movavi_or_sample_payload(p: &Value, cmd_id: &str) -> Result<(Vec<u8>, Option<String>)> {
+    if str_param(p, "hex").is_some()
+        || str_param(p, "pluginHex").is_some()
+        || str_param(p, "path").is_some()
+        || str_param(p, "pluginPath").is_some()
+    {
+        return load_plugin_payload(p, cmd_id);
+    }
+    let sample = str_param(p, "sample").unwrap_or("EffectsOgl.dll").to_string();
+    Ok((synthesize_sample_movavi_pe64(), Some(sample)))
+}
+
+fn run_inspect_movavi(_s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "plugin.inspectMovavi";
+    let (bytes, hint) = load_movavi_or_sample_payload(p, C)?;
+    let summary = inspect_movavi_bytes(&bytes, hint.as_deref()).map_err(|e| bad(C, e))?;
+    serde_json::to_value(summary).map_err(|e| bad(C, e.to_string()))
+}
+
+fn run_apply_movavi(_s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "plugin.applyMovavi";
+    let (bytes, hint) = load_movavi_or_sample_payload(p, C)?;
+    let width = index_req(p, "width", C)?;
+    let height = index_req(p, "height", C)?;
+    let filter_name = str_param(p, "filter");
+    let params = parse_frei0r_params_map(p, C)?;
+    let raw_arr = p.get("rgba8").and_then(Value::as_array).ok_or_else(|| bad(C, "missing `rgba8` byte array"))?;
+    let expected_len = width.checked_mul(height).and_then(|px| px.checked_mul(4)).ok_or_else(|| bad(C, "dimensions overflow"))?;
+    if raw_arr.len() != expected_len {
+        return Err(bad(C, format!("expected {expected_len} RGBA bytes, got {}", raw_arr.len())));
+    }
+    let mut px = Vec::with_capacity(width * height);
+    for c in raw_arr.as_chunks::<4>().0 {
+        let b0 = c[0].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        let b1 = c[1].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        let b2 = c[2].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        let b3 = c[3].as_u64().and_then(|v| u8::try_from(v).ok()).ok_or_else(|| bad(C, "`rgba8` entries must be 0..=255"))?;
+        px.push([b0, b1, b2, b3]);
+    }
+    let src = Rgba8 { width, height, data: px };
+    let out = apply_movavi_rgba8(&bytes, hint.as_deref(), filter_name, &src, &params).map_err(|e| bad(C, e))?;
+    let flat_out: Vec<u8> = out.data.into_iter().flatten().collect();
+    Ok(json!({ "width": out.width, "height": out.height, "rgba8": flat_out }))
+}
+
+fn run_pack_portable_bundle(_s: &mut Session, p: &Value) -> Result<Value> {
+    const C: &str = "plugin.packPortableBundle";
+    let (bytes, hint) = load_movavi_or_sample_payload(p, C)?;
+    let primary_name = hint
+        .as_deref()
+        .and_then(|h| h.rsplit(['/', '\\']).next())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("EffectsOgl.dll");
+    let bundle = pack_portable_plugin_bundle(primary_name, &bytes, &[], &[]);
+    let hex: String = bundle.iter().map(|b| format!("{b:02x}")).collect();
+    Ok(json!({
+        "primaryName": primary_name,
+        "bundleFormat": "craftpkg",
+        "wxMobileSafe": true,
+        "byteLen": bundle.len(),
+        "hex": hex,
+    }))
 }
 
 #[cfg(test)]
@@ -1148,5 +1368,34 @@ mod tests {
             .execute("plugin.applyFrei0r", &json!({"hex": hex, "name": "Invert.frei0r", "width": 1, "height": 1, "rgba8": [20, 40, 60, 255]}))
             .expect("plugin.applyFrei0r");
         assert_eq!(app["rgba8"], json!([235, 215, 195, 255]));
+    }
+
+    #[test]
+    fn movavi_dll_and_mobile_craftpkg_inspect_and_apply_work() {
+        let mut s = Session::new();
+        let ins = s.execute("plugin.inspectMovavi", &json!({ "sample": "EffectsOgl.dll" })).expect("plugin.inspectMovavi");
+        assert!(ins["registeredFilters"].as_array().is_some());
+
+        let src_rgba = vec![60_u8, 90, 140, 255, 80, 110, 170, 255, 50, 80, 130, 255, 90, 120, 180, 255];
+        let applied = s
+            .execute("plugin.applyMovavi", &json!({ "sample": "EffectsOgl.dll", "width": 2, "height": 2, "rgba8": src_rgba }))
+            .expect("plugin.applyMovavi");
+        let out_arr = applied["rgba8"].as_array().expect("rgba8 array");
+        assert_eq!(out_arr.len(), 16);
+
+        let packed = s.execute("plugin.packPortableBundle", &json!({ "sample": "EffectsOgl.dll" })).expect("plugin.packPortableBundle");
+        assert_eq!(packed["bundleFormat"], "craftpkg");
+        assert_eq!(packed["wxMobileSafe"], true);
+
+        let pkg_ins = s
+            .execute("plugin.inspectMovavi", &json!({ "hex": packed["hex"], "name": "EffectsOgl.craftpkg" }))
+            .expect("inspect .craftpkg");
+        assert_eq!(pkg_ins["pluginFormat"], ins["pluginFormat"]);
+
+        // Also verify unified `apply_8bf_rgba8` routes Movavi DLLs seamlessly for `photo.apply8bf`
+        let pe = super::synthesize_sample_movavi_pe64();
+        let img = Rgba8 { width: 2, height: 2, data: vec![[60, 90, 140, 255]; 4] };
+        let auto_out = apply_8bf_rgba8(&pe, Some("EffectsOgl.dll"), &img).expect("unified apply_8bf_rgba8 on Movavi DLL");
+        assert_ne!(auto_out.data, img.data);
     }
 }

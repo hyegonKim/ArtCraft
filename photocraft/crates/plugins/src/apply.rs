@@ -8,7 +8,7 @@ use photocraft_raster::Surface;
 use serde_json::{Map, Value, json};
 
 use crate::manifest::Area;
-use crate::native_vm::{Filter8bfHost, Frei0rHost, ImageBuffer8bf, PixelDepth8bf, RgbaFrame};
+use crate::native_vm::{Filter8bfHost, Frei0rHost, ImageBuffer8bf, PixelDepth8bf, RgbaFrame, VideoExtDllHost};
 use crate::runtime::{Deadline, Plugin, native_err};
 use crate::{Error, Result};
 
@@ -168,6 +168,9 @@ impl Plugin {
         if let Some((host, param_map)) = self.native_frei0r() {
             return self.apply_native_frei0r(host, param_map, surface, area, extent, selection, &resolved);
         }
+        if let Some(host) = self.native_movavi_host() {
+            return self.apply_native_movavi(host, surface, area, extent, selection, &resolved);
+        }
         let fmt = surface.format();
         let n = fmt.channels();
         let ov = self.manifest().overlap as i32;
@@ -314,6 +317,53 @@ impl Plugin {
         Ok(blend_native_region(surface, area, &orig, &filtered, selection))
     }
 
+    fn apply_native_movavi(
+        &self,
+        host: &VideoExtDllHost,
+        surface: &Surface,
+        area: Rect,
+        extent: Rect,
+        selection: Option<&Surface>,
+        resolved: &Map<String, Value>,
+    ) -> Result<Surface> {
+        let deadline = Deadline::new(self.limits());
+        deadline.check()?;
+        let n = surface.format().channels();
+        let (w, h) = (area.width(), area.height());
+        let pixels = (w as usize).checked_mul(h as usize).ok_or_else(|| Error::Limit("memory budget (image dimensions overflow)".into()))?;
+        let staging_bytes = pixels.checked_mul(8).ok_or_else(|| Error::Limit("memory budget (staging buffer overflow)".into()))?;
+        if staging_bytes > self.limits().max_memory_bytes / 2 {
+            return Err(Error::Limit("memory budget (image does not fit in the plug-in's memory)".into()));
+        }
+
+        let orig = read_clamped(surface, area, extent);
+        let rgba_in = pack_rgba_for_8bf(&orig, n, pixels);
+        let frame_pixels: Vec<[f32; 4]> = rgba_in.as_chunks::<4>().0.to_vec();
+        let in_frame = RgbaFrame::new(w, h, frame_pixels).map_err(native_err)?;
+
+        let filter_choice = resolved.get("filter").and_then(Value::as_str);
+        let mut vm_params = BTreeMap::new();
+        for (k, v) in resolved {
+            if let Some(num) = v.as_f64().filter(|x| x.is_finite()) {
+                vm_params.insert(k.clone(), num);
+            } else if let Some(b) = v.as_bool() {
+                vm_params.insert(k.clone(), if b { 1.0 } else { 0.0 });
+            }
+        }
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            host.render_filter(filter_choice, &in_frame, 0, &vm_params)
+        }));
+        let out_frame = run.map_err(|_| Error::Trap("the runtime panicked".into()))?.map_err(native_err)?;
+        deadline.check()?;
+
+        let mut flat_rgba = Vec::with_capacity(pixels * 4);
+        for px in out_frame.pixels {
+            flat_rgba.extend_from_slice(&px);
+        }
+        let filtered = unpack_rgba_from_8bf(&flat_rgba, &orig, n, pixels);
+        Ok(blend_native_region(surface, area, &orig, &filtered, selection))
+    }
+
     fn run_band(&self, c: &BandCtx, band: Rect, deadline: &Deadline) -> Result<Vec<f32>> {
         let n = c.fmt.channels();
         let input = band.inflate(c.ov);
@@ -431,4 +481,62 @@ struct BandCtx<'a> {
     fmt: PixelFormat,
     ov: i32,
     params: Value,
+}
+
+#[cfg(test)]
+mod movavi_tests {
+    use super::*;
+    use crate::runtime::Limits;
+
+    fn build_sample_movavi_pe64() -> Vec<u8> {
+        let mut pe = vec![0_u8; 1024];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3C..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        let pe_off = 0x80_usize;
+        pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+        pe[pe_off + 4..pe_off + 6].copy_from_slice(&0x8664_u16.to_le_bytes());
+        pe[pe_off + 6..pe_off + 8].copy_from_slice(&1_u16.to_le_bytes());
+        pe[pe_off + 20..pe_off + 22].copy_from_slice(&240_u16.to_le_bytes());
+        pe[pe_off + 22..pe_off + 24].copy_from_slice(&0x2022_u16.to_le_bytes());
+        let opt = pe_off + 24;
+        pe[opt..opt + 2].copy_from_slice(&0x020B_u16.to_le_bytes());
+        pe[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000_u64.to_le_bytes());
+        pe[opt + 56..opt + 60].copy_from_slice(&0x2000_u32.to_le_bytes());
+        pe[opt + 60..opt + 64].copy_from_slice(&0x200_u32.to_le_bytes());
+        pe[opt + 108..opt + 112].copy_from_slice(&16_u32.to_le_bytes());
+        let sec = opt + 240;
+        pe[sec..sec + 6].copy_from_slice(b".rdata");
+        pe[sec + 8..sec + 12].copy_from_slice(&0x200_u32.to_le_bytes());
+        pe[sec + 12..sec + 16].copy_from_slice(&0x1000_u32.to_le_bytes());
+        pe[sec + 16..sec + 20].copy_from_slice(&0x200_u32.to_le_bytes());
+        pe[sec + 20..sec + 24].copy_from_slice(&0x200_u32.to_le_bytes());
+        let rtti = b".?AVFilterMagicEnhance@Proc@Movavi@@\0.?AVEffectLightLeak@Ogl@Movavi@@\0";
+        pe[0x200..0x200 + rtti.len()].copy_from_slice(rtti);
+        pe
+    }
+
+    #[test]
+    fn loads_and_executes_movavi_dll_and_mobile_craftpkg_on_photocraft_surface() {
+        let pe = build_sample_movavi_pe64();
+        let plugin = Plugin::load_with_hint(&pe, Some("EffectsOgl.dll"), Limits::default()).expect("load Movavi EffectsOgl.dll");
+        assert!(plugin.is_native_movavi());
+        assert!(plugin.manifest().id.starts_with("movavi."));
+
+        let canvas = Rect::new(0, 0, 8, 8);
+        let mut surface = Surface::new(PixelFormat::RGBA8);
+        let src_px = vec![0.35_f32; 8 * 8 * 4];
+        surface.write_region(canvas, &src_px);
+
+        let out = plugin.apply(&surface, canvas, None, &json!({ "strength": 1.0 })).expect("apply Movavi plugin");
+        let out_px = out.read_region(canvas);
+        assert_eq!(out_px.len(), 8 * 8 * 4);
+        assert_ne!(out_px, src_px, "Movavi filter should transform surface pixels");
+
+        // Also verify portable Mobile/Pad `.craftpkg` bundle loading & execution
+        let craftpkg = crate::native_vm::pack_portable_plugin_bundle("EffectsOgl.dll", &pe, &[], &[]);
+        let pkg_plugin = Plugin::load_with_hint(&craftpkg, Some("EffectsOgl.craftpkg"), Limits::default()).expect("load .craftpkg");
+        assert!(pkg_plugin.is_native_movavi());
+        let pkg_out = pkg_plugin.apply(&surface, canvas, None, &json!({ "strength": 1.0 })).expect("apply .craftpkg");
+        assert_eq!(pkg_out.read_region(canvas), out_px);
+    }
 }

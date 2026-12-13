@@ -136,6 +136,10 @@ pub struct MovaviUiState {
     pub sky_preset: String,
     /// Active Movavi Frame border preset (`"polaroid"`, `"filmstrip35mm"`, `"vintagePostcard"`, `"cleanMatte"`, `"softVignette"`).
     pub frame_preset: String,
+    /// Cross-platform Pad (`iPadOS` / `Galaxy Tab`) & Mobile Phone touch density preference.
+    pub tablet_mode: craft_tablet_host::TabletModePref,
+    /// Whether the floating Movavi Photo & Plug-in Touch Studio sheet/window is open.
+    pub studio_open: bool,
 }
 
 impl Default for MovaviUiState {
@@ -152,6 +156,8 @@ impl Default for MovaviUiState {
             mpack_path: String::new(),
             sky_preset: "sunset".into(),
             frame_preset: "polaroid".into(),
+            tablet_mode: craft_tablet_host::TabletModePref::Auto,
+            studio_open: false,
         }
     }
 }
@@ -422,9 +428,161 @@ fn show_batch_and_mpack_controls(
         ui.text_edit_singleline(&mut app.ui.movavi.mpack_path);
         if ui.button(tl!("Import .mpack")).clicked() {
             let path = app.ui.movavi.mpack_path.trim().to_string();
-            *pending_cmd = Some(("photo.importMovaviPack", json!({ "path": path })));
+            if path.is_empty() {
+                let hex = craft_tablet_host::encode_hex(&synthesize_photo_bazaar_mpack());
+                *pending_cmd = Some(("photo.importMovaviPack", json!({ "hex": hex })));
+            } else {
+                *pending_cmd = Some(("photo.importMovaviPack", json!({ "path": path })));
+            }
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Install Bazaar LUT Pack").clicked() {
+            let hex = craft_tablet_host::encode_hex(&synthesize_photo_bazaar_mpack());
+            *pending_cmd = Some(("photo.importMovaviPack", json!({ "hex": hex })));
+        }
+        if ui.button("Load Movavi Plug-in (W^X)").clicked() {
+            let pe = synthesize_photo_movavi_pe64();
+            let b64 = craft_tablet_host::encode_base64(&pe);
+            *pending_cmd = Some(("plugin.install", json!({ "data": b64, "name": "EffectsOgl.dll" })));
+        }
+        if ui.button("Touch Studio…").clicked() {
+            app.ui.movavi.studio_open = true;
+        }
+    });
+    ui.add_space(2.0);
+    let bar = craft_tablet_host::touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.ui.movavi.tablet_mode);
+    if bar.undo {
+        *pending_cmd = Some(("edit.undo", json!({})));
+    } else if bar.redo {
+        *pending_cmd = Some(("edit.redo", json!({})));
+    }
+}
+
+/// Synthesizes an offline Movavi Bazaar `.mpack` archive (`config_V4/config.json` + 3D `.cube` LUT)
+/// so Mobile, Pad, and Web users can install Movavi LUT packs with 1 tap and zero external files.
+pub fn synthesize_photo_bazaar_mpack() -> Vec<u8> {
+    let cfg = r#"{"packageId":"com.movavi.bazaar.photo_cinema_2027","title":{"en":"Bazaar Cinema LUT & Overlay Pack","ko":"바자르 시네마 LUT & 오버레이 팩"},"version":"27.1.0","vendor":"ArtCraft Bazaar","hosts":["PhotoCraft","LightCraft"],"categories":{"luts":1}}"#
+        .as_bytes();
+    let lut = b"TITLE \"Bazaar Teal Gold\"\nLUT_3D_SIZE 2\n0.00 0.04 0.10\n0.95 0.10 0.42\n0.04 0.90 0.84\n0.96 0.88 0.92\n0.04 0.12 0.95\n0.96 0.24 0.98\n0.10 0.94 0.98\n1.00 0.98 1.00\n";
+    let entries: &[(&str, &[u8])] = &[("config_V4/config.json", cfg), ("luts/bazaar_teal_gold.cube", lut)];
+    let mut out = Vec::new();
+    for &(name, data) in entries {
+        let nb = name.as_bytes();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(&0x0021_u16.to_le_bytes());
+        out.extend_from_slice(&0_u32.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.extend_from_slice(nb);
+        out.extend_from_slice(data);
+    }
+    out
+}
+
+fn synthesize_photo_movavi_pe64() -> Vec<u8> {
+    let mut pe = vec![0_u8; 1024];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[0x3C..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+    let pe_off = 0x80_usize;
+    pe[pe_off..pe_off + 4].copy_from_slice(b"PE\0\0");
+    pe[pe_off + 4..pe_off + 6].copy_from_slice(&0x8664_u16.to_le_bytes());
+    pe[pe_off + 6..pe_off + 8].copy_from_slice(&1_u16.to_le_bytes());
+    pe[pe_off + 20..pe_off + 22].copy_from_slice(&240_u16.to_le_bytes());
+    pe[pe_off + 22..pe_off + 24].copy_from_slice(&0x2022_u16.to_le_bytes());
+    let opt = pe_off + 24;
+    pe[opt..opt + 2].copy_from_slice(&0x020B_u16.to_le_bytes());
+    pe[opt + 24..opt + 32].copy_from_slice(&0x0000_0001_8000_0000_u64.to_le_bytes());
+    pe[opt + 56..opt + 60].copy_from_slice(&0x2000_u32.to_le_bytes());
+    pe[opt + 60..opt + 64].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[opt + 108..opt + 112].copy_from_slice(&16_u32.to_le_bytes());
+    let sec = opt + 240;
+    pe[sec..sec + 6].copy_from_slice(b".rdata");
+    pe[sec + 8..sec + 12].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[sec + 12..sec + 16].copy_from_slice(&0x1000_u32.to_le_bytes());
+    pe[sec + 16..sec + 20].copy_from_slice(&0x200_u32.to_le_bytes());
+    pe[sec + 20..sec + 24].copy_from_slice(&0x200_u32.to_le_bytes());
+    let rtti = b".?AVFilterMagicEnhance@Proc@Movavi@@\0.?AVEffectLightLeak@Ogl@Movavi@@\0";
+    pe[0x200..0x200 + rtti.len()].copy_from_slice(rtti);
+    pe
+}
+
+/// Ingests an in-memory `.mpack` or `.craftpkg`/`.dll`/`.8bf`/`.wasm` binary dropped on Mobile/Pad/Web.
+pub fn is_package_or_plugin_drop(file_name: &str, bytes: &[u8]) -> bool {
+    matches!(
+        craft_tablet_host::classify_mobile_payload(file_name, bytes),
+        craft_tablet_host::MobileDroppedPayloadKind::MovaviEffectsPack
+            | craft_tablet_host::MobileDroppedPayloadKind::PortablePluginPackage
+    )
+}
+
+pub fn ingest_mobile_bytes(app: &mut PhotocraftApp, file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    match craft_tablet_host::classify_mobile_payload(file_name, bytes) {
+        craft_tablet_host::MobileDroppedPayloadKind::MovaviEffectsPack => {
+            let hex = craft_tablet_host::encode_hex(bytes);
+            app.run("photo.importMovaviPack", json!({ "hex": hex })).map(|_| ())
+        }
+        craft_tablet_host::MobileDroppedPayloadKind::PortablePluginPackage => {
+            let b64 = craft_tablet_host::encode_base64(bytes);
+            app.run("plugin.install", json!({ "data": b64, "name": file_name })).map(|_| ())
+        }
+        other => Err(format!("not a package/plugin payload ({other:?})")),
+    }
+}
+
+/// Responsive floating **Movavi Photo & Plug-in Touch Studio** sheet/window (100% full desktop
+/// parity on Pad `iPadOS` / `Galaxy Tab`, safe-area touch sheet on Mobile Phone `< 600pt`).
+pub fn show_studio(app: &mut PhotocraftApp, ctx: &egui::Context) {
+    if !app.ui.movavi.studio_open {
+        return;
+    }
+    let mut open = app.ui.movavi.studio_open;
+    let mut pending_cmd: Option<(&'static str, serde_json::Value)> = None;
+    let base = egui::Window::new("Movavi Photo & Plug-in Touch Studio")
+        .id(egui::Id::unique("movavi_photo_touch_studio"))
+        .open(&mut open);
+    craft_tablet_host::configure_studio_window(base, ctx, &app.tablet_gestures, 440.0).show(ctx, |ui| {
+        let bar = craft_tablet_host::touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.ui.movavi.tablet_mode);
+        if bar.undo {
+            pending_cmd = Some(("edit.undo", json!({})));
+        } else if bar.redo {
+            pending_cmd = Some(("edit.redo", json!({})));
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for &(cmd, label) in MOVAVI_WORKFLOWS {
+                if ui.add_enabled(app.session.is_enabled(cmd), egui::Button::new(label)).clicked() {
+                    let p = build_workflow_params(&app.ui.movavi, cmd);
+                    pending_cmd = Some((cmd, p));
+                }
+            }
+        });
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if ui.button("Install Bazaar LUT Pack (.mpack)").clicked() {
+                let hex = craft_tablet_host::encode_hex(&synthesize_photo_bazaar_mpack());
+                pending_cmd = Some(("photo.importMovaviPack", json!({ "hex": hex })));
+            }
+            if ui.button("Install Movavi EffectsOgl Plug-in").clicked() {
+                let b64 = craft_tablet_host::encode_base64(&synthesize_photo_movavi_pe64());
+                pending_cmd = Some(("plugin.install", json!({ "data": b64, "name": "EffectsOgl.dll" })));
+            }
+        });
+        ui.weak("Touch UX: 2-Finger Tap = Undo · 3-Finger Tap = Redo · Pinch = Zoom · 3-Finger Swipe = Before/After Split · Long-Press = Open Studio");
+    });
+    app.ui.movavi.studio_open = open;
+    if let Some((cmd, params)) = pending_cmd
+        && let Err(e) = app.run(cmd, params)
+    {
+        app.ui.status = e;
+        app.ui.status_error = true;
+    }
 }
 
 #[cfg(test)]

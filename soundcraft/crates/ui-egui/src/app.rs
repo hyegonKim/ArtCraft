@@ -350,6 +350,7 @@ impl SoundApp {
         palette::show(self, &ctx);
         dialogs::show(self, &ctx);
         updates_ui::show(self, &ctx);
+        self.tablet_gestures.paint_gesture_hud(&ctx, ctx.input(|i| i.time));
         // The sampler's drop rects are current now, so route any captured drop in this pass.
         self.route_dropped_files();
         // The pass that actually received the injected events has already dispatched their widget
@@ -423,7 +424,41 @@ impl SoundApp {
                 craft_tablet_host::TabletGestureAction::Redo => {
                     let _ = self.run("edit.redo", json!({}));
                 }
-                _ => {}
+                craft_tablet_host::TabletGestureAction::PinchZoom { factor, center } => {
+                    let tl_x = self.edit_layout.timeline[0];
+                    let tl_w = self.edit_layout.timeline[2].max(64.0);
+                    let rel_x = center.map_or(tl_w * 0.5, |c| (c.x - tl_x).clamp(0.0, tl_w));
+                    let _ = self.engine.execute("view.zoom_by", &json!({ "factor": factor, "x": rel_x }));
+                }
+                craft_tablet_host::TabletGestureAction::TwoFingerPan { delta } => {
+                    if delta.x.abs() >= delta.y.abs() {
+                        let z = self.engine.session().edit.zoom;
+                        let want = (z.scroll as f64 - f64::from(delta.x) * z.samples_per_px).max(0.0);
+                        if want.is_finite() {
+                            let _ = self.engine.execute("view.scroll", &json!({ "to": soundcraft_time::to_samples(want) }));
+                        }
+                    } else {
+                        let tl_h = self.edit_layout.timeline[3].max(120.0);
+                        self.edit_layout.scroll_by(-delta.y, tl_h);
+                    }
+                }
+                craft_tablet_host::TabletGestureAction::LongPress { .. } => {
+                    self.ui.show_movavi_studio = true;
+                }
+                craft_tablet_host::TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
+                    if self.ui.show_movavi_studio {
+                        craft_tablet_host::cycle_tab(&mut self.ui.movavi_studio_tab, 5, dir);
+                    } else {
+                        let sr = self.engine.session().sample_rate.samples(2.0);
+                        let cur = self.engine.session().edit.selection.start;
+                        let next = match dir {
+                            craft_tablet_host::SwipeDirection::Right => cur.saturating_sub(sr),
+                            craft_tablet_host::SwipeDirection::Left => cur.saturating_add(sr),
+                        }
+                        .max(0);
+                        let _ = self.engine.execute("edit.select", &json!({ "start": next, "end": next }));
+                    }
+                }
             }
         }
     }

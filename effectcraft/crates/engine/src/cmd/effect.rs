@@ -33,14 +33,38 @@ fn plugins_list(s: &mut Session, _: &Value) -> Result<Value> {
 }
 
 fn is_supported_plugin_ext(ext: &std::ffi::OsStr) -> bool {
-    ext.eq_ignore_ascii_case("wasm") || ext.eq_ignore_ascii_case("aex") || ext.eq_ignore_ascii_case("prm") || ext.eq_ignore_ascii_case("plugin")
+    ext.eq_ignore_ascii_case("wasm")
+        || ext.eq_ignore_ascii_case("aex")
+        || ext.eq_ignore_ascii_case("prm")
+        || ext.eq_ignore_ascii_case("plugin")
+        || ext.eq_ignore_ascii_case("ofx")
+        || ext.eq_ignore_ascii_case("frei0r")
+        || ext.eq_ignore_ascii_case("vpydll")
+        || ext.eq_ignore_ascii_case("craftpkg")
+        || ext.eq_ignore_ascii_case("dll")
+        || ext.eq_ignore_ascii_case("dylib")
+        || ext.eq_ignore_ascii_case("so")
 }
 
-/// `effect.plugins.load`: load WebAssembly or C++ `.aex`/`.prm`/`.plugin` effect plug-ins (a file,
-/// or every supported plug-in in a folder) through the host's loader ([`Session::plugin_loader`]).
+/// `effect.plugins.load`: load WebAssembly or C++ `.aex`/`.prm`/`.plugin`/`.dll`/`.craftpkg` effect
+/// plug-ins (from `base64`, `sample`, `path`, or every supported plug-in in `folder`) through the
+/// host's loader ([`Session::plugin_loader`]).
 fn plugins_load(s: &mut Session, p: &Value) -> Result<Value> {
     let c = "effect.plugins.load";
     let loader = s.plugin_loader.ok_or_else(|| EngineError::Other("WebAssembly effect plug-ins are not available in this build".into()))?;
+    if let Some(b64) = str_p(p, "base64").map(str::trim).filter(|v| !v.is_empty()) {
+        let bytes = super::movavi::decode_base64_for_plugins(b64).ok_or_else(|| bad(c, "invalid base64 plug-in payload"))?;
+        let name = str_p(p, "fileName").unwrap_or("EffectsOgl.dll.craftpkg");
+        let v = loader(&bytes, name).map_err(|e| EngineError::Other(format!("{name}: {e}")))?;
+        s.toast("Loaded 1 effect plug-in".to_string());
+        return Ok(json!({"loaded": [v], "errors": []}));
+    }
+    if let Some(sample) = str_p(p, "sample").map(str::trim).filter(|v| !v.is_empty()) {
+        let bytes = super::movavi::synthesize_sample_movavi_pe64(sample);
+        let v = loader(&bytes, sample).map_err(|e| EngineError::Other(format!("{sample}: {e}")))?;
+        s.toast(format!("Loaded Movavi W^X plug-in `{sample}`"));
+        return Ok(json!({"loaded": [v], "errors": []}));
+    }
     let files: Vec<String> = match (str_p(p, "path"), str_p(p, "folder")) {
         (Some(path), _) => vec![path.to_string()],
         (None, Some(dir)) => {
@@ -54,7 +78,7 @@ fn plugins_load(s: &mut Session, p: &Value) -> Result<Value> {
             v.sort();
             v
         }
-        _ => return Err(bad(c, "give `path` or `folder`")),
+        _ => return Err(bad(c, "give `path`, `folder`, `base64`, or `sample`")),
     };
     let (mut loaded, mut errors) = (vec![], vec![]);
     for f in &files {

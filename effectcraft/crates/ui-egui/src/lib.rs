@@ -35,11 +35,13 @@ pub mod i18n;
 pub mod icons;
 pub mod menu_keys;
 pub mod menus;
+pub mod movavi_ui;
 pub mod native_menu;
 pub mod panels;
 mod pointer_wrap;
 pub mod prefs_live;
 pub mod state;
+pub mod tablet_host;
 pub mod theme;
 pub mod updates_ui;
 pub mod widgets;
@@ -431,6 +433,8 @@ pub struct EffectcraftApp {
     pub(crate) template_thumbs: std::collections::HashMap<String, Option<egui::TextureHandle>>,
     /// Home ▸ Templates: the gallery, and the user template files it was listed from.
     pub(crate) template_list: Option<(Vec<String>, Vec<effectcraft_engine::templates::TemplateInfo>)>,
+    pub tablet_gestures: tablet_host::TabletGestureRecognizer,
+    pub movavi_ui: movavi_ui::MovaviUiState,
 }
 
 /// The saved workspaces in the settings store ([`effectcraft_engine::config::ConfigStore`]).

@@ -154,6 +154,8 @@ impl WordApp {
             parked: Default::default(),
             windows: windows::Windows::new(shown_document),
             print_document: None,
+            tablet_gestures: Default::default(),
+            movavi_ui: Default::default(),
             canvas,
             controls,
             dialog,
