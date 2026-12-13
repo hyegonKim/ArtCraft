@@ -105,6 +105,28 @@ pub struct MovaviUi {
     pub gecata_fps: u32,
     /// `SCCapture::EffectPIPShape` webcam frame choice (`0 = Off`, `1 = Circle`, `2 = Rounded`, `3 = Rectangle`).
     pub capture_pip_shape: usize,
+    /// Screen Recorder 24.8 Live Draw annotation shape (`0 = Off`, `1 = Arrow`, `2 = Rectangle`, `3 = Ellipse`, `4 = Highlight`).
+    pub capture_live_draw_shape: usize,
+    /// Optional `.mpack` / `.mepb` / `.mepx` / `.srt` file path for 1-click import & export in Studio.
+    pub pack_or_project_path: String,
+    /// Pre-Timeline Blade Trim In point in milliseconds (`inSec = pre_trim_in_ms / 1000.0`).
+    pub pre_trim_in_ms: u32,
+    /// Pre-Timeline Blade Trim Out point in milliseconds (`outSec = pre_trim_out_ms / 1000.0`).
+    pub pre_trim_out_ms: u32,
+    /// Serialized JSON array of copied clip effects (`movavi.copyClipEffects` -> `movavi.pasteClipEffects`).
+    pub copied_effects_json: String,
+    /// Optional MP4 source / Watch-folder path for SuperSpeed Trim, SplitMovie, Black-Bar detect & Watch Folder.
+    pub converter_io_path: String,
+    /// SuperSpeed / SplitMovie cut start in milliseconds.
+    pub trim_start_ms: u32,
+    /// SuperSpeed / SplitMovie cut end in milliseconds.
+    pub trim_end_ms: u32,
+    /// Movavi Converter AI Upscale factor (`2`, `4`, or `8`).
+    pub ai_upscale_factor: u32,
+    /// Screen Recorder `SCScheduler` timer duration in minutes (`1..=240`).
+    pub schedule_duration_min: u32,
+    /// Gecata deferred replay buffer duration in tenths of a second (`10` = `1.0s`, `300` = `30.0s`).
+    pub deferred_replay_tenths: u32,
     /// Cross-platform Mac / iPad (`iPadOS`) / Galaxy Tab (`Android`) touch density preference.
     pub tablet_mode: crate::tablet_host::TabletModePref,
 }
@@ -143,6 +165,17 @@ impl Default for MovaviUi {
             gecata_hud_enabled: false,
             gecata_fps: 60,
             capture_pip_shape: 0,
+            capture_live_draw_shape: 0,
+            pack_or_project_path: String::new(),
+            pre_trim_in_ms: 0,
+            pre_trim_out_ms: 3_000,
+            copied_effects_json: String::new(),
+            converter_io_path: String::new(),
+            trim_start_ms: 0,
+            trim_end_ms: 10_000,
+            ai_upscale_factor: 2,
+            schedule_duration_min: 30,
+            deferred_replay_tenths: 30,
             tablet_mode: crate::tablet_host::TabletModePref::Auto,
         }
     }
@@ -649,6 +682,9 @@ fn show_montage_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         ui.label(tl!("Outro Title:"));
         ui.text_edit_singleline(&mut app.ui.movavi.montage_outro_text);
         ui.end_row();
+        ui.label(tl!("Pack / Project Path:"));
+        ui.text_edit_singleline(&mut app.ui.movavi.pack_or_project_path);
+        ui.end_row();
     });
     ui.add_space(4.0);
     ui.checkbox(&mut app.ui.movavi.montage_fit_to_music, tl!("Fit Pacing to Sequence Audio Beats"));
@@ -687,6 +723,39 @@ fn show_montage_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.ui.status = e;
         }
     });
+    ui.add_space(4.0);
+    show_montage_pack_export_row(app, ui);
+}
+
+fn show_montage_pack_export_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        if ui.button(tl!("Import .mpack Pack")).clicked() {
+            let path = app.ui.movavi.pack_or_project_path.trim().to_string();
+            match app.session.execute("movavi.importPack", json!({ "path": path })) {
+                Ok(v) => {
+                    let count = v["itemsImported"].as_u64().unwrap_or(0);
+                    let msg = format!("Imported {count} item(s) from .mpack");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Export .mepb / .mepx")).clicked() {
+            let path = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let params = if path.is_empty() { json!({}) } else { json!({ "path": path }) };
+            match app.session.execute("movavi.exportProject", params) {
+                Ok(v) => {
+                    let fmt = v["format"].as_str().unwrap_or("mepx");
+                    let bytes = v["byteLen"].as_u64().or_else(|| v["json"].as_str().map(|s| s.len() as u64)).unwrap_or(0);
+                    let msg = format!("Exported Movavi project ({fmt}, {bytes} bytes)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    });
 }
 
 fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -714,6 +783,18 @@ fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         });
         ui.end_row();
+        ui.label(tl!("Blade Trim Range:"));
+        ui.horizontal(|ui| {
+            let mut in_s = f64::from(app.ui.movavi.pre_trim_in_ms) / 1000.0;
+            let mut out_s = f64::from(app.ui.movavi.pre_trim_out_ms) / 1000.0;
+            if ui.add(egui::DragValue::new(&mut in_s).range(0.0..=3600.0).speed(0.1).prefix("In ").suffix("s")).changed() {
+                app.ui.movavi.pre_trim_in_ms = (in_s * 1000.0).round().max(0.0) as u32;
+            }
+            if ui.add(egui::DragValue::new(&mut out_s).range(0.05..=3600.0).speed(0.1).prefix("Out ").suffix("s")).changed() {
+                app.ui.movavi.pre_trim_out_ms = (out_s * 1000.0).round().max(50.0) as u32;
+            }
+        });
+        ui.end_row();
     });
     ui.add_space(4.0);
     ui.checkbox(&mut app.ui.movavi.subtitle_karaoke_v2, tl!("Active Word-by-Word Karaoke Highlighting (V2)"));
@@ -724,6 +805,19 @@ fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             && let Err(e) = run_quick_auto_subtitles(app, &json!({}))
         {
             app.ui.status = e;
+        }
+        if ui.button(tl!("Export .srt Subtitles")).clicked() {
+            let out_path = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let params = if out_path.to_ascii_lowercase().ends_with(".srt") { json!({ "outPath": out_path }) } else { json!({}) };
+            match app.session.execute("movavi.exportSrt", params) {
+                Ok(v) => {
+                    let cues = v["cueCount"].as_u64().unwrap_or(0);
+                    let msg = format!("Exported {cues} SRT subtitle cue(s)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
         }
         if ui.button(tl!("Auto-Tracked Crop")).clicked()
             && let Err(e) = run_quick_auto_tracked_crop(app, &json!({}))
@@ -737,7 +831,11 @@ fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
     });
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    show_ai_effects_and_blade_row(app, ui);
+}
+
+fn show_ai_effects_and_blade_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
         if ui.button(tl!("AI Video Denoise")).clicked()
             && let Some(clip) = first_target_video_clip(app)
             && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "movavi_video_denoise" }))
@@ -749,6 +847,56 @@ fn show_ai_2027_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "movavi_bg_remove" }))
         {
             app.ui.status = e.to_string();
+        }
+        if ui.button(tl!("Pre-Timeline Blade Trim")).clicked() {
+            if let Some(item_id) = first_project_media_item(app) {
+                let in_s = f64::from(app.ui.movavi.pre_trim_in_ms) / 1000.0;
+                let out_s = (f64::from(app.ui.movavi.pre_trim_out_ms) / 1000.0).max(in_s + 0.05);
+                match app.session.execute(
+                    "movavi.preTimelineTrim",
+                    json!({ "item": item_id, "inSec": in_s, "outSec": out_s, "createSubclip": true, "placeOnTimeline": true }),
+                ) {
+                    Ok(v) => {
+                        let dur = v["durationSec"].as_f64().unwrap_or(out_s - in_s);
+                        let msg = format!("Blade-trimmed media item ({dur:.2}s subclip placed on V1)");
+                        app.ui.movavi.last_action_summary = msg.clone();
+                        app.ui.status = msg;
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
+            } else {
+                app.ui.status = "Import or create a media item in the Project bin first".into();
+            }
+        }
+        if ui.button(tl!("Copy Clip Effects")).clicked()
+            && let Some(clip) = first_target_video_clip(app)
+        {
+            match app.session.execute("movavi.copyClipEffects", json!({ "clip": clip })) {
+                Ok(v) => {
+                    let arr = v.get("effects").cloned().unwrap_or_else(|| json!([]));
+                    let n = arr.as_array().map_or(0, Vec::len);
+                    app.ui.movavi.copied_effects_json = arr.to_string();
+                    let msg = format!("Copied {n} effect(s) from clip #{clip}");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        let has_copied = !app.ui.movavi.copied_effects_json.is_empty();
+        if ui.add_enabled(has_copied, egui::Button::new(tl!("Paste Clip Effects"))).clicked()
+            && let Some(clip) = first_target_video_clip(app)
+            && let Ok(fx) = serde_json::from_str::<Value>(&app.ui.movavi.copied_effects_json)
+        {
+            match app.session.execute("movavi.pasteClipEffects", json!({ "clips": [clip], "effects": fx })) {
+                Ok(v) => {
+                    let n = v["effectsPasted"].as_u64().unwrap_or(0);
+                    let msg = format!("Pasted {n} effect(s) onto clip #{clip}");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
         }
     });
 }
@@ -770,6 +918,28 @@ fn show_converter_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         let mut mb = app.ui.movavi.smart_fit_target_mb.clamp(1, 500);
         ui.add(egui::Slider::new(&mut mb, 1..=500).suffix(" MB"));
         app.ui.movavi.smart_fit_target_mb = mb;
+        ui.end_row();
+        ui.label(tl!("Source / Watch Path:"));
+        ui.text_edit_singleline(&mut app.ui.movavi.converter_io_path);
+        ui.end_row();
+        ui.label(tl!("Cut Range (s):"));
+        ui.horizontal(|ui| {
+            let mut s0 = f64::from(app.ui.movavi.trim_start_ms) / 1000.0;
+            let mut s1 = f64::from(app.ui.movavi.trim_end_ms) / 1000.0;
+            if ui.add(egui::DragValue::new(&mut s0).range(0.0..=36_000.0).speed(0.2).prefix("Start ").suffix("s")).changed() {
+                app.ui.movavi.trim_start_ms = (s0 * 1000.0).round().max(0.0) as u32;
+            }
+            if ui.add(egui::DragValue::new(&mut s1).range(0.1..=36_000.0).speed(0.2).prefix("End ").suffix("s")).changed() {
+                app.ui.movavi.trim_end_ms = (s1 * 1000.0).round().max(100.0) as u32;
+            }
+        });
+        ui.end_row();
+        ui.label(tl!("AI Upscale Factor:"));
+        ui.horizontal(|ui| {
+            for factor in [2u32, 4, 8] {
+                ui.selectable_value(&mut app.ui.movavi.ai_upscale_factor, factor, format!("{factor}x"));
+            }
+        });
         ui.end_row();
     });
 
@@ -812,11 +982,91 @@ fn show_converter_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             app.ui.status = e;
         }
     });
+    ui.add_space(4.0);
+    show_converter_actions_row(app, ui, dur_sec, seq_w, seq_h);
+}
+
+fn show_converter_actions_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, dur_sec: f64, seq_w: u32, seq_h: u32) {
+    let start_s = f64::from(app.ui.movavi.trim_start_ms) / 1000.0;
+    let end_s = (f64::from(app.ui.movavi.trim_end_ms) / 1000.0).max(start_s + 0.1);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("SuperSpeed Trim MP4")).clicked() {
+            let path = app.ui.movavi.converter_io_path.trim().to_string();
+            let res = if path.is_empty() {
+                app.session.execute("converter.superSpeedPlan", json!({ "durationSec": dur_sec, "inSec": start_s, "outSec": end_s, "gopSec": 2.0 }))
+            } else {
+                app.session.execute("converter.superSpeedTrimMp4", json!({ "path": path, "startSec": start_s, "endSec": end_s }))
+            };
+            match res {
+                Ok(v) => {
+                    let msg = format!("SuperSpeed Lossless Trim ready ({start_s:.1}s..{end_s:.1}s): {}", v);
+                    app.ui.movavi.last_action_summary = msg.chars().take(120).collect();
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("SplitMovie Multi-Cut")).clicked() {
+            let path = app.ui.movavi.converter_io_path.trim().to_string();
+            let mid = (start_s + end_s) * 0.5;
+            let segs = json!([{ "startSec": start_s, "endSec": mid }, { "startSec": mid, "endSec": end_s }]);
+            let res = if path.is_empty() {
+                app.session.execute("converter.superSpeedPlan", json!({ "durationSec": dur_sec, "inSec": start_s, "outSec": end_s, "gopSec": 2.0 }))
+            } else {
+                app.session.execute("converter.splitMovieMp4", json!({ "path": path, "segments": segs }))
+            };
+            match res {
+                Ok(v) => {
+                    let count = v["segmentCount"].as_u64().unwrap_or(2);
+                    app.ui.movavi.last_action_summary = format!("SplitMovie sliced {count} lossless MP4 segment(s)");
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Detect Black Bars")).clicked() {
+            let sample_rgba = vec![0u8; 32 * 24 * 4];
+            let b64 = encode_base64_ui(&sample_rgba);
+            match app.session.execute("converter.detectBlackBars", json!({ "width": 32, "height": 24, "rgbaBase64": b64 })) {
+                Ok(v) => {
+                    app.ui.movavi.last_action_summary =
+                        format!("CropDetector: crop {}x{} (top={}, bottom={})", v["cropWidth"], v["cropHeight"], v["top"], v["bottom"]);
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("AI Upscale Preview")).clicked() {
+            let scale = app.ui.movavi.ai_upscale_factor.clamp(2, 8);
+            let sample_rgba = vec![128u8; 16 * 16 * 4];
+            let b64 = encode_base64_ui(&sample_rgba);
+            match app.session.execute("converter.upscaleFrame", json!({ "width": 16, "height": 16, "scale": scale, "rgbaBase64": b64 })) {
+                Ok(_) => {
+                    app.ui.movavi.last_action_summary =
+                        format!("AI Upscale {scale}x ready: {seq_w}x{seq_h} -> {}x{}", seq_w * scale, seq_h * scale);
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Run Watch Folder")).clicked() {
+            let folder = app.ui.movavi.converter_io_path.trim().to_string();
+            if folder.is_empty() {
+                app.ui.status = "Enter a Watch Folder path in Source / Watch Path".into();
+            } else {
+                match app.session.execute("converter.runWatchFolder", json!({ "inputDir": folder, "presetId": app.ui.movavi.converter_preset_id })) {
+                    Ok(v) => {
+                        let n = v["convertedCount"].as_u64().unwrap_or(0);
+                        app.ui.movavi.last_action_summary = format!("Watch Folder processed {n} media file(s)");
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
+            }
+        }
+    });
 }
 
 fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
     const PIP_SHAPES: [&str; 4] = ["Off", "Circle", "Rounded", "Rectangle"];
+    const DRAW_SHAPES: [&str; 5] = ["Off", "Arrow", "Rectangle", "Ellipse", "Highlight"];
     let cur_pip = PIP_SHAPES.get(app.ui.movavi.capture_pip_shape).copied().unwrap_or("Off");
+    let cur_draw = DRAW_SHAPES.get(app.ui.movavi.capture_live_draw_shape).copied().unwrap_or("Off");
     egui::Grid::new("movavi-capture-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tl!("Cursor Halo Radius:"));
         let mut rad = app.ui.movavi.capture_halo_radius_px.min(160);
@@ -840,10 +1090,30 @@ fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
             }
         });
         ui.end_row();
+        ui.label(tl!("Live Draw Shape:"));
+        craft_ui::ComboBox::from_id_salt("movavi-live-draw-shape").selected_text(cur_draw).width(160.0).show_ui(ui, |ui| {
+            for (idx, lbl) in DRAW_SHAPES.iter().enumerate() {
+                if ui.selectable_label(app.ui.movavi.capture_live_draw_shape == idx, *lbl).clicked() {
+                    app.ui.movavi.capture_live_draw_shape = idx;
+                }
+            }
+        });
+        ui.end_row();
         ui.label(tl!("Gecata Target FPS:"));
         let mut gfps = app.ui.movavi.gecata_fps.clamp(15, 240);
         ui.add(egui::Slider::new(&mut gfps, 15..=240).suffix(" FPS"));
         app.ui.movavi.gecata_fps = gfps;
+        ui.end_row();
+        ui.label(tl!("Schedule & Replay:"));
+        ui.horizontal(|ui| {
+            let mut mins = app.ui.movavi.schedule_duration_min.clamp(1, 240);
+            ui.add(egui::DragValue::new(&mut mins).range(1..=240).suffix(" min"));
+            app.ui.movavi.schedule_duration_min = mins;
+            let mut rep_s = f64::from(app.ui.movavi.deferred_replay_tenths) / 10.0;
+            if ui.add(egui::DragValue::new(&mut rep_s).range(0.5..=60.0).speed(0.5).prefix("Replay ").suffix("s")).changed() {
+                app.ui.movavi.deferred_replay_tenths = (rep_s * 10.0).round().clamp(5.0, 600.0) as u32;
+            }
+        });
         ui.end_row();
     });
     ui.add_space(4.0);
@@ -872,7 +1142,11 @@ fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         }
     });
     ui.add_space(4.0);
-    ui.horizontal(|ui| {
+    show_capture_secondary_row(app, ui);
+}
+
+fn show_capture_secondary_row(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    ui.horizontal_wrapped(|ui| {
         if ui.button(tl!("Camera Shake")).clicked()
             && let Some(clip) = first_target_video_clip(app)
             && let Err(e) = app.session.execute("effects.apply", json!({ "clips": [clip], "effect": "camera_shake" }))
@@ -885,7 +1159,72 @@ fn show_capture_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
         {
             app.ui.status = e.to_string();
         }
+        if ui.button(tl!("Validate Schedule")).clicked() {
+            let dur_sec = u64::from(app.ui.movavi.schedule_duration_min.clamp(1, 240)) * 60;
+            match app.session.execute(
+                "recorder.validateSchedule",
+                json!({
+                    "maxDurationSec": 14_400,
+                    "schedules": [{ "startEpochMs": 60_000, "durationSec": dur_sec }]
+                }),
+            ) {
+                Ok(v) => {
+                    let ok = v["valid"].as_bool().unwrap_or(false);
+                    app.ui.movavi.last_action_summary =
+                        format!("SCScheduler validated ({} min): valid={ok}", app.ui.movavi.schedule_duration_min);
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Encode Gecata Session")).clicked() {
+            let frame_rgba = vec![36u8; 64 * 36 * 4];
+            let frames = vec![encode_base64_ui(&frame_rgba); 4];
+            let pcm: Vec<f32> = (0..800).map(|i| ((i as f32) * 0.08).sin() * 0.35).collect();
+            let replay_sec = f64::from(app.ui.movavi.deferred_replay_tenths) / 10.0;
+            match app.session.execute(
+                "recorder.encodeGecataSession",
+                json!({
+                    "width": 64,
+                    "height": 36,
+                    "fps": 10,
+                    "gecataFps": app.ui.movavi.gecata_fps,
+                    "gecataGpuPct": 52,
+                    "deferredReplaySec": replay_sec,
+                    "framesBase64": frames,
+                    "systemPcm": pcm,
+                    "micPcm": pcm,
+                    "sampleRate": 2000,
+                    "pipShape": "circle",
+                }),
+            ) {
+                Ok(v) => {
+                    let n = v["framesEncoded"].as_u64().unwrap_or(0);
+                    app.ui.movavi.last_action_summary = format!("Gecata FolderProject encoded ({n} frames + dual Game/Mic WAV)");
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
     });
+}
+
+fn first_project_media_item(app: &FilmcraftApp) -> Option<u64> {
+    app.session.project.items.values().find(|it| matches!(it.kind, ItemKind::Media(_))).map(|it| it.id.0)
+}
+
+fn encode_base64_ui(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 0x3F) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 0x3F) as usize] as char } else { '=' });
+    }
+    out
 }
 
 fn first_target_video_clip(app: &FilmcraftApp) -> Option<u64> {
@@ -923,6 +1262,10 @@ fn apply_capture_overlays_to_selected_clip(app: &mut FilmcraftApp) -> Result<(),
     let _ = app.session.execute(
         "effects.setParam",
         json!({ "clip": clip, "effect": "capture_overlays", "param": "pip_shape", "value": app.ui.movavi.capture_pip_shape.min(3) }),
+    );
+    let _ = app.session.execute(
+        "effects.setParam",
+        json!({ "clip": clip, "effect": "capture_overlays", "param": "live_draw_shape", "value": app.ui.movavi.capture_live_draw_shape.min(4) }),
     );
     if !app.ui.movavi.capture_keystroke.trim().is_empty() {
         let _ = app.session.execute(

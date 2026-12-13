@@ -268,7 +268,13 @@ fn main() -> eframe::Result {
                 app = app.with_control(rx);
             }
             for f in &files {
-                dialogs::open_path(&mut app, f);
+                if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("mpack")) {
+                    if let Err(e) = app.run("audio.importMovaviPack", serde_json::json!({ "path": f.to_string_lossy() })) {
+                        log::warn!("failed to import Movavi audio pack `{}`: {e}", f.display());
+                    }
+                } else {
+                    dialogs::open_path(&mut app, f);
+                }
             }
             if let Some(slug) = workflow.as_deref() {
                 match slug {
@@ -279,6 +285,10 @@ fn main() -> eframe::Result {
                     "voice-changer-beats" => {
                         app.ui.show_movavi_studio = true;
                         app.ui.movavi_studio_tab = 1;
+                    }
+                    "inspect-extensions" | "movavi-mpack" | "beat-sync" => {
+                        app.ui.show_movavi_studio = true;
+                        app.ui.movavi_studio_tab = 2;
                     }
                     _ => log::warn!("unknown SoundCraft workflow `{slug}`"),
                 }

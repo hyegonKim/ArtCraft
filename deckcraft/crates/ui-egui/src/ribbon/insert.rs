@@ -68,6 +68,7 @@ pub(super) fn insert(app: &mut SlideApp, ui: &mut Ui) {
     group(ui, |ui| {
         big(app, ui, Icon::Picture, "Pictures", "app.insertPictureDialog", json!({}));
         photo_album_button(app, ui);
+        big(app, ui, Icon::Picture, "Slideshow\nWizard", "movavi.buildSlideshow", json!({}));
         let r = big_button(ui, Icon::Screenshot, "Screenshot", false);
         let _ = r.on_hover_text("Screenshot (not available yet)");
     });

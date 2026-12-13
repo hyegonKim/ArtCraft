@@ -217,6 +217,7 @@ fn ko_lookup(key: &str) -> Option<&'static str> {
         "Picture from File…" => "파일에서 그림…",
         "Photo Album…" => "사진 앨범…",
         "Edit Photo Album…" => "사진 앨범 편집…",
+        "Movavi Slideshow Wizard" => "Movavi 슬라이드쇼 마법사",
         "Audio from File…" => "파일에서 오디오…",
         "Video from File…" => "파일에서 비디오…",
 

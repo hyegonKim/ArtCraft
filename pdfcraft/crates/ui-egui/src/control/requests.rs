@@ -87,8 +87,9 @@ impl Control {
                 ctx.request_repaint();
                 Ok(Handled::Screenshot(region))
             }
+            m if m.starts_with("pdfchef.") => Ok(Handled::Now(host.pdfchef(m, p))),
             other => Err(format!(
-                "unknown method {other:?} (ui.state, ui.inspect, ui.click, ui.focus, ui.resize, ui.quit, ui.move, ui.drag, ui.type, ui.key, ui.command, ui.commands, ui.set, ui.open, ui.screenshot)"
+                "unknown method {other:?} (ui.state, ui.inspect, ui.click, ui.focus, ui.resize, ui.quit, ui.move, ui.drag, ui.type, ui.key, ui.command, ui.commands, ui.set, ui.open, ui.screenshot, pdfchef.*)"
             )),
         })();
         r.unwrap_or_else(|e| Handled::Now(Err(e)))

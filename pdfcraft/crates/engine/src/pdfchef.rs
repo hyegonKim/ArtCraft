@@ -58,7 +58,9 @@ pub fn apply_pdfchef_op(session: &mut Session, id: DocId, op: PdfChefOp) -> std:
     session.apply(id, edit)
 }
 
-fn build_edit_for_op(session: &Session, page_count: usize, op: PdfChefOp) -> Edit {
+/// Builds a native undoable [`Edit`] from a [`PdfChefOp`] so frontends (`pdfcraft-ui-egui`) can
+/// route PDFChef Studio mutations through `PdfCraftApp::apply_edit`.
+pub fn build_edit_for_op(session: &Session, page_count: usize, op: PdfChefOp) -> Edit {
     match op {
         PdfChefOp::NewPage { at, width_pt, height_pt } => Edit::InsertBlankPage {
             at: at.min(page_count),

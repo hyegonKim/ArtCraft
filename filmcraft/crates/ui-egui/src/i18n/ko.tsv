@@ -3977,6 +3977,24 @@
 	Webcam PiP Mask:	웹캠 PiP 마스크:
 	Gecata Target FPS:	Gecata 목표 FPS:
 	Gecata Game FPS/GPU HUD	Gecata 게임 FPS/GPU HUD 표시
-	Camera Shake	카메라 흔들림 (Camera Shake)
 	Tilt-Shift	틸트-시프트 미니어처 블러
-
+	Pack / Project Path:	팩 / 프로젝트 경로:
+	Import .mpack Pack	.mpack 팩 가져오기
+	Export .mepb / .mepx	.mepb / .mepx 내보내기
+	Export .srt Subtitles	.srt 자막 내보내기
+	Blade Trim Range:	프리-타임라인 컷 구간:
+	Pre-Timeline Blade Trim	프리-타임라인 블레이드 컷
+	Copy Clip Effects	클립 효과 복사
+	Paste Clip Effects	클립 효과 붙여넣기
+	Source / Watch Path:	원본 / 감시 폴더 경로:
+	Cut Range (s):	무손실 컷 구간 (초):
+	AI Upscale Factor:	AI 업스케일 배율:
+	SuperSpeed Trim MP4	SuperSpeed 무손실 MP4 컷
+	SplitMovie Multi-Cut	SplitMovie 다중 무손실 분할
+	Detect Black Bars	레터박스 검은 여백 감지
+	AI Upscale Preview	AI 초해상도 업스케일
+	Run Watch Folder	감시 폴더 일괄 변환
+	Live Draw Shape:	실시간 드로잉 도형:
+	Schedule & Replay:	예약 녹화 및 리플레이:
+	Validate Schedule	예약 충돌 검사 (SCScheduler)
+	Encode Gecata Session	Gecata 듀얼 트랙 세션 인코딩

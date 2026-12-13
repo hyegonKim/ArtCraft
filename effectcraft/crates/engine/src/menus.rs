@@ -593,6 +593,7 @@ File
     ---
     Essential Graphics Template... | essential.importTemplate
     Lottie... | file.importLottie
+    Movavi Effect Pack (.mpack)... | movavi.importPack
   Import Recent Footage
     @dynamic:recentFootage
     ---

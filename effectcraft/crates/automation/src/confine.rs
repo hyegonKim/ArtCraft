@@ -113,6 +113,8 @@ const READS: &[(&str, &[&str])] = &[
     ("footage.relink", &["path"]),
     ("layer.newModel", &["path"]),
     ("mediaBrowser.fileInfo", &["path"]),
+    ("movavi.inspectPack", &["path"]),
+    ("movavi.importPack", &["path"]),
     ("mediaBrowser.list", &["path"]),
     ("mediaBrowser.import", &["paths"]),
     ("mediaBrowser.removeFavorite", &["path"]),

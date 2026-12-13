@@ -41,6 +41,7 @@ pub struct OpsState {
     pub movavi_voice_mix: f32,
     pub movavi_silence_db: f64,
     pub movavi_min_silence_ms: u32,
+    pub movavi_mpack_path: String,
     pub movavi_status: String,
 }
 
@@ -77,6 +78,7 @@ impl Default for OpsState {
             movavi_voice_mix: 1.0,
             movavi_silence_db: -48.0,
             movavi_min_silence_ms: 100,
+            movavi_mpack_path: String::new(),
             movavi_status: String::new(),
         }
     }
@@ -127,11 +129,11 @@ fn movavi_studio(app: &mut SoundApp, ctx: &egui::Context) {
     if !open {
         return;
     }
-    egui::Window::new("Movavi Audio Studio").open(&mut open).default_size(vec2(410.0, 280.0)).show(ctx, |ui| {
+    egui::Window::new("Movavi Audio Studio").open(&mut open).default_size(vec2(430.0, 320.0)).show(ctx, |ui| {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.ui.movavi_studio_tab, 0, "1-Click Denoise");
             ui.selectable_value(&mut app.ui.movavi_studio_tab, 1, "Voice Changer");
-            ui.selectable_value(&mut app.ui.movavi_studio_tab, 2, "Beat & Silence Sync");
+            ui.selectable_value(&mut app.ui.movavi_studio_tab, 2, "Beat & .mpack");
         });
         ui.separator();
 
@@ -251,6 +253,19 @@ fn show_movavi_beats_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
         }
         if ui.button("Undo").clicked() {
             let _ = app.run("edit.undo", json!({}));
+        }
+    });
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.label(".mpack:");
+        ui.text_edit_singleline(&mut app.ops.movavi_mpack_path);
+        if ui.button("Import Audio Pack").clicked() {
+            let path = app.ops.movavi_mpack_path.trim().to_string();
+            let res = app.run("audio.importMovaviPack", json!({ "path": path }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Imported {} audio clip(s) from .mpack", v["importedClips"].as_u64().unwrap_or(0)),
+                Err(e) => e,
+            };
         }
     });
 }

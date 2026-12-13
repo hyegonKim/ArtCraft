@@ -431,18 +431,28 @@ impl PdfCraftApp {
             }
             // `--workflow pdfchef-studio`: ArtCraft Launcher / Movavi PDFChef workflow routing.
             ("workflow", _) => {
-                let mode = match value.trim().to_ascii_lowercase().as_str() {
-                    "pdfchef-studio" | "pdfchef-edit" | "edit" => Mode::Edit,
-                    "pdfchef-merge" | "inspect-extensions" | "all" => Mode::AllTools,
-                    "pdfchef-convert" | "convert" => Mode::Convert,
-                    "pdfchef-sign" | "sign" => Mode::Sign,
-                    "pdfchef-present" | "pdfchef-read" | "read" => Mode::Read,
+                let slug = value.trim().to_ascii_lowercase();
+                let (mode, studio_tab) = match slug.as_str() {
+                    "pdfchef-studio" | "pdfchef-edit" => (Mode::Edit, Some(0)),
+                    "edit" => (Mode::Edit, None),
+                    "pdfchef-sign" => (Mode::Sign, Some(1)),
+                    "sign" => (Mode::Sign, None),
+                    "pdfchef-merge" => (Mode::AllTools, Some(2)),
+                    "pdfchef-convert" => (Mode::Convert, Some(2)),
+                    "convert" => (Mode::Convert, None),
+                    "pdfchef-present" | "inspect-extensions" => (Mode::Read, Some(3)),
+                    "pdfchef-read" | "read" => (Mode::Read, None),
+                    "all" => (Mode::AllTools, None),
                     other => return Err(format!("unknown workflow {other}")),
                 };
                 self.mode_override = Some(mode);
                 self.mode = mode;
                 if mode != Mode::AllTools {
                     self.all_tools_full = false;
+                }
+                if let Some(tab) = studio_tab {
+                    self.pdfchef.open = true;
+                    self.pdfchef.tab = tab;
                 }
             }
             (k, None)

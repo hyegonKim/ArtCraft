@@ -126,6 +126,12 @@ pub struct MovaviUiState {
     pub effect_intensity: f32,
     /// Active atmospheric preset (`"lightLeaks"`, `"sunRays"`, `"fog"`, `"bokehLights"`, `"filmDust"`).
     pub atmospheric_preset: String,
+    /// Movavi Photo Batch: optional max long-edge resize in pixels (`0` = keep original size).
+    pub batch_max_edge: u32,
+    /// Movavi Photo Batch: optional watermark caption text.
+    pub batch_watermark: String,
+    /// Movavi Effects Store `.mpack` file path for 1-click LUT / overlay pack import.
+    pub mpack_path: String,
 }
 
 impl Default for MovaviUiState {
@@ -137,6 +143,9 @@ impl Default for MovaviUiState {
             restore_colorize: false,
             effect_intensity: 0.85,
             atmospheric_preset: "lightLeaks".into(),
+            batch_max_edge: 0,
+            batch_watermark: String::new(),
+            mpack_path: String::new(),
         }
     }
 }
@@ -168,8 +177,16 @@ pub const MOVAVI_WORKFLOWS: &[(&str, &str)] = &[
     ("capture.stitchScrolling", "Stitch Scrolling Capture"),
 ];
 
+const ATMOSPHERIC_PRESETS: &[(&str, &str)] = &[
+    ("lightLeaks", "Light Leaks"),
+    ("sunRays", "Sun Rays"),
+    ("fog", "Misty Fog"),
+    ("bokehLights", "Bokeh Lights"),
+    ("filmDust", "Vintage Film Dust"),
+];
+
 /// Activates a Creator Hub `--workflow <slug>` startup preset (`magic-enhance`,
-/// `restore-old-photo`, `photo-batch`, or `scrolling-screenshot`) on `PhotocraftApp`.
+/// `restore-old-photo`, `photo-batch`, `scrolling-screenshot`, or `inspect-extensions`) on `PhotocraftApp`.
 pub fn apply_launch_workflow(app: &mut PhotocraftApp, slug: &str) {
     match slug.trim() {
         "magic-enhance" => {
@@ -215,13 +232,18 @@ pub fn apply_launch_workflow(app: &mut PhotocraftApp, slug: &str) {
                 let _ = app.run("capture.stitchScrolling", json!({ "useOpenDocuments": true }));
             }
         }
+        "inspect-extensions" | "movavi-mpack" => {
+            app.ui.status = "Movavi Photo Pack (.mpack) & .8bf/.8bi Plug-in Studio ready".into();
+            app.ui.status_error = false;
+        }
         other => {
             log::warn!("unknown PhotoCraft workflow `{other}`");
         }
     }
 }
 
-/// Properties panel section for Movavi 1-Click Enhance, Favorites (`★`), and Before/After Split-Wipe.
+/// Properties panel section for Movavi 1-Click Enhance, Favorites (`★`), Before/After Split-Wipe,
+/// Photo Batch options, and `.mpack` LUT/Overlay Pack Import.
 pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
     if !section(ui, "movavi-quick-enhance", tl!("Movavi Quick Enhance")) {
         return;
@@ -255,6 +277,21 @@ pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         }
     });
 
+    let cur_atm = ATMOSPHERIC_PRESETS
+        .iter()
+        .find(|&&(id, _)| id == app.ui.movavi.atmospheric_preset)
+        .map_or("Light Leaks", |&(_, lbl)| lbl);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Atmosphere")).color(t.text_dim));
+        craft_ui::ComboBox::from_id_salt("movavi-photo-atmosphere").selected_text(cur_atm).width(140.0).show_ui(ui, |ui| {
+            for &(id, lbl) in ATMOSPHERIC_PRESETS {
+                if ui.selectable_label(app.ui.movavi.atmospheric_preset == id, lbl).clicked() {
+                    app.ui.movavi.atmospheric_preset = id.to_string();
+                }
+            }
+        });
+    });
+
     let _ = widgets::checkbox(ui, &mut app.ui.movavi.restore_colorize, tl!("Colorize B&W in Old Photo Restore"));
     ui.add_space(4.0);
 
@@ -273,17 +310,13 @@ pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
             }
             let avail = ui.available_width().max(80.0);
             if ui.add_enabled_ui(enabled, |ui| widgets::secondary_button(ui, tl!(label), avail).clicked()).inner {
-                let params = match cmd {
-                    "photo.magicEnhance" => json!({ "intensity": app.ui.movavi.effect_intensity }),
-                    "photo.restoreOldPhoto" => json!({ "intensity": app.ui.movavi.effect_intensity, "colorize": app.ui.movavi.restore_colorize }),
-                    "photo.atmosphericEffect" => json!({ "preset": app.ui.movavi.atmospheric_preset, "intensity": app.ui.movavi.effect_intensity }),
-                    "capture.stitchScrolling" => json!({ "useOpenDocuments": true }),
-                    _ => json!({}),
-                };
+                let params = build_workflow_params(&app.ui.movavi, cmd);
                 pending_cmd = Some((cmd, params));
             }
         });
     }
+
+    show_batch_and_mpack_controls(app, ui, &t, &mut pending_cmd);
     let _ = Sense::hover();
     ui.add_space(ROW_GAP);
 
@@ -293,6 +326,50 @@ pub fn properties_section(app: &mut PhotocraftApp, ui: &mut egui::Ui) {
         app.ui.status = e;
         app.ui.status_error = true;
     }
+}
+
+fn build_workflow_params(st: &MovaviUiState, cmd: &str) -> serde_json::Value {
+    match cmd {
+        "photo.magicEnhance" => json!({ "intensity": st.effect_intensity }),
+        "photo.restoreOldPhoto" => json!({ "intensity": st.effect_intensity, "colorize": st.restore_colorize }),
+        "photo.atmosphericEffect" => json!({ "preset": st.atmospheric_preset, "intensity": st.effect_intensity }),
+        "photo.batchProcess" => {
+            let mut p = json!({ "magicEnhance": true });
+            if st.batch_max_edge >= 64 {
+                p["maxDimension"] = json!(st.batch_max_edge);
+            }
+            if !st.batch_watermark.trim().is_empty() {
+                p["watermarkText"] = json!(st.batch_watermark.trim());
+            }
+            p
+        }
+        "capture.stitchScrolling" => json!({ "useOpenDocuments": true }),
+        _ => json!({}),
+    }
+}
+
+fn show_batch_and_mpack_controls(
+    app: &mut PhotocraftApp,
+    ui: &mut egui::Ui,
+    t: &Tokens,
+    pending_cmd: &mut Option<(&'static str, serde_json::Value)>,
+) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Batch Watermark")).color(t.text_dim));
+        ui.text_edit_singleline(&mut app.ui.movavi.batch_watermark);
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(tl!("Batch Max px")).color(t.text_dim));
+        ui.add(egui::DragValue::new(&mut app.ui.movavi.batch_max_edge).range(0..=16_384).suffix(" px"));
+    });
+    ui.horizontal(|ui| {
+        ui.text_edit_singleline(&mut app.ui.movavi.mpack_path);
+        if ui.button(tl!("Import .mpack")).clicked() {
+            let path = app.ui.movavi.mpack_path.trim().to_string();
+            *pending_cmd = Some(("photo.importMovaviPack", json!({ "path": path })));
+        }
+    });
 }
 
 #[cfg(test)]
