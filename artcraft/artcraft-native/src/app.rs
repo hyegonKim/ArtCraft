@@ -63,6 +63,7 @@ struct Saved {
   view_mode: ViewMode,
   autoplay: bool,
   sidebar_open: bool,
+  tablet_mode: crate::movavi_touch::TabletModePref,
   image: ImageSettings,
   video: VideoSettings,
   audio: AudioSettings,
@@ -70,7 +71,7 @@ struct Saved {
 
 impl Default for Saved {
   fn default() -> Self {
-    Self { page: Page::CreateImage, enter_to_generate: false, view_mode: ViewMode::Grid, autoplay: true, sidebar_open: true, image: ImageSettings { count: 1, ..Default::default() }, video: VideoSettings::default(), audio: AudioSettings::default() }
+    Self { page: Page::CreateImage, enter_to_generate: false, view_mode: ViewMode::Grid, autoplay: true, sidebar_open: true, tablet_mode: crate::movavi_touch::TabletModePref::Auto, image: ImageSettings { count: 1, ..Default::default() }, video: VideoSettings::default(), audio: AudioSettings::default() }
   }
 }
 
@@ -95,6 +96,7 @@ pub struct ArtcraftApp {
   remove_bg: RemoveBgPage,
   stage_3d: Stage3dPage,
   express_studio: ExpressStudioState,
+  movavi_studio: crate::movavi_touch::MovaviNativeStudio,
   library: FeedStore,
   ratios: RatioCache,
   /// Prompt texts by prompt token (list view, lightbox).
@@ -160,6 +162,7 @@ impl ArtcraftApp {
       remove_bg: RemoveBgPage::default(),
       stage_3d: Stage3dPage::default(),
       express_studio: ExpressStudioState::default(),
+      movavi_studio: crate::movavi_touch::MovaviNativeStudio::with_mode(saved.tablet_mode),
       library: FeedStore::default(),
       ratios: RatioCache::default(),
       prompts: HashMap::new(),
@@ -186,10 +189,11 @@ impl ArtcraftApp {
       backend,
     };
     app.restore_provider_jobs();
-    // Diagnostics: `ARTCRAFT_OPEN=settings` or `midjourney-login` opens that dialog at launch.
+    // Diagnostics: `ARTCRAFT_OPEN=settings`, `midjourney-login`, or `movavi-studio` opens that dialog at launch.
     match std::env::var("ARTCRAFT_OPEN").as_deref() {
       Ok("settings") => app.settings_open = true,
       Ok("midjourney-login") => app.account_action(AccountAction::ConnectMidjourney),
+      Ok("movavi-studio") => app.movavi_studio.open = true,
       _ => {},
     }
     app
@@ -520,6 +524,9 @@ impl ArtcraftApp {
         self.toasts.success("Added the cutout to 3D Stage as a card");
         self.navigate(Page::Stage3d);
       },
+      AppRequest::OpenMovaviStudio => {
+        self.movavi_studio.open = true;
+      },
     }
   }
 
@@ -688,6 +695,7 @@ impl ArtcraftApp {
         self.settings_open = false;
       },
       ShellAction::OpenSettings => self.settings_open = true,
+      ShellAction::OpenMovaviStudio => self.movavi_studio.open = !self.movavi_studio.open,
       ShellAction::SetViewMode(mode) => self.view_mode = mode,
       ShellAction::SetAutoplay(on) => self.autoplay = on,
       ShellAction::ToggleSelect => {
@@ -898,6 +906,7 @@ impl ArtcraftApp {
         self.preview = None;
       }
     }
+    self.movavi_studio.show_window(ctx, &mut self.page, &mut self.edit_image, &mut self.toasts);
   }
 
   /// Connects or disconnects a provider account.
@@ -970,6 +979,7 @@ impl eframe::App for ArtcraftApp {
 
   fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
     let ctx = ui.ctx().clone();
+    self.movavi_studio.tick(&ctx, &mut self.page, &mut self.sidebar_open, &mut self.edit_image, &mut self.toasts);
     self.cache.poll(&ctx);
     if let Some(err) = self.player.poll() {
       self.toasts.error(err);
@@ -982,6 +992,7 @@ impl eframe::App for ArtcraftApp {
       self.handle_request(&ctx, request);
     }
     self.overlays(&ctx, frame);
+    self.movavi_studio.paint_hud(&ctx, &mut self.page, &mut self.edit_image);
     self.toasts.show(&ctx);
     window::window_edges(&ctx);
     if let Some(shot) = &mut self.screenshot {
@@ -990,7 +1001,7 @@ impl eframe::App for ArtcraftApp {
   }
 
   fn save(&mut self, storage: &mut dyn eframe::Storage) {
-    let saved = Saved { page: self.page, enter_to_generate: self.enter_to_generate, view_mode: self.view_mode, autoplay: self.autoplay, sidebar_open: self.sidebar_open, image: self.image.settings.clone(), video: self.video.settings.clone(), audio: self.audio.settings.clone() };
+    let saved = Saved { page: self.page, enter_to_generate: self.enter_to_generate, view_mode: self.view_mode, autoplay: self.autoplay, sidebar_open: self.sidebar_open, tablet_mode: self.movavi_studio.tablet_mode, image: self.image.settings.clone(), video: self.video.settings.clone(), audio: self.audio.settings.clone() };
     eframe::set_value(storage, STORAGE_KEY, &saved);
   }
 

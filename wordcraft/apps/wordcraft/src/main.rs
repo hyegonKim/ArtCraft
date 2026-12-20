@@ -425,8 +425,12 @@ fn build_sha() -> &'static str {
 /// Applies a Craft-Launcher `--workflow` preset (`pdfchef-*`, `movavi-*`) on startup.
 fn apply_startup_workflow(app: &mut WordApp, slug: &str, opened_any_file: bool) {
     let norm = slug.trim().to_ascii_lowercase();
-    if !opened_any_file && (norm.contains("pdfchef") || norm.contains("pdf")) {
-        let _ = app.run("file.pdfchefImport", serde_json::json!({}));
+    if norm.contains("pdfchef") || norm.contains("pdf") || norm.contains("movavi") {
+        app.movavi_ui.open = true;
+        app.movavi_ui.active_tab = 0;
+        if !opened_any_file && (norm.contains("pdfchef") || norm.contains("pdf")) {
+            let _ = app.run("file.pdfchefImport", serde_json::json!({}));
+        }
     }
 }
 

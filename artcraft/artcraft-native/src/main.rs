@@ -7,6 +7,7 @@ mod backend;
 mod feed;
 mod models;
 mod launch;
+mod movavi_touch;
 mod overlays;
 mod pages;
 mod prompt_box;
@@ -19,7 +20,7 @@ const APP_ID: &str = "ai.artcraft.native";
 fn main() -> eframe::Result {
   let launch = launch::LaunchOptions::parse(std::env::args_os().skip(1)).map_err(|message| eframe::Error::AppCreation(std::io::Error::new(std::io::ErrorKind::InvalidInput, message).into()))?;
   env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-  let mut viewport = egui::ViewportBuilder::default().with_title("ArtCraft").with_app_id(APP_ID).with_inner_size([1440.0, 900.0]).with_min_inner_size([960.0, 640.0]);
+  let mut viewport = egui::ViewportBuilder::default().with_title("ArtCraft").with_app_id(APP_ID).with_inner_size([1440.0, 900.0]).with_min_inner_size([360.0, 480.0]).with_drag_and_drop(true);
   if let Some(icon) = app_icon() {
     viewport = viewport.with_icon(icon);
   }

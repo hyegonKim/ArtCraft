@@ -431,6 +431,8 @@ fn main() -> eframe::Result {
                     if !mpacks.is_empty() {
                         let _ = app.session.execute("profile.import", &serde_json::json!({ "paths": mpacks }));
                         let _ = app.session.execute("preset.import", &serde_json::json!({ "paths": mpacks }));
+                        app.movavi.studio_open = true;
+                        app.movavi.studio_tab = 2;
                     }
                     // listed and read on the import worker once the window shows (issue #374: never
                     // here, before the first frame, where a large folder kept the window from
@@ -449,9 +451,21 @@ fn main() -> eframe::Result {
                     match slug.trim().to_ascii_lowercase().as_str() {
                         "photo-manager" | "movavi-photo-manager" | "albums" => {
                             let _ = app.session.execute("movavi.autoOrganizeAlbums", &serde_json::json!({}));
+                            app.movavi.studio_open = true;
+                            app.movavi.studio_tab = 0;
                         }
                         "duplicates" => {
                             let _ = app.session.execute("movavi.findDuplicates", &serde_json::json!({ "filter": true }));
+                            app.movavi.studio_open = true;
+                            app.movavi.studio_tab = 0;
+                        }
+                        "plugins" | "movavi-plugins" => {
+                            app.movavi.studio_open = true;
+                            app.movavi.studio_tab = 1;
+                        }
+                        "bazaar" | "effects-store" => {
+                            app.movavi.studio_open = true;
+                            app.movavi.studio_tab = 2;
                         }
                         _ => {}
                     }

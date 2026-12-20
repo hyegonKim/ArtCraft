@@ -14,7 +14,11 @@ import { PreviewPanel } from "./preview/components";
 import { EditorHeader } from "./components/editor/editor-header";
 import { EditorErrorBoundary } from "./components/editor/editor-error-boundary";
 import { Onboarding } from "./components/editor/onboarding";
-import { MobileGate } from "./components/editor/mobile-gate";
+import {
+  MobileGate,
+  useResponsiveEditorLayout,
+  type MobileWorkspaceTab,
+} from "./components/editor/mobile-gate";
 import { usePanelStore } from "./editor/panel-store";
 import { usePasteMedia } from "./media/use-paste-media";
 import { useEditor } from "./editor/use-editor";
@@ -202,6 +206,79 @@ function ReadyEditorLayout() {
     [overlaySource.definitions, overlays],
   );
 
+  const { layoutMode, mobilePanel, setMobilePanel, minHitTargetPx } =
+    useResponsiveEditorLayout();
+
+  if (layoutMode === "mobile") {
+    const tabs: { id: MobileWorkspaceTab; label: string }[] = [
+      { id: "preview", label: "Preview" },
+      { id: "assets", label: "Assets & Effects" },
+      { id: "properties", label: "Inspector" },
+    ];
+    return (
+      <div className="flex size-full flex-col overflow-hidden">
+        <div
+          role="tablist"
+          aria-label="Mobile Video Editor Workspace"
+          className="flex shrink-0 items-center gap-1.5 border-b px-2 py-1.5"
+        >
+          {tabs.map((tab) => {
+            const active = mobilePanel === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobilePanel(tab.id)}
+                style={{ minHeight: `${minHitTargetPx - 6}px` }}
+                className={`flex-1 rounded-md px-3 text-xs font-medium transition-colors ${
+                  active
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-accent/50 text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <ResizablePanelGroup
+          direction="vertical"
+          className="min-h-0 flex-1 gap-[0.18rem]"
+        >
+          <ResizablePanel defaultSize={56} minSize={28} maxSize={80} className="min-h-0 px-2 pt-1">
+            {mobilePanel === "preview" && (
+              <PreviewPanel
+                overlayControls={overlayControls}
+                overlayInstances={overlaySource.instances}
+                onOverlayVisibilityChange={setOverlayVisibility}
+              />
+            )}
+            {mobilePanel === "assets" && <AssetsPanel />}
+            {mobilePanel === "properties" && <PropertiesPanel />}
+          </ResizablePanel>
+
+          <ResizableHandle withHandle />
+
+          <ResizablePanel
+            defaultSize={44}
+            minSize={20}
+            maxSize={72}
+            className="min-h-0 px-2 pb-2"
+            style={{
+              paddingBottom: "max(0.5rem, env(safe-area-inset-bottom, 0px))",
+            }}
+          >
+            <Timeline />
+          </ResizablePanel>
+        </ResizablePanelGroup>
+      </div>
+    );
+  }
+
+  // Desktop & Pad (>= 600px): 100% identical 3-column + bottom Timeline desktop parity.
   return (
     <ResizablePanelGroup
       direction="vertical"

@@ -416,10 +416,17 @@ fn run_desktop(reporter: &crash_report::Shutdown) -> eframe::Result {
             app.set_startup_update_check(startup_update_check(control_port));
             app.set_gpu_failure_bridge(gpu_failures);
             app.ui.start_screen = show_home;
+            if !mpacks.is_empty() {
+                app.movavi_ui.open = true;
+                app.movavi_ui.active_tab = 0;
+            }
             if let Some(n) = notice {
                 app.ui.status = n;
             } else if let Some(wf) = workflow.as_deref() {
                 app.ui.status = format!("Movavi Extension & Effects workflow `{wf}` active");
+                app.movavi_ui.open = true;
+                let low = wf.trim().to_ascii_lowercase();
+                app.movavi_ui.active_tab = if low.contains("plugin") { 1 } else { 0 };
             }
             if let Some(r) = recovery {
                 app.offer_recovery(r);

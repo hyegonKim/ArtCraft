@@ -146,6 +146,7 @@ pub enum ShellAction {
   SignIn,
   SignOut,
   OpenSettings,
+  OpenMovaviStudio,
   SetViewMode(ViewMode),
   SetAutoplay(bool),
   ToggleSelect,
@@ -326,8 +327,11 @@ pub fn page_header(ui: &mut Ui, page: Page, feed_toggles: Option<FeedToggles>) -
   let (crumb, _) = ui.allocate_exact_size(galley.size() + vec2(12.0, 8.0), Sense::hover());
   ui.painter().rect_filled(crumb, 0.0, theme::INK);
   ui.painter().galley(crumb.center() - galley.size() / 2.0, galley, theme::BG);
-  if let Some(t) = feed_toggles {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+  ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+    if widgets::ghost(ui, Icon::Sparkles, Some("Movavi"), "Movavi Suite 27 · Photo, Bazaar & W^X Touch Studio", false).clicked() {
+      action = Some(ShellAction::OpenMovaviStudio);
+    }
+    if let Some(t) = feed_toggles {
       if let Some(m) = view_toggle(ui, t.mode) {
         action = Some(ShellAction::SetViewMode(m));
       }
@@ -340,8 +344,8 @@ pub fn page_header(ui: &mut Ui, page: Page, feed_toggles: Option<FeedToggles>) -
       if segmented(ui, &[(Icon::SquareCheck, if t.selecting { "Exit selection" } else { "Select items" }, t.selecting)]).is_some() {
         action = Some(ShellAction::ToggleSelect);
       }
-    });
-  }
+    }
+  });
   action
 }
 
