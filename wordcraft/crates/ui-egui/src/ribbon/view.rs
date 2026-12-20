@@ -132,6 +132,9 @@ pub(super) fn view(app: &mut WordApp, ui: &mut Ui) {
     });
     group(ui, "Templates", None, app, |ui, app| {
         big(ui, app, "documentTemplate", "Templates", "tools.templates", json!({}), false);
+        let studio_open = app.movavi_ui.open;
+        let resp = big_toggle(ui, app, "documentTemplate", "PDFChef\nStudio", "ui.movaviStudio", studio_open);
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, studio_open, "PDFChef Studio"));
     });
 }
 

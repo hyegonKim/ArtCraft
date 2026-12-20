@@ -154,6 +154,13 @@ pub fn run_ui_command(app: &mut LightcraftApp, id: &str, p: &Value) -> Option<Re
         let ctx = app.tasks.repaint.clone().unwrap_or_default();
         return Some(crate::lightroom_import::command(app, id, p, &ctx));
     }
+    if matches!(id, "dialog.movaviStudio" | "window.movaviStudio") {
+        app.movavi.studio_open = p.get("open").or_else(|| p.get("value")).and_then(Value::as_bool).unwrap_or(!app.movavi.studio_open);
+        if let Some(tab) = p.get("tab").and_then(Value::as_u64) {
+            app.movavi.studio_tab = (tab as u8).min(2);
+        }
+        return Some(Ok(json!({ "open": app.movavi.studio_open, "tab": app.movavi.studio_tab })));
+    }
     if id == "develop.auto" {
         return Some(crate::auto_settings::command(app, p));
     }

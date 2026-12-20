@@ -67,6 +67,7 @@ pub struct EditImagePage {
   error: Option<String>,
   pending_open: Option<(u32, u32, Vec<u8>, String)>,
   pending_project: Option<ImageProject>,
+  mobile_tab: u8,
 }
 
 /// UI-only stroke ownership. An outside sample breaks the anchor, not the undo group.
@@ -256,7 +257,7 @@ struct DocumentSnapshot {
 
 impl Default for EditImagePage {
   fn default() -> Self {
-    Self { width: DEFAULT_CANVAS_W, height: DEFAULT_CANVAS_H, layers: vec![CanvasLayer::new_solid("Layer 1", DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, [0, 0, 0, 0])], active_layer: 0, tool: DrawTool::Brush, brush_radius: 10.0, brush_hardness: 0.75, brush_color: [45, 129, 255, 255], sharpen: 0.55, edge_contrast: 0.40, edge_shift: 0.0, filter: FilterPreset::EdgeGlow, filter_intensity: 0.65, exposure: 0.0, contrast: 0.0, saturation: 0.0, levels: Levels::default(), levels_preview: true, curves: Curves::default(), curves_preview: true, edit_mask: false, mask_value: 0, rename_buffer: None, initialized: false, texture: None, composite_cache: None, texture_region: None, preview_reduced: false, dirty: true, last_drag_uv: None, brush_gesture: BrushGesture::default(), fit_view: true, zoom: 1.0, pan: Vec2::ZERO, undo: Vec::new(), redo: Vec::new(), pending_edit: None, edit_mutated: false, history_budget: HISTORY_BUDGET_BYTES, history_note: None, error: None, pending_open: None, pending_project: None }
+    Self { width: DEFAULT_CANVAS_W, height: DEFAULT_CANVAS_H, layers: vec![CanvasLayer::new_solid("Layer 1", DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, [0, 0, 0, 0])], active_layer: 0, tool: DrawTool::Brush, brush_radius: 10.0, brush_hardness: 0.75, brush_color: [45, 129, 255, 255], sharpen: 0.55, edge_contrast: 0.40, edge_shift: 0.0, filter: FilterPreset::EdgeGlow, filter_intensity: 0.65, exposure: 0.0, contrast: 0.0, saturation: 0.0, levels: Levels::default(), levels_preview: true, curves: Curves::default(), curves_preview: true, edit_mask: false, mask_value: 0, rename_buffer: None, initialized: false, texture: None, composite_cache: None, texture_region: None, preview_reduced: false, dirty: true, last_drag_uv: None, brush_gesture: BrushGesture::default(), fit_view: true, zoom: 1.0, pan: Vec2::ZERO, undo: Vec::new(), redo: Vec::new(), pending_edit: None, edit_mutated: false, history_budget: HISTORY_BUDGET_BYTES, history_note: None, error: None, pending_open: None, pending_project: None, mobile_tab: 0 }
   }
 }
 
@@ -564,6 +565,42 @@ impl EditImagePage {
     result
   }
 
+  pub fn apply_movavi_rgba_op<F>(&mut self, op: F) -> Result<(), String>
+  where
+    F: FnOnce(&mut [u8], u32, u32) -> Result<(), String>,
+  {
+    if self.edit_mask {
+      return Err("Select Pixels to apply Movavi filters or plug-ins".into());
+    }
+    self.begin_edit();
+    let result = self.writable_active().and_then(|layer| {
+      let pixels = Arc::get_mut(&mut layer.pixels).ok_or("Layer pixels are still shared")?;
+      op(pixels, layer.width, layer.height)
+    });
+    if result.is_ok() {
+      self.changed();
+    }
+    self.finish_edit();
+    result
+  }
+
+  pub fn pinch_zoom(&mut self, factor: f32) {
+    if factor.is_finite() && factor > 0.0 {
+      self.fit_view = false;
+      self.zoom = (self.zoom * factor).clamp(0.05, 8.0);
+    }
+  }
+
+  pub fn pan_by(&mut self, delta: Vec2) {
+    if delta.is_finite() {
+      self.pan += delta;
+    }
+  }
+
+  pub fn cycle_mobile_tab(&mut self, dir_right: bool) {
+    self.mobile_tab = if dir_right { (self.mobile_tab + 1) % 3 } else { (self.mobile_tab + 2) % 3 };
+  }
+
   pub fn ui(&mut self, ui: &mut Ui, env: &mut Env<'_>) {
     if self.rename_buffer.is_none() && self.pending_open.is_none() && self.pending_project.is_none() && !ui.ctx().egui_wants_keyboard_input() {
       let undo = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::Z);
@@ -577,14 +614,41 @@ impl EditImagePage {
     if let Err(error) = self.refresh_texture(&env.ctx) {
       self.error = Some(error);
     }
-    let area = ui.max_rect().shrink2(vec2(16.0, 12.0));
+    let full_rect = ui.max_rect();
+    let is_mobile_compact = full_rect.width() < crate::movavi_touch::PAD_MIN_WIDTH_PT;
+    let area = full_rect.shrink2(if is_mobile_compact { vec2(8.0, 8.0) } else { vec2(16.0, 12.0) });
     let mut root = ui.new_child(egui::UiBuilder::new().max_rect(area));
-    root.columns(3, |cols| {
-      cols[0].set_max_width(270.0);
-      egui::ScrollArea::vertical().id_salt("edit_img_left").show(&mut cols[0], |ui| self.tools_column(ui, env));
-      self.canvas_column(&mut cols[1], env);
-      egui::ScrollArea::vertical().id_salt("edit_img_right").show(&mut cols[2], |ui| self.layers_column(ui, env));
-    });
+    if is_mobile_compact {
+      // Mobile (<600pt): single-column thumb-friendly tab switcher so no panel is crushed.
+      root.horizontal_wrapped(|ui| {
+        for (idx, label) in [(0u8, "Canvas"), (1u8, "Tools & Movavi"), (2u8, "Layers & Export")] {
+          if ui.selectable_label(self.mobile_tab == idx, label).clicked() {
+            self.mobile_tab = idx;
+          }
+        }
+        if ui.button("Movavi Studio").clicked() {
+          env.requests.push(AppRequest::OpenMovaviStudio);
+        }
+      });
+      root.add_space(6.0);
+      match self.mobile_tab {
+        0 => self.canvas_column(&mut root, env),
+        1 => {
+          egui::ScrollArea::vertical().id_salt("edit_img_mobile_tools").show(&mut root, |ui| self.tools_column(ui, env));
+        },
+        _ => {
+          egui::ScrollArea::vertical().id_salt("edit_img_mobile_layers").show(&mut root, |ui| self.layers_column(ui, env));
+        },
+      }
+    } else {
+      // Desktop & Pad (>=600pt): 100% identical 3-column desktop parity.
+      root.columns(3, |cols| {
+        cols[0].set_max_width(270.0);
+        egui::ScrollArea::vertical().id_salt("edit_img_left").show(&mut cols[0], |ui| self.tools_column(ui, env));
+        self.canvas_column(&mut cols[1], env);
+        egui::ScrollArea::vertical().id_salt("edit_img_right").show(&mut cols[2], |ui| self.layers_column(ui, env));
+      });
+    }
     if self.pending_edit.is_some() && !ui.input(|input| input.pointer.any_down()) {
       self.finish_edit();
     }
@@ -670,6 +734,11 @@ impl EditImagePage {
   }
 
   fn tools_column(&mut self, ui: &mut Ui, env: &mut Env<'_>) {
+    widgets::section_label(ui, "00 / Movavi & Touch", theme::ACCENT_INK);
+    if widgets::button(ui, Some(Icon::Sparkles), "Movavi Photo, Bazaar & W^X", Kind::Secondary, ui.available_width(), 32.0).clicked() {
+      env.requests.push(AppRequest::OpenMovaviStudio);
+    }
+    ui.add_space(8.0);
     widgets::section_label(ui, "01 / Tools", theme::ACCENT_INK);
     ui.horizontal(|ui| {
       if ui.add_enabled(!self.undo.is_empty(), egui::Button::new("Undo")).clicked() {

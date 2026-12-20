@@ -1,14 +1,17 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Link,
   useNavigate,
   useParams,
   useSearchParams,
 } from "react-router-dom";
-import { HouseIcon, MonitorIcon } from "lucide-react";
-import { Button } from "@storyteller/ui-button";
 import { MediaFilesApi } from "@storyteller/api";
 import { Stage3D, usePageSceneStore } from "@storyteller/ui-pagescene";
+import {
+  detectSceneResponsiveMode,
+  SceneTouchGestureBridge,
+  type SceneTouchGesture,
+  type SceneTouchSample,
+} from "./pagescene-touch";
 import { Lightbox } from "../../components/lightbox/lightbox";
 import {
   GalleryModal,
@@ -58,38 +61,17 @@ const DEFAULT_CAMERAS = [
   },
 ];
 
-// Stage3D fills its parent box; this wrapper is that box. It clamps
-// the editor to the SidebarInset area and feeds the lib its rect:
-//
-//   - `overflow-hidden h-full w-full` sizes Stage3D to the inset and
-//     prevents the inset from growing a scrollbar around the editor.
-//   - `getViewportSize` reports the wrapper's current rect. Consumers
-//     in the lib (getScale, absolute-positioned chrome) read it via
-//     `useViewportSize`.
-//   - The lib's `useViewportSize` only re-reads on `window` resize, so
-//     a ResizeObserver here dispatches a synthetic resize whenever our
-//     rect changes (sidebar collapse, browser resize).
-//   - `transform: translateZ(0)` makes this div a containing block
-//     for the lib's `position: fixed` overlays so they scope here.
-//
-// On entry the sidebar auto-collapses on desktop to give the lib's
-// 100vw-leaning layout the room it expects.
-
-// Gate the editor on mobile. The lib's layout is built around a
-// 100vw-leaning 3D viewport and pointer-precision controls (right-
-// click drag pan, WASD fly cam, gizmo handles), none of which work
-// on touch. The conditional is at the top level so that the editor's
-// heavier hooks (adapter construction, ResizeObserver, engine mount
-// inside Stage3D) never run on mobile.
+// Stage3D mounts across Desktop, Pad (>= 600px, 100% Desktop Parity), and
+// Mobile (< 600px, responsive touch controls) with multi-touch camera dolly/pan
+// and 2-finger Undo / 3-finger Redo gestures.
 export default function PageScene() {
-  const { isMobile } = useSidebar();
   return (
     <>
       <Seo
         title="Edit 3D - ArtCraft"
         description="Compose a 3D scene and generate AI images and videos from it."
       />
-      {isMobile ? <MobileGate /> : <PageSceneEditor />}
+      <PageSceneEditor />
     </>
   );
 }
@@ -333,11 +315,214 @@ function PageSceneEditor() {
     [sceneToken, setCurrent],
   );
 
+  const touchBridgeRef = useRef<SceneTouchGestureBridge | null>(null);
+  if (!touchBridgeRef.current) {
+    touchBridgeRef.current = new SceneTouchGestureBridge();
+  }
+  const [sawTouch, setSawTouch] = useState(false);
+  const [hudMessage, setHudMessage] = useState<string | null>(null);
+  const hudTimerRef = useRef<number | null>(null);
+  const [viewportInfo, setViewportInfo] = useState<{
+    width: number;
+    coarse: boolean;
+  }>(() => {
+    if (typeof window === "undefined") return { width: 1440, coarse: false };
+    const coarse =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: coarse)").matches;
+    return { width: window.innerWidth, coarse };
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const mql =
+      typeof window.matchMedia === "function"
+        ? window.matchMedia("(pointer: coarse)")
+        : null;
+    const sync = () => {
+      setViewportInfo({
+        width: window.innerWidth,
+        coarse: mql ? mql.matches : false,
+      });
+    };
+    sync();
+    window.addEventListener("resize", sync);
+    mql?.addEventListener?.("change", sync);
+    return () => {
+      window.removeEventListener("resize", sync);
+      mql?.removeEventListener?.("change", sync);
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashHud = useCallback((msg: string) => {
+    setHudMessage(msg);
+    if (typeof window !== "undefined") {
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+      }
+      hudTimerRef.current = window.setTimeout(() => {
+        setHudMessage(null);
+        hudTimerRef.current = null;
+      }, 1700);
+    }
+  }, []);
+
+  const responsiveMode = useMemo(
+    () =>
+      detectSceneResponsiveMode(
+        viewportInfo.width,
+        viewportInfo.coarse,
+        sawTouch,
+      ),
+    [sawTouch, viewportInfo.coarse, viewportInfo.width],
+  );
+
+  const dispatchUndoRedoKey = useCallback(
+    (redo: boolean) => {
+      if (typeof window === "undefined") return;
+      const evt = new KeyboardEvent("keydown", {
+        key: "z",
+        code: "KeyZ",
+        ctrlKey: true,
+        metaKey: true,
+        shiftKey: redo,
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(evt);
+      flashHud(redo ? "Redo · 3-Finger Tap" : "Undo · 2-Finger Tap");
+    },
+    [flashHud],
+  );
+
+  const findSceneCanvas = useCallback((): HTMLElement | null => {
+    const root = wrapperRef.current;
+    if (!root) return null;
+    return root.querySelector("canvas") ?? root;
+  }, []);
+
+  const dispatchCameraWheel = useCallback(
+    (deltaY: number, clientX?: number, clientY?: number) => {
+      const target = findSceneCanvas();
+      if (!target) return;
+      const rect = target.getBoundingClientRect();
+      target.dispatchEvent(
+        new WheelEvent("wheel", {
+          deltaY,
+          clientX: clientX ?? rect.left + rect.width * 0.5,
+          clientY: clientY ?? rect.top + rect.height * 0.5,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    },
+    [findSceneCanvas],
+  );
+
+  const handleSceneGestures = useCallback(
+    (gestures: readonly SceneTouchGesture[]) => {
+      for (const g of gestures) {
+        switch (g.type) {
+          case "undo-2finger-tap":
+            dispatchUndoRedoKey(false);
+            break;
+          case "redo-3finger-tap":
+            dispatchUndoRedoKey(true);
+            break;
+          case "pinch-zoom":
+            dispatchCameraWheel((1 - g.factor) * 260, g.centerX, g.centerY);
+            break;
+          case "two-finger-pan": {
+            const target = findSceneCanvas();
+            if (!target) break;
+            const mouseType =
+              g.phase === "start"
+                ? "mousedown"
+                : g.phase === "move"
+                  ? "mousemove"
+                  : "mouseup";
+            target.dispatchEvent(
+              new MouseEvent(mouseType, {
+                button: 2,
+                buttons: g.phase === "end" ? 0 : 2,
+                clientX: g.centerX,
+                clientY: g.centerY,
+                bubbles: true,
+                cancelable: true,
+              }),
+            );
+            break;
+          }
+        }
+      }
+    },
+    [dispatchCameraWheel, dispatchUndoRedoKey, findSceneCanvas],
+  );
+
+  const toSceneSamples = (touches: React.TouchList): SceneTouchSample[] => {
+    const out: SceneTouchSample[] = [];
+    for (let i = 0; i < touches.length; i += 1) {
+      const t = touches.item(i);
+      if (!t) continue;
+      const force =
+        typeof (t as unknown as { force?: number }).force === "number"
+          ? (t as unknown as { force?: number }).force
+          : undefined;
+      out.push({ id: t.identifier, x: t.clientX, y: t.clientY, force });
+    }
+    return out;
+  };
+
+  const resetCameras = useCallback(() => {
+    usePageSceneStore.getState().setCameras(structuredClone(DEFAULT_CAMERAS));
+    flashHud("Reset 3D Camera");
+  }, [flashHud]);
+
+  const showTouchBar = responsiveMode !== "desktop" || sawTouch;
+  const hitHeightPx = responsiveMode === "mobile" ? 42 : 38;
+
   return (
     <div
       ref={wrapperRef}
-      className="relative h-full w-full overflow-hidden"
+      data-responsive-layout={responsiveMode}
+      className="relative h-full w-full overflow-hidden touch-manipulation"
       style={{ transform: "translateZ(0)" }}
+      onPointerDown={(e) => {
+        if (e.pointerType === "pen") {
+          touchBridgeRef.current?.notifyStylus(performance.now());
+        } else if (e.pointerType === "touch") {
+          setSawTouch(true);
+        }
+      }}
+      onTouchStart={(e) => {
+        setSawTouch(true);
+        const gs =
+          touchBridgeRef.current?.onTouchStart(
+            toSceneSamples(e.changedTouches),
+            performance.now(),
+          ) ?? [];
+        if (gs.length > 0) handleSceneGestures(gs);
+      }}
+      onTouchMove={(e) => {
+        const gs =
+          touchBridgeRef.current?.onTouchMove(
+            toSceneSamples(e.changedTouches),
+          ) ?? [];
+        if (gs.length > 0) handleSceneGestures(gs);
+      }}
+      onTouchEnd={(e) => {
+        const ids = toSceneSamples(e.changedTouches).map((s) => s.id);
+        const gs =
+          touchBridgeRef.current?.onTouchEnd(ids, performance.now()) ?? [];
+        if (gs.length > 0) handleSceneGestures(gs);
+      }}
+      onTouchCancel={() => {
+        const gs = touchBridgeRef.current?.onTouchCancel() ?? [];
+        if (gs.length > 0) handleSceneGestures(gs);
+      }}
     >
       <Stage3D
         adapter={adapter}
@@ -378,31 +563,74 @@ function PageSceneEditor() {
         <DemoOutputOverlay imageToken={imageToken} videoToken={videoToken} />
       )}
       <SceneSplashModal currentSceneToken={sceneToken} />
-    </div>
-  );
-}
 
-function MobileGate() {
-  return (
-    <div className="flex h-full w-full items-center justify-center p-6">
-      <div className="flex max-w-sm flex-col items-center gap-4 text-center">
-        <div className="flex h-14 w-14 items-center justify-center border border-amber-400/30 bg-amber-500/25 text-amber-300">
-          <MonitorIcon  className="text-xl" />
+      {showTouchBar && (
+        <div
+          className="pointer-events-auto absolute right-3 bottom-3 z-50 flex items-center gap-1.5 rounded-lg border border-white/20 bg-black/85 px-2.5 py-1.5 text-xs text-white shadow-lg backdrop-blur-md"
+          style={{
+            marginBottom: "env(safe-area-inset-bottom, 0px)",
+            marginRight: "env(safe-area-inset-right, 0px)",
+          }}
+        >
+          <span className="px-1.5 font-mono text-[11px] font-semibold tracking-wider text-sky-300">
+            {responsiveMode === "pad"
+              ? "PAD · 100% PARITY"
+              : "MOBILE · 3D TOUCH"}
+          </span>
+          <button
+            type="button"
+            style={{ minHeight: `${hitHeightPx}px` }}
+            onClick={() => dispatchUndoRedoKey(false)}
+            className="rounded bg-white/10 px-2.5 font-medium hover:bg-white/20"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            style={{ minHeight: `${hitHeightPx}px` }}
+            onClick={() => dispatchUndoRedoKey(true)}
+            className="rounded bg-white/10 px-2.5 font-medium hover:bg-white/20"
+          >
+            Redo
+          </button>
+          <button
+            type="button"
+            style={{ minHeight: `${hitHeightPx}px` }}
+            onClick={() => dispatchCameraWheel(120)}
+            className="rounded bg-white/10 px-2.5 font-medium hover:bg-white/20"
+            aria-label="Zoom out 3D camera"
+          >
+            −
+          </button>
+          <button
+            type="button"
+            style={{ minHeight: `${hitHeightPx}px` }}
+            onClick={() => dispatchCameraWheel(-120)}
+            className="rounded bg-white/10 px-2.5 font-medium hover:bg-white/20"
+            aria-label="Zoom in 3D camera"
+          >
+            +
+          </button>
+          <button
+            type="button"
+            style={{ minHeight: `${hitHeightPx}px` }}
+            onClick={resetCameras}
+            className="rounded border border-white/15 px-2.5 text-[11px] hover:bg-white/10"
+          >
+            Reset Cam
+          </button>
         </div>
-        <h1 className="text-xl font-semibold text-white">
-          Edit 3D is desktop-only
-        </h1>
-        <p className="text-sm text-white/60 leading-relaxed">
-          The 3D editor needs a mouse and keyboard for camera flight, gizmo
-          handles, and precision selection. Open this page on a desktop or
-          laptop to start editing.
-        </p>
-        <Link to="/" className="mt-2">
-          <Button variant="primary" icon={HouseIcon}>
-            Back to home
-          </Button>
-        </Link>
-      </div>
+      )}
+
+      {hudMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="pointer-events-none absolute bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full border border-sky-400/60 bg-black/85 px-4 py-2 text-xs font-semibold text-white shadow-xl backdrop-blur"
+        >
+          {hudMessage}
+        </div>
+      )}
     </div>
   );
 }

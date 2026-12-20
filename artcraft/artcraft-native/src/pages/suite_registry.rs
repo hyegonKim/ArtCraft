@@ -53,15 +53,34 @@ pub fn resolve_binary(id: &str, override_dir: Option<&Path>, current_exe: &Path)
   Ok(binary)
 }
 
-/// Re-resolve immediately before launching. Only a registry app can become a process.
-pub fn launch(id: &str, override_dir: Option<&Path>, current_exe: &Path) -> Result<(), String> {
+/// Validate structured CLI arguments so no empty or NUL-containing argument is ever passed.
+fn validate_args(args: &[&str]) -> Result<(), String> {
+  if args.len() > 16 {
+    return Err("Too many launch arguments".into());
+  }
+  for arg in args {
+    if arg.is_empty() || arg.as_bytes().contains(&0) {
+      return Err("Invalid launch argument".into());
+    }
+  }
+  Ok(())
+}
+
+/// Re-resolve immediately before launching with structured arguments (no shell is ever invoked).
+pub fn launch_with_args(id: &str, args: &[&str], override_dir: Option<&Path>, current_exe: &Path) -> Result<(), String> {
+  validate_args(args)?;
   let binary = resolve_binary(id, override_dir, current_exe)?;
-  let mut child = Command::new(&binary).spawn().map_err(|err| format!("Couldn't open the app: {err}"))?;
+  let mut child = Command::new(&binary).args(args).spawn().map_err(|err| format!("Couldn't open the app: {err}"))?;
   // Reap when the separate app exits without blocking ArtCraft's UI thread.
   std::thread::spawn(move || {
     let _ = child.wait();
   });
   Ok(())
+}
+
+/// Re-resolve immediately before launching. Only a registry app can become a process.
+pub fn launch(id: &str, override_dir: Option<&Path>, current_exe: &Path) -> Result<(), String> {
+  launch_with_args(id, &[], override_dir, current_exe)
 }
 
 #[cfg(test)]
@@ -99,6 +118,9 @@ mod tests {
     for id in ["../photocraft", "/bin/sh", "photocraft;echo injected", "unknown"] {
       assert!(resolve_binary(id, None, &directory.0.join("artcraft-native")).is_err());
     }
+    assert!(validate_args(&["--workflow", "video-editor"]).is_ok());
+    assert!(validate_args(&[""]).is_err());
+    assert!(validate_args(&["bad\0arg"]).is_err());
   }
 
   #[test]
@@ -116,6 +138,7 @@ mod tests {
     let current_exe = directory.0.join("artcraft-native");
     assert!(resolve_binary("photocraft", None, &current_exe).is_err());
     assert!(launch("photocraft", None, &current_exe).is_err());
+    assert!(launch_with_args("photocraft", &["--workflow", "photo-editor"], None, &current_exe).is_err());
     fs::create_dir(directory.0.join(format!("photocraft{}", std::env::consts::EXE_SUFFIX))).unwrap();
     assert!(resolve_binary("photocraft", None, &current_exe).is_err());
   }

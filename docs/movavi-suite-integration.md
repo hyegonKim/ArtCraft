@@ -132,41 +132,57 @@ All clean-room behavioral specifications, class hierarchies, and serialization s
 - **`WordCraft` (`wordcraft/crates/engine/src/cmd/pdfchef.rs` & `wordcraft/crates/ui-egui/src/movavi_ui.rs`)**:
   - Bidirectional `MovaviPdfChef` reflow host (`file.pdfchefImport`, `pdfchef.importReflow`, `pdfchef.convertDocument`), 1-tap Bazaar Executive Brief template, in-memory `.pdf`/`.md` mobile drop reflow, and 2-tab responsive `PDFChef & Touch Studio` (`ui.movaviStudio`).
 
+### G. `ArtCraft Native` (`artcraft/artcraft-native`) & `ArtCraft Web / Tauri` (`artcraft/frontend` & `artcraft-services/frontend`)
+- **`ArtCraft Native` (`artcraft/artcraft-native/src/movavi_touch.rs`, `pages/edit_image.rs`, `pages/craft_suite.rs`, `pages/suite_registry.rs`, `shell.rs`)**:
+  - 3-tab responsive **Movavi Suite 27 · Photo, Bazaar & `W^X` Touch Studio** (`01 · Photo & AI`, `02 · Bazaar & .mpack`, `03 · W^X Plug-ins & Touch`) integrated non-destructively (with full `Undo`/`Redo` history) into `EditImagePage`:
+    - Movavi Photo Editor presets (`Magic Enhance`, `AI Sky Relight · Golden Sunset`, `Old Photo Restore & Natural Colorize`, `Portrait Beauty Retouch`, and `Polaroid` / `35mm Filmstrip` / `Gallery Matte` frames),
+    - Offline Bazaar `.mpack` / `.cube` 3D LUT starter packs (`Cinema Teal & Gold`, `Cyberpunk Neon`, `Vintage Kodachrome`) + in-memory `DroppedFile.bytes` ingestion,
+    - Clean-room Zero-JIT `W^X` PE32+ / Mach-O 64 / ELF64 / `.craftpkg` C++ RTTI plug-in inspector & Safe Rust filter runner (`EffectsOgl.dll`, `Filters.dll`),
+    - 10 Movavi Suite 27 Quick-Workflow deep-link cards in `Craft Suite` (`suite_registry::launch_with_args`, shell-free),
+    - **Pad (`>= 600pt`) 100% Desktop 3-column Parity** (`44pt` touch targets) + **Mobile (`< 600pt`) Responsive Workspace Tabs** (`Canvas` / `Tools & Movavi` / `Layers & Export`, `48pt` touch targets, auto-collapsed phone sidebar, `min_inner_size([360.0, 480.0])`) + Multi-Touch & Stylus UX (`2-finger tap Undo`, `3-finger tap Redo`, `PinchZoom`, `TwoFingerPan`, `LongPress`, `3-finger swipe`, `280ms` palm rejection, floating Touch Quick Bar & Gesture HUD).
+- **`ArtCraft Web / Tauri Frontends` (`artcraft/frontend` & `artcraft-services/frontend`)**:
+  - Replaced legacy `"Desktop only (for now)"` `MobileGate` blockers in `VideoEditor` (`mobile-gate.tsx`, `VideoEditor.tsx`, `touch-gestures.ts`) and `"Edit 3D is desktop-only"` in `PageScene` (`pagescene.tsx`, `pagescene-touch.ts`) with non-blocking responsive hosts:
+    - **Pad (`>= 600px`)**: **100% Desktop Parity** — renders the exact 3-column (`AssetsPanel` | `PreviewPanel` | `PropertiesPanel`) + bottom `Timeline` `ResizablePanelGroup` in `VideoEditor` and full `Stage3D` viewport in `PageScene` with `44px` touch hit targets.
+    - **Mobile (`< 600px`)**: Renders thumb-friendly `48px` workspace tabs (`Preview` / `Assets & Effects` / `Inspector`) above `Timeline` in `VideoEditor` and live `Stage3D` with multi-touch camera dolly/pan translation in `PageScene`.
+    - **Multi-Touch & Stylus Gestures**: `2-finger tap -> Undo`, `3-finger tap -> Redo`, `2-finger pinch -> Timeline/Preview/3D Camera Zoom`, `2-finger drag -> 3D Camera Right-Button Pan`, `3-finger swipe -> Mobile Panel Cycle`, `280ms` stylus palm rejection, floating Touch Quick Bar, and Touch Gesture HUD toast.
+
 ---
 
 ## 4. Movavi Plug-in, Factory, Bundle & Offline Bazaar Matrix (`W^X` Mobile/Pad Safe)
 
-Because iOS, iPadOS, Android (`SELinux` `execmem` policy), and WebAssembly enforce strict **`W^X` (Write XOR Execute)** and forbid `dlopen` on arbitrary unsigned desktop `.dll`/`.dylib`/`.so` files, ArtCraft runs all Movavi and third-party native binary plug-ins inside its pure-Rust Zero-JIT `craft-native-plugin-host` (`VideoExtDllHost` + `AudioDllHost`) and packages portable mobile plug-in bundles as `.craftpkg` (PKZIP manifest + guest binary + SHA-256 digest):
+Because iOS, iPadOS, Android (`SELinux` `execmem` policy), and WebAssembly enforce strict **`W^X` (Write XOR Execute)** and forbid `dlopen` on arbitrary unsigned desktop `.dll`/`.dylib`/`.so` files, ArtCraft runs all Movavi and third-party native binary plug-ins inside its pure-Rust Zero-JIT `craft-native-plugin-host` (`VideoExtDllHost` + `AudioDllHost`) and `artcraft-native::movavi_touch` clean-room `W^X` host, packaging portable mobile plug-in bundles as `.craftpkg` (PKZIP manifest + guest binary + SHA-256 digest):
 
-| Host Application | Native Binary / Bundle Formats Executed (`W^X` Safe) | Content & Store Formats | Key Plug-in & Bazaar Commands |
+| Host Application | Native Binary / Bundle Formats Executed (`W^X` Safe) | Content & Store Formats | Key Plug-in, Bazaar & UI Entrypoints |
 | --- | --- | --- | --- |
 | **Craft-Extensions** (`craft-ext-core`) | `.craftpkg`, `.dll`, `.dylib`, `.so` (`MovaviPluginRegistry`) | `.mpack` (`config_V4`), `Bazaar` starter packs | `validate_movavi_bundle`, `bazaar_starter_catalog`, `synthesize_bazaar_starter_mpack` |
+| **ArtCraft Native** (`artcraft-native`) | `EffectsOgl.dll`, `Filters.dll`, `.dylib`, `.so`, `.craftpkg` | `.mpack`, `.cube` (3 offline Bazaar LUT packs) | Top header `Movavi` button, `Edit Image` `00 / Movavi & Touch`, `Craft Suite` 10 workflows |
 | **FilmCraft** | `EffectsOgl.dll`, `FiltersOgl.dll`, `.craftpkg`, `.frei0r`, `.ofx`, `.vst3`, `.clap` | `.mpack`, `.mepx`, `.mepb`, `.mepj`, `.cube` | `movavi.inspectPlugin`, `movavi.packMobilePlugin`, `movavi.installBazaarPack`, `movavi.exportPack` |
 | **PhotoCraft** | `EffectsOgl.dll`, `Filters.dll`, `.craftpkg`, `.8bf` (`Backend::NativeMovavi`) | `.mpack`, `.cube`, `.3dl` | `plugin.scan_file`, `plugin.apply`, `photo.importMovaviPack`, `synthesize_photo_bazaar_mpack` |
-| **LightCraft** | `EffectsOgl.dll`, `Filters.dll`, `.craftpkg`, `.8bf` (`plugins_8bf`) | `.mpack`, `.cube`, `.xmp` | `plugin.run`, `preset.import`, `profile.import`, `synthesize_lightcraft_bazaar_mpack` |
+| **LightCraft** | `EffectsOgl.dll`, `Filters.dll`, `.craftpkg`, `.8bf` (`plugins_8bf`) | `.mpack`, `.cube`, `.xmp` | `Window -> Movavi Photo Manager & Plug-in Studio…`, `--workflow photo-manager`, `plugin.run` |
 | **SoundCraft** | `FiltersSpeex.dll`, `.craftpkg`, `.clap`, `.vst3` (`AudioDllHost`) | `.mpack` (WAV/audio packs) | `audio.movaviInspectPlugin`, `audio.movaviApplyPlugin`, `audio.movaviInstallBazaarPack`, `audio.importMovaviPack` |
-| **EffectCraft** | `EffectsOgl.dll`, `.craftpkg`, `.aex`, `.prm`, `.ofx`, `.frei0r`, `.wasm` | `.mpack`, `.cube` | `effect.plugins.load` (`path`/`base64`/`sample`), `movavi.installBazaarPack`, `movavi.importPack` |
-| **DeckCraft** | `SlideshowTransitions.dll`, `.craftpkg` | `.mpack` (slide frames, LUTs, stickers) | `movavi.inspectPlugin`, `movavi.installBazaarPack`, `movavi.importPack` |
-| **PdfCraft** & **WordCraft** | `PDFCore.dll`, `PDFMerger.dll`, `libPDFCore.dylib`, `.craftpkg` | Bazaar Editorial Stamps & Executive Templates | `pdfchef.inspectBinary`, `pdfchef.installBazaarStamps`, `pdfchef.importReflow` |
+| **EffectCraft** | `EffectsOgl.dll`, `.craftpkg`, `.aex`, `.prm`, `.ofx`, `.frei0r`, `.wasm` | `.mpack`, `.cube` | `--workflow effects-store`, `effect.plugins.load` (`path`/`base64`/`sample`), `movavi.installBazaarPack` |
+| **DeckCraft** | `SlideshowTransitions.dll`, `.craftpkg` | `.mpack` (slide frames, LUTs, stickers) | `movavi.inspectPlugin`, `movavi.installBazaarPack`, `movavi.importPack`, `--workflow slideshow-maker` |
+| **PdfCraft** & **WordCraft** | `PDFCore.dll`, `PDFMerger.dll`, `libPDFCore.dylib`, `.craftpkg` | Bazaar Editorial Stamps & Executive Templates | `View -> PDFChef Studio` ribbon button, `--workflow pdfchef-word`, `pdfchef.inspectBinary`, `pdfchef.importReflow` |
 
 ---
 
 ## 5. Mobile (`< 600pt`), Pad (`>= 600pt` — 100% Desktop Parity) & Multi-Touch / Stylus UI/UX Architecture
 
-Implemented in `craft-libs/crates/tablet-host` (`v2`) and active across **all 9 GUI workspaces** (`Craft-Launcher`, `FilmCraft`, `PhotoCraft`, `LightCraft`, `SoundCraft`, `EffectCraft`, `DeckCraft`, `PdfCraft`, `WordCraft`):
+Implemented in `craft-libs/crates/tablet-host` (`v2`), `artcraft/artcraft-native/src/movavi_touch.rs`, and `video-editor`/`pagescene` responsive touch hosts across **all 10 Native GUI workspaces + Web/Tauri Frontends** (`Craft-Launcher`, `FilmCraft`, `PhotoCraft`, `LightCraft`, `SoundCraft`, `EffectCraft`, `DeckCraft`, `PdfCraft`, `WordCraft`, `ArtCraft Native`, and `ArtCraft Web/Tauri VideoEditor & PageScene`):
 
-1. **Pad (`ResponsiveLayout::PadFullParity` — `iPadOS` / `Galaxy Tab` / `Android Tablet` `>= 600pt`)**:
-   - **100% Desktop Parity**: Retains every desktop panel, timeline, node/layer stack, ribbon, ruler, multi-tab Movavi Studio window, and binary plug-in control identically to Windows/macOS/Linux desktop builds.
-   - Upgrades interactive widgets to **Apple HIG `44pt` / Material 3 `48dp`** minimum touch targets (`interact_size`, `12pt` button padding, `24pt` slider rails, `14pt` touch scrollbars, `10pt` rounded corners, and hardware safe-area insets).
-2. **Mobile Phone (`ResponsiveLayout::MobileCompact` — `iOS` / `Android` `< 600pt`)**:
-   - **100% Feature & Plug-in Parity in Thumb-Friendly Touch Sheets**: Every Movavi Studio dialog (`configure_studio_window`) automatically adapts into a safe-area-clamped bottom/center touch sheet (`width <= viewport.width - safe_area - 12pt`), with horizontally scrollable pill tab strips (`touch_tab_strip`), kinetic vertical scroll areas, and `48pt` thumb targets (`TabletModePref::MobileCompact` or automatic `< 600pt` detection).
-3. **Unified Multi-Touch & Stylus Gesture Engine (`TabletGestureRecognizer`)**:
-   - **2-Finger Tap**: Instant Undo (`edit.undo`) with **Touch Gesture HUD** toast (`paint_gesture_hud`).
-   - **3-Finger Tap**: Instant Redo (`edit.redo`) with **Touch Gesture HUD** toast.
-   - **2-Finger Pinch (`PinchZoom`)**: Smooth canvas, composition viewer, PDF page, or audio/video timeline zoom anchored to the pinch centroid.
-   - **2-Finger Drag (`TwoFingerPan`)**: Kinetic 2D canvas / timeline pan.
-   - **1-Finger Long-Press (`>= 0.45s`, `<= 14pt` drift)**: Context-opens the app's Movavi Studio / touch quick actions without needing right-click.
-   - **3-Finger Horizontal Swipe (`ThreeFingerSwipe`)**: Cycles Movavi Studio tabs when open, or scrubs timeline / flips slides & PDF pages when closed.
-   - **Apple Pencil & Samsung S-Pen Support**: Normalizes pressure (`0.0..=1.0`), tilt/azimuth, and enforces a **`280ms` single-finger palm-rejection window** (`should_reject_single_finger_palm`) while the stylus is on glass.
+1. **Pad (`ResponsiveLayout::PadFullParity` — `iPadOS` / `Galaxy Tab` / `Android Tablet` `>= 600pt` / `>= 600px`)**:
+   - **100% Desktop Parity**: Retains every desktop panel, 3-column layout, timeline, 3D stage, node/layer stack, ribbon, ruler, multi-tab Movavi Studio window, and binary plug-in control identically to Windows/macOS/Linux desktop builds — with zero `"Desktop only"` gates.
+   - Upgrades interactive widgets to **Apple HIG `44pt` / Material 3 `48dp`** minimum touch targets (`interact_size`, `12pt`–`14pt` button padding, `24pt` slider rails, `14pt` touch scrollbars, `10pt` rounded corners, and hardware safe-area insets).
+2. **Mobile Phone (`ResponsiveLayout::MobileCompact` — `iOS` / `Android` `< 600pt` / `< 600px`)**:
+   - **100% Feature & Plug-in Parity in Thumb-Friendly Touch Sheets & Workspace Tabs**: Every Movavi Studio dialog (`configure_studio_window`) automatically adapts into a safe-area-clamped bottom/center touch sheet (`width <= viewport.width - safe_area - 12pt`), multi-column editors (`EditImagePage`, `VideoEditor`) switch cleanly to full-width workspace tabs (`Preview` / `Assets` / `Inspector` + `Timeline`), and touch controls expand to `48pt` thumb targets.
+3. **Unified Multi-Touch & Stylus Gesture Engine (`TabletGestureRecognizer` & `TouchGestureTracker`)**:
+   - **2-Finger Tap**: Instant Undo (`edit.undo` / `editor.command.undo()`) with **Touch Gesture HUD** toast (`paint_gesture_hud`).
+   - **3-Finger Tap**: Instant Redo (`edit.redo` / `editor.command.redo()`) with **Touch Gesture HUD** toast.
+   - **2-Finger Pinch (`PinchZoom`)**: Smooth canvas, composition viewer, 3D camera, PDF page, or audio/video timeline zoom anchored to the pinch centroid.
+   - **2-Finger Drag (`TwoFingerPan`)**: Kinetic 2D canvas / timeline / 3D camera pan.
+   - **1-Finger Long-Press (`>= 0.45s`)**: Context-opens the app's Movavi Studio / touch quick controls without needing right-click.
+   - **3-Finger Horizontal Swipe (`ThreeFingerSwipe`)**: Cycles Movavi Studio tabs when open, or switches mobile panels / scrubs timeline / flips slides & PDF pages when closed.
+   - **Apple Pencil & Samsung S-Pen Support**: Normalizes pressure (`0.0..=1.0`), tilt/azimuth, and enforces a **`280ms` single-finger palm-rejection window** while the stylus is on glass.
    - **Zero-Filesystem Byte-Stream Drop Ingestion (`egui::DroppedFile::bytes()`)**: Dropping `.mpack`, `.craftpkg`, `.dll`/`.dylib`/`.so`, `.mepx`/`.mepb`, or `.pdf` files from iPadOS Slide Over / Files.app, Android SAF (`content://`), or Web browsers works 100% in memory (`base64` / `hex`) with zero local filesystem path required.
+
 

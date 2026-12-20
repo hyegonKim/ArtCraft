@@ -113,6 +113,8 @@ pub enum AppRequest {
     pixels: Vec<u8>,
     card_name: String,
   },
+  /// Toggle/open the Movavi Suite 27 Photo, Bazaar & W^X Multi-Touch Studio window.
+  OpenMovaviStudio,
 }
 
 /// Which feed a library page is for.
