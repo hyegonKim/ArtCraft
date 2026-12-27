@@ -3,6 +3,7 @@
 pub mod actionset;
 mod addons;
 mod apiref;
+pub mod apple_freeform;
 pub(crate) mod appearance;
 pub mod arrowheads;
 mod artboardalign;
@@ -408,6 +409,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(preflight::specs());
         v.extend(genshapefill::specs());
         v.extend(capture::specs());
+        v.extend(apple_freeform::specs());
         // Last, so the reference it writes ends with its own section.
         v.extend(apiref::specs());
         v

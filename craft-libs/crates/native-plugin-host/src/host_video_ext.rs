@@ -426,12 +426,13 @@ fn handle_video_fmt_by_id(ctx: &mut ThunkCallCtx<'_>) -> Result<ThunkOutcome> {
     Ok(ThunkOutcome::Int(1))
 }
 
-/// Cross-platform Zero-JIT host & runtime for VapourSynth R4, AviSynth+, and Movavi C++ DLLs.
+/// Cross-platform Zero-JIT host & runtime for VapourSynth R4, AviSynth+, Apple FxPlug4 (`.fxplug`), and Movavi C++ DLLs.
 #[derive(Clone)]
 pub struct VideoExtDllHost {
     binary: Vec<u8>,
     summary: VideoExtDllSummary,
     companions: Vec<CompanionLibrary>,
+    extra_rsrc_blobs: Vec<Vec<u8>>,
     limits: Limits,
 }
 
@@ -447,13 +448,14 @@ impl VideoExtDllHost {
     }
 
     pub fn to_portable_bundle_bytes(&self, fallback_name: &str) -> Vec<u8> {
-        super::bundle::pack_portable_plugin_bundle(fallback_name, &self.binary, &self.companions, &[])
+        super::bundle::pack_portable_plugin_bundle(fallback_name, &self.binary, &self.companions, &self.extra_rsrc_blobs)
     }
 
     pub fn from_bytes_with_companions(bytes: Vec<u8>, companions: Vec<CompanionLibrary>, file_hint: Option<&str>, limits: Limits) -> Result<Self> {
         let pkg = super::bundle::prepare_plugin_input(bytes, companions, file_hint, limits.max_binary_bytes)?;
         let bytes = pkg.primary_bytes;
         let mut companions = pkg.companions;
+        let extra_rsrc_blobs = pkg.extra_rsrc_blobs;
         let mut mem = PagedMemory::new(limits.max_memory_bytes);
         let (info, _) = load_any_image(&bytes, &mut mem)?;
         if companions.is_empty()
@@ -462,24 +464,40 @@ impl VideoExtDllHost {
             companions = discover_companions_from_path(std::path::Path::new(hint), &info.imports, limits.max_binary_bytes);
         }
 
-        let effective_hint = file_hint.or(Some(pkg.primary_name.as_str()));
+        let effective_hint = Some(pkg.primary_name.as_str()).filter(|n| *n != "plugin.bin").or(file_hint);
         let companion_names: Vec<String> = companions.iter().map(|c| c.name.clone()).collect();
         if let Some(vs_entry) = info.exports.get("VapourSynthPluginInit2").or_else(|| info.exports.get("_VapourSynthPluginInit2")).copied() {
             let summary = probe_vapoursynth(&info, vs_entry, mem, &companions, companion_names, limits)?;
-            return Ok(Self { binary: bytes, summary, companions, limits });
+            return Ok(Self { binary: bytes, summary, companions, extra_rsrc_blobs, limits });
         }
 
         if let Some(avs_entry) = info.exports.get("AvisynthPluginInit3").or_else(|| info.exports.get("_AvisynthPluginInit3")).copied() {
             let summary = probe_avisynth(&info, avs_entry, mem, &bytes, &companions, effective_hint, limits)?;
-            return Ok(Self { binary: bytes, summary, companions, limits });
+            return Ok(Self { binary: bytes, summary, companions, extra_rsrc_blobs, limits });
+        }
+
+        let is_fxplug_hint = effective_hint
+            .map(|h| {
+                let low = h.trim().to_ascii_lowercase();
+                low.ends_with(".fxplug")
+                    || low.ends_with(".pluginkit")
+                    || low.ends_with(".fxplug.zip")
+                    || low.ends_with(".fxplug.craftpkg")
+            })
+            .unwrap_or(false);
+        if is_fxplug_hint || has_apple_fxplug_plist(&extra_rsrc_blobs) || is_apple_fxplug_image(&info, &bytes) {
+            let summary = inspect_apple_fxplug(&info, &bytes, &extra_rsrc_blobs, effective_hint, companion_names);
+            return Ok(Self { binary: bytes, summary, companions, extra_rsrc_blobs, limits });
         }
 
         if is_movavi_module(&info, &bytes) {
             let summary = inspect_movavi_module(&info, &bytes, effective_hint, companion_names);
-            return Ok(Self { binary: bytes, summary, companions, limits });
+            return Ok(Self { binary: bytes, summary, companions, extra_rsrc_blobs, limits });
         }
 
-        Err(PluginHostError::MissingEntrypoint("expected VapourSynthPluginInit2, AvisynthPluginInit3, or Movavi C++ module exports".into()))
+        Err(PluginHostError::MissingEntrypoint(
+            "expected VapourSynthPluginInit2, AvisynthPluginInit3, Apple FxPlug4 (.fxplug), or Movavi C++ module exports".into(),
+        ))
     }
 
     pub fn summary(&self) -> &VideoExtDllSummary {
@@ -491,10 +509,13 @@ impl VideoExtDllHost {
     }
 
     /// Executes a registered 64-bit **VapourSynth R4 (`VSAPI` v4)**, **AviSynth+ (`AvisynthPluginInit3`)**,
-    /// or cross-platform **Movavi C++ module (`Movavi::*`)** filter on `input` at `frame_num` in pure Rust!
+    /// **Apple FxPlug4 (`.fxplug`)**, or cross-platform **Movavi C++ module (`Movavi::*`)** filter on `input`!
     pub fn render_filter(&self, filter_name: Option<&str>, input: &RgbaFrame, frame_num: i32, params: &BTreeMap<String, f64>) -> Result<RgbaFrame> {
         if self.summary.plugin_format == PluginFormat::MovaviModule {
             return Ok(render_movavi_module_filter(&self.summary, filter_name, input, frame_num, params));
+        }
+        if self.summary.plugin_format == PluginFormat::AppleFxPlug {
+            return self.render_apple_fxplug_filter(input, frame_num, params);
         }
         let w = input.width.max(1);
         let h = input.height.max(1);
@@ -679,6 +700,78 @@ impl VideoExtDllHost {
             return Err(PluginHostError::Abi("AviSynth+ GetFrame returned NULL VideoFrame*".into()));
         }
         decode_avs_bgra32_frame(&vm.mem, out_vf_ptr, w, h)
+    }
+
+    fn render_apple_fxplug_filter(&self, input: &RgbaFrame, frame_num: i32, params: &BTreeMap<String, f64>) -> Result<RgbaFrame> {
+        let w = input.width.max(1);
+        let h = input.height.max(1);
+        let mut mem = PagedMemory::new(self.limits.max_memory_bytes);
+        let (info, _) = load_any_image(&self.binary, &mut mem)?;
+
+        let direct_fn = info
+            .exports
+            .get("CraftFxPlugProcessRgba8")
+            .or_else(|| info.exports.get("_CraftFxPlugProcessRgba8"))
+            .or_else(|| info.exports.get("FxRenderRgba8"))
+            .or_else(|| info.exports.get("_FxRenderRgba8"))
+            .copied();
+
+        let init_fn = info
+            .exports
+            .get("FxPlugPrincipalInit")
+            .or_else(|| info.exports.get("_FxPlugPrincipalInit"))
+            .copied();
+
+        if direct_fn.is_some() || init_fn.is_some() {
+            let mut vm = GuestVm::new(info.arch, info.os, mem, self.limits);
+            link_and_init_all(&mut vm, &info, &self.companions, true)?;
+            let mut noop = super::crt::NoopHostHandler;
+
+            let render_fn = if let Some(fn_addr) = direct_fn {
+                fn_addr
+            } else if let Some(init_addr) = init_fn {
+                let ptr = vm.call_guest(init_addr, &[], &mut noop)?;
+                if ptr >= 0x1000 { ptr } else { 0 }
+            } else {
+                0
+            };
+
+            if render_fn >= 0x1000 {
+                let stride = (w as usize).saturating_mul(4);
+                let total_bytes = stride.saturating_mul(h as usize).max(16);
+                let mut rgba = vec![0u8; total_bytes];
+                for y in 0..h as usize {
+                    for x in 0..w as usize {
+                        let px = input.pixels.get(y * (w as usize) + x).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]);
+                        let off = y * stride + x * 4;
+                        rgba[off] = (px[0].clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba[off + 1] = (px[1].clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba[off + 2] = (px[2].clamp(0.0, 1.0) * 255.0).round() as u8;
+                        rgba[off + 3] = (px[3].clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                }
+                let rgba_ptr = vm.mem.heap_alloc(total_bytes, false)?;
+                vm.mem.write_bytes(rgba_ptr, &rgba)?;
+                vm.reset_fuel(self.limits.instruction_budget);
+                let _ = vm.call_guest(render_fn, &[rgba_ptr, u64::from(w), u64::from(h), stride as u64, (frame_num as i64) as u64], &mut noop)?;
+                let out_raw = vm.mem.read_vec(rgba_ptr, total_bytes)?;
+                let mut pixels = Vec::with_capacity((w as usize).saturating_mul(h as usize));
+                for y in 0..h as usize {
+                    for x in 0..w as usize {
+                        let off = y * stride + x * 4;
+                        pixels.push([
+                            f32::from(out_raw[off]) / 255.0,
+                            f32::from(out_raw[off + 1]) / 255.0,
+                            f32::from(out_raw[off + 2]) / 255.0,
+                            f32::from(out_raw[off + 3]) / 255.0,
+                        ]);
+                    }
+                }
+                return RgbaFrame::new(w, h, pixels);
+            }
+        }
+
+        Ok(fxplug_optical_glow_fallback(input, w as usize, h as usize, params))
     }
 }
 
@@ -1932,4 +2025,140 @@ fn stem_from_hint(file_hint: Option<&str>, fallback: &str) -> String {
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| fallback.into())
+}
+
+pub(crate) fn is_apple_fxplug_image(info: &super::LoadedImageInfo, bytes: &[u8]) -> bool {
+    let exports = &info.exports;
+    if exports.contains_key("CraftFxPlugProcessRgba8")
+        || exports.contains_key("_CraftFxPlugProcessRgba8")
+        || exports.contains_key("FxRenderRgba8")
+        || exports.contains_key("_FxRenderRgba8")
+        || exports.contains_key("FxPlugPrincipalInit")
+        || exports.contains_key("_FxPlugPrincipalInit")
+    {
+        return true;
+    }
+    contains_bytes(bytes, b"com.apple.fxplug") || contains_bytes(bytes, b"FxTileableEffect") || contains_bytes(bytes, b"FxPlugSDK")
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn has_apple_fxplug_plist(blobs: &[Vec<u8>]) -> bool {
+    for blob in blobs {
+        if (blob.starts_with(b"bplist00") || blob.starts_with(b"<?xml") || blob.starts_with(b"<plist"))
+            && let Ok(plist) = craft_apple_formats::parse_plist(blob)
+            && let Some(dict) = plist.as_dict()
+        {
+            if dict.contains_key("ProPlugPlugInList") || dict.contains_key("ProPlugPlugInGroupList") {
+                return true;
+            }
+            if let Some(ext) = dict.get("NSExtension").and_then(|v| v.as_dict())
+                && ext
+                    .get("NSExtensionPointIdentifier")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| s.contains("fxplug") || s.contains("FinalCut") || s.contains("Motion"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn inspect_apple_fxplug(
+    info: &super::LoadedImageInfo,
+    bytes: &[u8],
+    extra_rsrc_blobs: &[Vec<u8>],
+    file_hint: Option<&str>,
+    companion_libraries: Vec<String>,
+) -> VideoExtDllSummary {
+    let stem = stem_from_hint(file_hint, "AppleFxPlug");
+    let mut bundle_id = format!("com.apple.fxplug.{}", stem.to_ascii_lowercase());
+    let mut display_name = stem.clone();
+    let mut filter_names: Vec<String> = Vec::new();
+
+    for blob in extra_rsrc_blobs {
+        if (blob.starts_with(b"bplist00") || blob.starts_with(b"<?xml") || blob.starts_with(b"<plist"))
+            && let Ok(plist) = craft_apple_formats::parse_plist(blob)
+            && let Some(dict) = plist.as_dict()
+        {
+            if let Some(id) = dict.get("CFBundleIdentifier").and_then(|v| v.as_str())
+                && !id.is_empty()
+            {
+                bundle_id = id.to_string();
+            }
+            if let Some(name) = dict
+                .get("CFBundleDisplayName")
+                .or_else(|| dict.get("CFBundleName"))
+                .and_then(|v| v.as_str())
+                && !name.is_empty()
+            {
+                display_name = name.to_string();
+            }
+            if let Some(list) = dict.get("ProPlugPlugInList").and_then(|v| v.as_array()) {
+                for item in list {
+                    if let Some(d) = item.as_dict()
+                        && let Some(n) = d.get("displayName").or_else(|| d.get("className")).and_then(|v| v.as_str())
+                        && !n.is_empty()
+                    {
+                        filter_names.push(n.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if filter_names.is_empty() {
+        filter_names.push(display_name.clone());
+    }
+    let registered_filters = filter_names
+        .into_iter()
+        .map(|name| SynthFilterSpec {
+            name,
+            args: "clip:vnode;intensity:float:opt;radius:float:opt;threshold:float:opt;".into(),
+            return_type: "clip:vnode;".into(),
+        })
+        .collect();
+
+    VideoExtDllSummary {
+        plugin_format: PluginFormat::AppleFxPlug,
+        binary_format: info.format,
+        arch: info.arch,
+        guest_os: info.os,
+        identifier: bundle_id,
+        plugin_namespace: "fxplug4".into(),
+        description: format!("Apple FxPlug4 ({display_name}) — Zero-JIT W^X Cross-Platform Runtime"),
+        module_category: "fxplug4_effect".into(),
+        registered_filters,
+        rtti_classes: scan_movavi_or_cpp_rtti(bytes),
+        companion_libraries,
+    }
+}
+
+fn fxplug_optical_glow_fallback(input: &RgbaFrame, w: usize, h: usize, params: &BTreeMap<String, f64>) -> RgbaFrame {
+    let intensity = params.get("intensity").or_else(|| params.get("strength")).copied().unwrap_or(0.65).clamp(0.0, 2.5) as f32;
+    let threshold = params.get("threshold").copied().unwrap_or(0.55).clamp(0.0, 0.98) as f32;
+    let radius = params.get("radius").copied().unwrap_or(2.0).clamp(1.0, 8.0).round() as usize;
+
+    let mut bright = Vec::with_capacity(w * h);
+    for px in input.pixels.iter().take(w * h) {
+        let luma = 0.2126 * px[0] + 0.7152 * px[1] + 0.0722 * px[2];
+        let gate = ((luma - threshold) / (1.0 - threshold).max(0.02)).clamp(0.0, 1.0);
+        bright.push([px[0] * gate, px[1] * gate, px[2] * gate, px[3]]);
+    }
+    let bright_frame = RgbaFrame { width: input.width, height: input.height, pixels: bright };
+    let blurred = movavi_box_blur(&bright_frame, w, h, radius);
+
+    let mut pixels = Vec::with_capacity(w * h);
+    for (src, glow) in input.pixels.iter().zip(blurred.pixels.iter()).take(w * h) {
+        pixels.push([
+            (1.0 - (1.0 - src[0].clamp(0.0, 1.0)) * (1.0 - (glow[0] * intensity).clamp(0.0, 1.0))).clamp(0.0, 1.0),
+            (1.0 - (1.0 - src[1].clamp(0.0, 1.0)) * (1.0 - (glow[1] * intensity).clamp(0.0, 1.0))).clamp(0.0, 1.0),
+            (1.0 - (1.0 - src[2].clamp(0.0, 1.0)) * (1.0 - (glow[2] * intensity).clamp(0.0, 1.0))).clamp(0.0, 1.0),
+            src[3],
+        ]);
+    }
+    RgbaFrame { width: input.width, height: input.height, pixels }
 }

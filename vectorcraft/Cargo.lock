@@ -979,6 +979,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-codepage"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6d620e971e820b517b11a99cad040ebac670e1e2#6d620e971e820b517b11a99cad040ebac670e1e2"
@@ -6541,6 +6549,7 @@ version = "0.24.1"
 dependencies = [
  "cfb",
  "chrono",
+ "craft-apple-formats",
  "craft-docpath",
  "craft-proof",
  "crc32fast",

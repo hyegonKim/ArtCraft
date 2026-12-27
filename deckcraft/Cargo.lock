@@ -845,6 +845,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-audio"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=63196e66f3033a6623eb629af95a104d26986725#63196e66f3033a6623eb629af95a104d26986725"
@@ -1110,6 +1118,7 @@ name = "deckcraft-engine"
 version = "0.18.1"
 dependencies = [
  "chrono",
+ "craft-apple-formats",
  "craft-media",
  "craft-video",
  "deckcraft-anim",

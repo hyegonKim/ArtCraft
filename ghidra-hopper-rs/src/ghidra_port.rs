@@ -229,6 +229,47 @@ impl GhidraProgram {
         prog
     }
 
+    pub fn from_elf_image(name: impl Into<String>, img: &crate::elf64::Elf64Image) -> Self {
+        let mut prog = Self {
+            name: name.into(),
+            segments: img.segments.clone(),
+            symbol_table: img.exported_symbols.clone(),
+            external_methods: BTreeMap::new(),
+            references: Vec::new(),
+            eol_comments: BTreeMap::new(),
+            bookmarks: Vec::new(),
+            objc_stub_selectors: BTreeMap::new(),
+            switch_hints: SwitchHintTable::default(),
+            data_types: ObjcDataTypes::default(),
+            next_external_addr: 0x2000_0000_0000,
+        };
+        for (&plt_addr, sym) in &img.plt_stubs {
+            prog.symbol_table.insert(plt_addr, format!("plt::{sym}"));
+        }
+        for (idx, &fn_va) in img.eh_frame_functions.iter().enumerate() {
+            prog.symbol_table
+                .entry(fn_va)
+                .or_insert_with(|| format!("FUN_{fn_va:x}"));
+            if idx < 8 {
+                prog.bookmarks.push(GhidraBookmark {
+                    address: fn_va,
+                    bookmark_type: "HopperTag".into(),
+                    category: "ELF64EhFrameFDE".into(),
+                    comment: format!(".eh_frame FDE procedure @ 0x{fn_va:x}"),
+                });
+            }
+        }
+        if let Some(ref bid) = img.gnu_build_id {
+            prog.bookmarks.push(GhidraBookmark {
+                address: img.entry_point,
+                bookmark_type: "HopperTag".into(),
+                category: "ELF64BuildId".into(),
+                comment: format!("GNU build-id: {bid}"),
+            });
+        }
+        prog
+    }
+
     pub fn text_segment(&self) -> Option<&Segment> {
         self.segments.first()
     }

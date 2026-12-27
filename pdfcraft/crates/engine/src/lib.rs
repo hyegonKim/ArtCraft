@@ -14,6 +14,7 @@
 
 pub mod acrobat_api_plugin;
 pub mod actions;
+pub mod apple_preview;
 pub mod autotag;
 mod bookmarks;
 pub mod build_info;

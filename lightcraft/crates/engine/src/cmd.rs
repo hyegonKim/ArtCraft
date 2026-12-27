@@ -5,6 +5,7 @@
 //! `edit.*` (undo/redo), and queries (`catalog.query`, `photo.inspect`, `develop.get`…).
 
 mod activity;
+pub mod apple_photomator;
 mod before;
 pub mod book;
 pub mod bridge;
@@ -193,6 +194,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(tether::specs());
         v.extend(video::specs());
         v.extend(movavi_manager::specs());
+        v.extend(apple_photomator::specs());
         v.extend(crate::plugins_8bf::specs());
         v
     })

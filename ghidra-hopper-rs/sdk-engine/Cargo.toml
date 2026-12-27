@@ -1,8 +1,8 @@
 [package]
 name = "ghidra-hopper-rs"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
-description = "Rust-native Reverse Engineering Engine combining Ghidra P-Code/Decompiler with Hopper Disassembler's Byte-State Machine, ObjC/Swift Recovery, 4-Mode CFG, and MCP Server"
+description = "Rust-native Reverse Engineering Engine (v0.4.0) with Linux/macOS/Windows Headless Ghidra 12.2/12.3 Provider, ARM64 P-Code Lifter, Hopper 6.7.0 Byte-State Machine, and REA 7.2.0 Bridge"
 
 [dependencies]
 serde_json = "1"

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const BAD_ADDRESS: u64 = u64::MAX;
 
-/// Hopper `Segment.TYPE_*` byte state classification.
+/// Hopper `CommonTypes.h` `ByteType` state classification (HopperSDK 6.7.0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ByteType {
@@ -22,10 +22,13 @@ pub enum ByteType {
     Int64 = 6,
     Ascii = 7,
     Unicode = 8,
-    Align = 63,
-    Code = 65,
-    Procedure = 66,
-    Structure = 67,
+    ExternAddress = 0x3D,
+    ExternFunction = 0x3E,
+    Align = 0x3F,
+    Data = 0x40,
+    Code = 0x41,
+    Procedure = 0x42,
+    Structure = 0x43,
 }
 
 impl ByteType {
@@ -40,7 +43,10 @@ impl ByteType {
             ByteType::Int64 => "int64",
             ByteType::Ascii => "ascii",
             ByteType::Unicode => "unicode",
+            ByteType::ExternAddress => "extern_addr",
+            ByteType::ExternFunction => "extern_func",
             ByteType::Align => "align",
+            ByteType::Data => "data",
             ByteType::Code => "code",
             ByteType::Procedure => "procedure",
             ByteType::Structure => "structure",
@@ -398,22 +404,102 @@ impl Segment {
         }
         found
     }
+
+    /// Hopper Interactive Hotkey State Machine (`C` = Code, `P` = Procedure, `A` = Ascii,
+    /// `D` = Int64 Data, `U` = Undefine entire object from its head byte).
+    pub fn apply_hopper_hotkey(&mut self, addr: u64, hotkey: char) -> bool {
+        match hotkey.to_ascii_uppercase() {
+            'C' => self.mark_as_code(addr, 4),
+            'P' => self.mark_as_procedure(addr, 4),
+            'D' => self.set_type_at_address(addr, 8, ByteType::Int64),
+            'A' => {
+                let Some(off) = self.offset_of(addr) else {
+                    return false;
+                };
+                let mut len = 0usize;
+                while off + len < self.data.len() && is_printable_ascii(self.data[off + len]) {
+                    len += 1;
+                }
+                if len == 0 {
+                    return false;
+                }
+                let total = if off + len < self.data.len() && self.data[off + len] == 0 {
+                    len + 1
+                } else {
+                    len
+                };
+                self.set_type_at_address(addr, total, ByteType::Ascii)
+            }
+            'U' => {
+                let head = self.get_instruction_start(addr);
+                if head == BAD_ADDRESS {
+                    return false;
+                }
+                let obj_len = self.get_object_length(head);
+                self.mark_range_as_undefined(head, obj_len)
+            }
+            _ => false,
+        }
+    }
 }
 
 fn is_printable_ascii(b: u8) -> bool {
     (0x20..=0x7e).contains(&b)
 }
 
-/// Lightweight Swift / C++ / ObjC symbol demangler.
+/// Hopper 6.7-style Swift 5 (`_$s` / `$s`), Rust v0 (`_RNv`), Itanium C++ (`__Z`), and ObjC demangler.
 pub fn demangle_symbol(sym: &str) -> String {
     if let Some(rest) = sym.strip_prefix("_$s").or_else(|| sym.strip_prefix("$s")) {
+        let parts = extract_length_prefixed_identifiers(rest);
+        if !parts.is_empty() {
+            return format!("swift::{}", parts.join("."));
+        }
         return format!("swift::{}", rest);
     }
+    if let Some(rest) = sym.strip_prefix("__RNv").or_else(|| sym.strip_prefix("_RNv")) {
+        let parts = extract_length_prefixed_identifiers(rest);
+        if !parts.is_empty() {
+            return format!("rust::{}", parts.join("::"));
+        }
+        return format!("rust::{}", rest);
+    }
     if let Some(rest) = sym.strip_prefix("__Z").or_else(|| sym.strip_prefix("_Z")) {
+        let parts = extract_length_prefixed_identifiers(rest);
+        if !parts.is_empty() {
+            return format!("cxx::{}", parts.join("::"));
+        }
         return format!("cxx::{}", rest);
     }
     if sym.starts_with("-[") || sym.starts_with("+[") {
         return sym.to_string();
     }
     sym.strip_prefix('_').unwrap_or(sym).to_string()
+}
+
+fn extract_length_prefixed_identifiers(rest: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let bytes = rest.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let mut num = 0usize;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                let Some(next) = num
+                    .checked_mul(10)
+                    .and_then(|v| v.checked_add((bytes[i] - b'0') as usize))
+                else {
+                    return Vec::new();
+                };
+                num = next;
+                i += 1;
+            }
+            if num > 0 && num <= bytes.len() - i {
+                parts.push(String::from_utf8_lossy(&bytes[i..i + num]).to_string());
+                i += num;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    parts
 }

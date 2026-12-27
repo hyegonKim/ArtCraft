@@ -1,47 +1,46 @@
 ---
 name: ghidra-hopper-rs
 description: >-
-  Rust-native reverse engineering engine (v0.3.1) combining Ghidra 12.3_DEV / 12.2
-  P-Code/SLEIGH decompiler and REA 6.10.1 bridge parity with Hopper Disassembler's
-  O(1) ByteType state machine, Zero-IPC Objective-C selector recovery, SwitchHintTable
-  jump-table overrides, 4-Mode unified view (ASM, CFG, Pseudocode, Hex), Windows/macOS
-  headless Ghidra provider, and STDIO MCP server.
+  Rust-native reverse engineering engine (v0.4.0) combining Ghidra 12.2 PUBLIC / 12.3_DEV
+  P-Code/SLEIGH decompiler (JDK 25) and REA 7.2.0 retained-evidence bridge parity with
+  Hopper Disassembler 6.7.0's O(1) ByteType state machine, Mach-O/FAT64 (macOS 27 arm64e/X1)
+  + ELF64 (.eh_frame/PLT) + PE64 (.pdata) + Apple Bundle (bplist00/Assets.car/AudioUnit/FxPlug4)
+  loaders, BinDiff compare_procedures, 4-Mode CFG + SVG/DOT export, Linux/Windows/macOS
+  headless Ghidra provider, and 44-tool Multi-Document STDIO MCP server.
 ---
 
-# ghidra-hopper-rs
+# ghidra-hopper-rs (v0.4.0)
 
-Use `ghidra-hopper-rs` for high-speed Zero-IPC Mach-O / PE64 / ARM64 / Objective-C & Swift analysis, 4-mode unified disassembly/CFG/pseudocode/hex inspection, Ghidra 12.2/12.3 + Hopper hybrid analysis, and REA 6.10.1 native bridge parity.
+Use `ghidra-hopper-rs` for high-speed Zero-IPC Mach-O / FAT64 (`arm64e` & macOS 27 `X1`) / ELF64 / PE64 / Apple Bundle (`bplist00`, `Info.plist`, `Assets.car`, `AudioUnit` `.component`, `FxPlug4` `.fxplug`) analysis, 4-mode unified disassembly/CFG/pseudocode/hex inspection, SVG/DOT CFG export, Hopper 6.7.0 BinDiff procedure similarity, Linux/macOS/Windows headless Ghidra 12.2/12.3 decompilation, and REA 7.2.0 retained `ev_<sha256>` evidence parity.
 
 ## Locations
 
-- **Repository**: `C:\ct\artcraft\ghidra-hopper-rs`
-- **Main Release Binary (PE64 + Hybrid + 9-tool MCP)**: `C:\ct\artcraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe`
-- **SDK Engine Release Binary (ARM64 Verifier + Headless Ghidra Provider)**: `C:\ct\artcraft\ghidra-hopper-rs\sdk-engine\target\release\ghidra-hopper-rs.exe`
-- **Ghidra 12.3 Java Extension**: `C:\ct\artcraft\ghidra-hopper-rs\sdk-engine\ghidra-extension\`
+- **Repository**: `ghidra-hopper-rs/` (`C:\ct\artcraft\ghidra-hopper-rs` / `/home/antigravity/hyegonKim/ArtCraft/ghidra-hopper-rs`)
+- **Main Release Binary (Mach-O/FAT64 + ELF64 + PE64 + Apple Bundle + 44-tool Multi-Doc MCP)**: `ghidra-hopper-rs/target/release/ghidra-hopper-rs` (`~/.local/bin/ghidra-hopper-rs`)
+- **SDK Engine Release Binary (Full ARM64 Verifier + Linux/macOS/Windows Headless Ghidra 12.2/12.3 Provider)**: `ghidra-hopper-rs/sdk-engine/target/release/ghidra-hopper-rs`
+- **Ghidra 12.2/12.3 Java Extension**: `ghidra-hopper-rs/sdk-engine/ghidra-extension/ArtCraftDecompile.java`
 
 ## CLI Usage
 
-1. **Run 4-Mode Hybrid Demo / Analyze Mach-O or PE64 Binary**:
-   ```powershell
-   & "C:\ct\artcraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe" demo "<path-to-binary>"
+1. **Analyze ELF64 / Mach-O / PE64 / Apple Bundle with REA 7.2.0 `ev_<sha256>` Evidence**:
+   ```bash
+   ghidra-hopper-rs elf-scan /path/to/libTarget.so --json
+   ghidra-hopper-rs macho-scan /path/to/TargetBinary --json
+   ghidra-hopper-rs pe-scan /path/to/TargetPlugin.dll
+   ghidra-hopper-rs apple-bundle /path/to/Plugin.component --json
+   ghidra-hopper-rs cfg-svg /tmp/proc_cfg.svg
    ```
 
-2. **Run Headless External Ghidra 12.2/12.3 Decompiler (`sdk-engine`, Windows x86_64 & macOS arm64)**:
-   ```powershell
-   & "C:\ct\artcraft\ghidra-hopper-rs\sdk-engine\target\release\ghidra-hopper-rs.exe" ghidra-decompile "<arm64-macho>" 0x100001000 --ghidra-home "C:\ct\artcraft\.toolchain\ghidra\ghidra_12.2_PUBLIC" --java-home "C:\ct\artcraft\.toolchain\jdk\jdk-25"
+2. **Run Headless External Ghidra 12.2/12.3 Decompiler (`sdk-engine`, Linux x86_64/aarch64, macOS arm64, Windows x86_64 + JDK 25)**:
+   ```bash
+   ./ghidra-hopper-rs/sdk-engine/target/release/ghidra-hopper-rs ghidra-decompile \
+     /absolute/path/to/binary 0x401126 \
+     --ghidra-home /home/antigravity/.toolchain/ghidra/ghidra_12.2_PUBLIC \
+     --java-home /usr/lib/jvm/java-25-openjdk-amd64
    ```
 
-3. **Run Built-in STDIO MCP Server**:
-   ```powershell
-   & "C:\ct\artcraft\ghidra-hopper-rs\target\release\ghidra-hopper-rs.exe" mcp
+3. **Run Built-in 44-Tool Multi-Document STDIO MCP Server**:
+   ```bash
+   ghidra-hopper-rs mcp
    ```
-   Exposes MCP tools:
-   - `binary_overview`: Return Hopper Byte-State + Ghidra 12.3 P-Code + REA 6.10.1 hybrid overview
-   - `decompile_objc`: Decompile procedure with Ghidra P-Code and Hopper `CALL_OBJC` selectors
-   - `inspect_native_instruction`: Inspect Hopper `ByteType` + Ghidra instruction context
-   - `search_procedures`: Search primary symbols and `objc_stub::<selector>` aliases
-   - `apply_address_names`: Batch-validate and rename symbols (`UTF-16 <= 1024`)
-   - `rea_caller_scan_page`: Bounded `512 KiB` caller-scan pagination
-   - `inspect_native_load_image`: REA 6.10.1 segment & symbol inventory
-   - `resolve_native_call_targets`: REA 6.10.1 direct/override/switch call target resolution
-   - `annotate_native_function`: REA 6.10.1 native function label & comment annotation
+   Exposes Hopper 6.7.0 multi-document tools (`list_documents`, `current_document`, `set_current_document`, `open_document`, `list_segments`, `list_procedures`, `procedure_info`, `procedure_assembly`, `procedure_pseudo_code`, `procedure_callers`, `procedure_callees`, `xrefs`, `list_strings`, `search_strings`, `set_comment`, `set_inline_comment`, `set_address_name`, `set_addresses_names`, `list_bookmarks`, `compare_procedures`, `export_cfg_svg`) and REA 7.2.0 retained-evidence tools (`inspect_native_load_image`, `inspect_native_instruction`, `resolve_native_call_targets`, `annotate_native_function`, `rea_caller_scan_page`, `inspect_elf_dependencies`, `inspect_binary_hardening`, `inspect_bundle_resources`, `inspect_analysis_view`).

@@ -1,10 +1,13 @@
-# ghidra-hopper-rs (v0.3.1)
+# ghidra-hopper-rs (v0.4.0)
 
-> **2026-11-22 업데이트 (REA 6.10.1 · Ghidra 12.3_DEV / 12.2 PUBLIC · JDK 25 동기화):**
-> - **상위 크레이트 (`ghidra-hopper-rs` v0.3.1):** REA `6.10.1` (`v63` 스킬, 263 MCP 도구) 네이티브 브리지 패리티(`inspect_native_load_image`, `resolve_native_call_targets`, `annotate_native_function`, `search_procedures` `objc_stub::` 별칭, `apply_address_names` UTF-16 <= 1024, `rea_caller_scan_page` 512 KiB 페이징) 및 9-Tool STDIO MCP 서버 적용
-> - **SDK 엔진 (`sdk-engine` v0.3.1):** Ghidra `12.3_DEV`(`3fb3eec6a0` / `71506bafd3e4`) ARM64 `LDURSB`/`LDURSH` 32비트 `Wt` 상위 비트 zero-extension 시맨틱 반영 및 **Windows `x86_64` + macOS `arm64` 외부 헤드리스 Ghidra 디컴파일 프로바이더(`ghidra-decompile`)** 지원
+> **2026-12-22 업데이트 (REA 7.2.0 · Ghidra 12.2 PUBLIC / 12.3_DEV · Hopper 6.7.0 · JDK 25 동기화):**
+> - **상위 크레이트 (`ghidra-hopper-rs` v0.4.0, 무의존성 순수 Rust):**
+>   - **멀티 바이너리 & Apple 번들 로더:** Universal `FAT_MAGIC`/`FAT_MAGIC_64` + macOS 27 `arm64e`/`X1` 슬라이스·PAC 스트리핑·Swift 5 타입 디스크립터(`macho_objc.rs`), Linux/Android **ELF64** `.eh_frame` DWARF FDE·PLT 합성·보안 하드닝(`elf64.rs`), Windows **PE32+** `.pdata`(`pe_x64.rs`), **Apple Bundle** `bplist00`/XML `Info.plist`·`Assets.car` BOM·`AudioUnit`(`AUv2`/`AUv3`)·`FxPlug4` 인스펙터(`apple_bundle.rs`)
+>   - **HopperSDK 6.7.0 + Hopper 6.6.2+ 패리티:** `HPTypeDesc`/`HPMethodSignature`, `LEB128` 리더, **BinDiff 프로시저 유사도 비교(`compare_procedures`)**, **Graphviz `.dot` / 다크모드 `.svg` CFG 벡터 익스포트(`cfg-svg`)**
+>   - **44-Tool 멀티 도큐먼트 STDIO MCP & REA 7.2.0 브리지:** `hopper_mcp` 6.7.0 멀티 도큐먼트 API(`list_documents`, `open_document`, `set_current_document` 등) + 결정론적 `ev_<sha256>` 보존 증거 조회(`inspect_analysis_view`)
+> - **SDK 엔진 (`sdk-engine` v0.4.0):** **Linux `x86_64`/`aarch64` + Windows `x86_64` + macOS `arm64`** 외부 헤드리스 Ghidra 12.2/12.3 디컴파일 프로바이더(`ghidra-decompile`, Mach-O ARM64 + ELF64 + PE32+ 지원)
 
-**Rust-Native Reverse Engineering Engine** combining **Ghidra 12.3_DEV** (`SLEIGH` / `P-Code` SSA Decompiler, `ObjcMessageAnalyzer`, `DecompilerSwitchAnalysisCmd`, `JumpTable`, `ReferenceManager`, `BookmarkManager`) with **Hopper Disassembler's 5 Core Architectural Advantages** (O(1) `ByteType` Reactive State Machine, Zero-IPC `__objc_stubs` / `__objc_selrefs` `CALL_OBJC` Recovery, `SwitchHintTable` Indirect Branch Override, 4-Mode Unified View `[ASM | CFG | Pseudocode | Hex]`, and Built-in STDIO MCP Server).
+**Rust-Native Reverse Engineering Engine** combining **Ghidra 12.2 PUBLIC / 12.3_DEV** (`SLEIGH` / `P-Code` SSA Decompiler, `ObjcMessageAnalyzer`, `DecompilerSwitchAnalysisCmd`, `JumpTable`, `ReferenceManager`, `BookmarkManager`) with **Hopper Disassembler 6.7.0** (O(1) `ByteType` Reactive State Machine, Zero-IPC `__objc_stubs` / `__objc_selrefs` `CALL_OBJC` Recovery, `SwitchHintTable` Indirect Branch Override, 4-Mode Unified View `[ASM | CFG | Pseudocode | Hex]` + SVG Export, BinDiff, and Multi-Document STDIO MCP Server).
 
 ---
 

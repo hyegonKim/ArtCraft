@@ -356,13 +356,23 @@ fn project() -> (Project, ItemId) {
 
 #[test]
 fn roundtrip_all_versions() {
-    for v in [FcpxmlVersion::V1_9, FcpxmlVersion::V1_10, FcpxmlVersion::V1_11] {
+    for v in [FcpxmlVersion::V1_9, FcpxmlVersion::V1_10, FcpxmlVersion::V1_11, FcpxmlVersion::V1_12, FcpxmlVersion::V1_13] {
         let (p, s) = project();
         let o = ExportOptions { fcpxml_version: v, ..xopts() };
         let (imp, text, rep) = roundtrip(&p, s, Format::Fcpxml, &o);
         assert!(text.contains(&format!("<fcpxml version=\"{}\">", v.as_str())));
         assert!(text.contains("tcFormat=\"DF\""));
         assert!(!rep.has_warnings(), "{rep}");
+        if v == FcpxmlVersion::V1_13 {
+            let mut brep = Report::default();
+            let bundle = craft_timeline::fcpxml::export_fcpxmld_bundle(&p, s, "DocEdit", &o, &mut brep).unwrap();
+            assert_eq!(detect(&bundle, Some("fcpxmld")), Some(Format::Fcpxml));
+            let mut irep = Report::default();
+            let b_imp = craft_timeline::fcpxml::import_bytes(&bundle, &iopts(None), &mut irep).unwrap();
+            assert!(!irep.has_warnings(), "{irep}");
+            let b_seq = only_seq(&b_imp);
+            assert_eq!(structure(&b_imp.project, b_seq, TrackKind::Video), structure(&p, s, TrackKind::Video));
+        }
         let si = only_seq(&imp);
         let q = &imp.project;
         for kind in [TrackKind::Video, TrackKind::Audio] {

@@ -1,8 +1,8 @@
 [package]
 name = "ghidra-hopper-rs"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
-description = "Rust-native Reverse Engineering Engine combining Ghidra P-Code/Decompiler with Hopper Disassembler's Byte-State Machine, ObjC/Swift Recovery, 4-Mode CFG, and MCP Server"
+description = "Rust-native Reverse Engineering Engine (v0.4.0) combining Ghidra 12.2/12.3 P-Code/Decompiler and REA 7.2.0 Evidence Bridge with Hopper 6.7.0 Byte-State Machine, Mach-O/FAT64/ELF64/PE64/Apple Bundle Recovery, 4-Mode CFG/SVG, BinDiff, and Multi-Doc MCP Server"
 
 [[bin]]
 name = "ghidra-hopper-rs"

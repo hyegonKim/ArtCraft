@@ -48,6 +48,7 @@ log = { workspace = true }
 roxmltree = { workspace = true }
 chrono = { workspace = true }
 craft-docpath = { workspace = true }
+craft-apple-formats = { path = "../../../craft-libs/crates/apple-formats" }
 web-time = "1"
 
 [dev-dependencies]

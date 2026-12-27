@@ -28,6 +28,7 @@ thiserror = { workspace = true }
 log = { workspace = true }
 image = { workspace = true }
 chrono = { workspace = true }
+craft-apple-formats = { path = "../../../craft-libs/crates/apple-formats" }
 
 [dev-dependencies]
 deckcraft-anim = { workspace = true }

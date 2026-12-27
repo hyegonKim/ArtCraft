@@ -8,6 +8,7 @@ mod anim;
 mod anim_presets;
 pub mod anim_tools;
 mod animation;
+mod apple_motion;
 pub(crate) mod app_more;
 mod autotrace;
 mod batch;
@@ -263,6 +264,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(crate::templates::specs());
         v.extend(crate::preview::specs());
         v.extend(movavi::specs());
+        v.extend(apple_motion::specs());
         v
     })
 }

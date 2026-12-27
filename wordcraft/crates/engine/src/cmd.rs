@@ -1,6 +1,7 @@
 //! Command implementations, one module per area. Each module exposes `specs()`.
 
 pub mod accessibility;
+pub mod apple_pages;
 pub mod canvas;
 pub mod caret;
 pub mod chart;
@@ -88,6 +89,7 @@ pub fn registry() -> Registry {
     v.extend(review::specs());
     v.extend(file::specs());
     v.extend(pdfchef::specs());
+    v.extend(apple_pages::specs());
     v.extend(options::specs());
     v.extend(packs::specs());
     v.extend(design::specs());

@@ -999,6 +999,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-atomic"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=e11f9d9aebea5f6b8e74643c1ea1ed172ba5f545#e11f9d9aebea5f6b8e74643c1ea1ed172ba5f545"
@@ -1902,6 +1910,7 @@ name = "figcraft-engine"
 version = "0.18.1"
 dependencies = [
  "base64 0.22.1",
+ "craft-apple-formats",
  "craft-docpath",
  "craft-font-catalog",
  "craft-font-store",

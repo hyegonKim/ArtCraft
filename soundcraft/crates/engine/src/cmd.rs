@@ -6,6 +6,7 @@ use soundcraft_model::{ClipId, TrackId};
 use soundcraft_time::{Range, Samples};
 use std::sync::OnceLock;
 
+mod apple_logic;
 mod audio_midi;
 mod audiosuite;
 mod auto_rename;
@@ -168,6 +169,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(strip_silence::specs());
         v.extend(diagnostics::specs());
         v.extend(movavi_audio::specs());
+        v.extend(apple_logic::specs());
         #[cfg(test)]
         v.extend(panic_probe::specs());
         v

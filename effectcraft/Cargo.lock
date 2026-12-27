@@ -1095,6 +1095,14 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=47107f660191de2f0b425569506f4daa4faadac9#47107f660191de2f0b425569506f4daa4faadac9"
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-audio"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=47107f660191de2f0b425569506f4daa4faadac9#47107f660191de2f0b425569506f4daa4faadac9"
@@ -1203,6 +1211,15 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=47107f660191de2f0b425569506f4daa4faadac9#47107f660191de2f0b425569506f4daa4faadac9"
 dependencies = [
  "miniz_oxide 0.9.1",
+ "serde_json",
+]
+
+[[package]]
+name = "craft-native-plugin-host"
+version = "0.1.0"
+dependencies = [
+ "craft-apple-formats",
+ "serde",
  "serde_json",
 ]
 
@@ -1644,7 +1661,9 @@ name = "effectcraft-engine"
 version = "0.24.1"
 dependencies = [
  "chrono",
+ "craft-apple-formats",
  "craft-docpath",
+ "craft-native-plugin-host",
  "effectcraft-aep",
  "effectcraft-color",
  "effectcraft-effects",

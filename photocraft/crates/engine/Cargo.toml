@@ -40,6 +40,7 @@ photocraft-codecs = { workspace = true }
 photocraft-formats = { workspace = true }
 flate2 = { workspace = true }
 craft-print = { workspace = true }
+craft-apple-formats = { path = "../../../craft-libs/crates/apple-formats" }
 
 # Release tags use the same semantic versions as Cargo.
 semver = "1"

@@ -3,6 +3,7 @@
 pub(crate) mod alpha_wrap;
 mod anchored;
 pub mod anchors;
+pub mod apple_pages;
 mod articles;
 pub mod book;
 mod buttons;
@@ -245,6 +246,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(interactive::specs());
         v.extend(preflight::specs());
         v.extend(plugins_apln::specs());
+        v.extend(apple_pages::specs());
         v
     })
 }

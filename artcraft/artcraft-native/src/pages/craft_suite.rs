@@ -31,6 +31,19 @@ const MOVAVI_SUITE_WORKFLOWS: [MovaviWorkflow; 10] = [
   MovaviWorkflow { title: "Movavi PDFChef -> Word Reflow", app_id: "wordcraft", app_label: "WordCraft", subtitle: "Convert PDF documents into editable WordCraft layouts & export PDF/A", args: &["--workflow", "pdfchef-word"] },
 ];
 
+const APPLE_CREATOR_WORKFLOWS: [MovaviWorkflow; 10] = [
+  MovaviWorkflow { title: "Final Cut Pro 13 & Compressor 6", app_id: "filmcraft", app_label: "FilmCraft", subtitle: "FCPXML 1.13 .fcpxmld bundles, Magnetic Roles, Auditions, Magnetic Mask & HLS ABR", args: &["--workflow", "fcp-editor"] },
+  MovaviWorkflow { title: "Apple Motion 7 & W^X FxPlug4", app_id: "effectcraft", app_label: "EffectCraft", subtitle: "OZML .motn/.moti/.motr/.mott templates, procedural Springs, Replicators & .fxplug", args: &["--workflow", "motion-studio"] },
+  MovaviWorkflow { title: "Logic Pro 13 & MainStage 5", app_id: "soundcraft", app_label: "SoundCraft", subtitle: ".logicx/.concert/.caf Apple Loops, 4-Stem Splitter, ChromaGlow & W^X AudioUnits (.component)", args: &["--workflow", "logic-pro"] },
+  MovaviWorkflow { title: "Pixelmator Pro 5 Studio", app_id: "photocraft", app_label: "PhotoCraft", subtitle: "Non-destructive .pxd bundles, ML Super Resolution, 16-bit Deband & LAB Color Match", args: &["--workflow", "pixelmator-pro"] },
+  MovaviWorkflow { title: "Photomator & Apple Photos EDR", app_id: "lightcraft", app_label: "LightCraft", subtitle: "Non-destructive .aae sidecars, 8 Photographic Styles & ISO 21496-1 HDR Gain Maps", args: &["--workflow", "photomator-hdr"] },
+  MovaviWorkflow { title: "Apple Keynote 16 & Magic Move", app_id: "deckcraft", app_label: "DeckCraft", subtitle: "Snappy .iwa .key decks, object-matched Magic Move morphing & Dynamic Backgrounds", args: &["--workflow", "keynote-magic-move"] },
+  MovaviWorkflow { title: "Apple Pages 16 & Books EPUB 3", app_id: "wordcraft", app_label: "WordCraft", subtitle: "Dual Word-Processing & Page-Layout .pages bundles with Apple Books EPUB 3 export", args: &["--workflow", "pages-publishing"] },
+  MovaviWorkflow { title: "Apple Numbers 16 Smart Categories", app_id: "gridcraft", app_label: "GridCraft", subtitle: "Multi-sheet .numbers .iwa tables with instant Smart Category subtotal/average groupings", args: &["--workflow", "numbers-categories"] },
+  MovaviWorkflow { title: "Apple Freeform Infinite Board", app_id: "figcraft", app_label: "FigCraft", subtitle: ".freeform whiteboards with sticky notes, Apple Pencil ink & snap-routed connectors", args: &["--workflow", "freeform-board"] },
+  MovaviWorkflow { title: "macOS Preview Quartz & Redaction", app_id: "pdfcraft", app_label: "PdfCraft", subtitle: "Quartz PDF tone/size filters & permanent cryptographic content-stream text redaction", args: &["--workflow", "preview-quartz"] },
+];
+
 pub fn ui(ui: &mut Ui, env: &mut Env<'_>, express: &mut ExpressStudioState) {
   let current_exe = match std::env::current_exe() {
     Ok(path) => path,
@@ -43,12 +56,12 @@ pub fn ui(ui: &mut Ui, env: &mut Env<'_>, express: &mut ExpressStudioState) {
   egui::ScrollArea::vertical().id_salt("craft_suite_apps").show(ui, |ui| {
     ui.add_space(20.0);
     ui.label(widgets::heading("Craft Suite", 28.0));
-    ui.label("Open creative tools in a separate window, launch Movavi Suite 27 workflows, or hand off Brand Kit & Social presets.");
+    ui.label("Open creative tools in a separate window, launch Adobe CC 2027, Apple Creator Studio & Movavi Suite 27 workflows, or hand off Brand Kit & Social presets.");
     ui.add_space(12.0);
     egui::Frame::new().fill(theme::CONTROLS).inner_margin(egui::Margin::same(12)).corner_radius(theme::RADIUS).show(ui, |ui| {
       ui.set_min_width(ui.available_width());
       ui.horizontal_wrapped(|ui| {
-        ui.strong("Movavi Suite 27 · Photo, Bazaar & W^X Touch Studio");
+        ui.strong("Movavi Suite 27 & Apple Creator Studio · Photo, Bazaar & W^X Touch Studio");
         if ui.button("Open Native Movavi & Touch Studio").clicked() {
           env.requests.push(AppRequest::OpenMovaviStudio);
         }
@@ -58,6 +71,34 @@ pub fn ui(ui: &mut Ui, env: &mut Env<'_>, express: &mut ExpressStudioState) {
     ui.add_space(12.0);
     express.ui(ui, env);
     ui.add_space(16.0);
+    widgets::section_label(ui, "Apple Creator Studio Quick Workflows", theme::ACCENT_INK);
+    for wf in APPLE_CREATOR_WORKFLOWS {
+      let available = suite_registry::resolve_binary(wf.app_id, override_dir.as_deref(), &current_exe);
+      egui::Frame::new().fill(theme::CONTROLS).inner_margin(egui::Margin::same(12)).corner_radius(theme::RADIUS).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+          ui.vertical(|ui| {
+            ui.strong(format!("{} ({})", wf.title, wf.app_label));
+            ui.label(egui::RichText::new(wf.subtitle).color(theme::MUTED));
+          });
+          ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let response = ui.add_enabled(available.is_ok(), egui::Button::new("Launch Workflow"));
+            if response.clicked() {
+              match suite_registry::launch_with_args(wf.app_id, wf.args, override_dir.as_deref(), &current_exe) {
+                Ok(()) => env.toasts.success(format!("Starting {} · {}", wf.app_label, wf.title)),
+                Err(err) => env.toasts.error(err),
+              }
+            }
+            if let Err(reason) = available {
+              response.on_hover_text(&reason);
+              ui.label(egui::RichText::new("Unavailable").color(theme::MUTED)).on_hover_text(reason);
+            }
+          });
+        });
+      });
+      ui.add_space(6.0);
+    }
+    ui.add_space(12.0);
     widgets::section_label(ui, "Movavi Suite 27 Quick Workflows", theme::ACCENT_INK);
     for wf in MOVAVI_SUITE_WORKFLOWS {
       let available = suite_registry::resolve_binary(wf.app_id, override_dir.as_deref(), &current_exe);

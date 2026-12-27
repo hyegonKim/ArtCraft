@@ -1,6 +1,7 @@
 //! The command registry. Ids follow PowerPoint's ribbon and menu structure.
 
 pub mod animation;
+pub mod apple_keynote;
 pub mod arrange;
 pub mod artistic;
 pub mod background;
@@ -194,6 +195,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(zoom::specs());
         v.extend(compress::specs());
         v.extend(movavi::specs());
+        v.extend(apple_keynote::specs());
         v
     })
 }

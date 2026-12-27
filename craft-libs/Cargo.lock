@@ -1322,6 +1322,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-assuan"
 version = "0.1.0"
 dependencies = [
@@ -2078,6 +2086,7 @@ dependencies = [
 name = "craft-native-plugin-host"
 version = "0.1.0"
 dependencies = [
+ "craft-apple-formats",
  "serde",
  "serde_json",
 ]
@@ -2647,6 +2656,7 @@ dependencies = [
 name = "craft-timeline"
 version = "0.1.0"
 dependencies = [
+ "craft-apple-formats",
  "craft-time",
  "craft-xml",
  "proptest",
