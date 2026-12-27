@@ -24,6 +24,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 log.workspace = true
 craft-docpath.workspace = true
+craft-native-plugin-host.workspace = true
+craft-apple-formats = { path = "../../../craft-libs/crates/apple-formats" }
 
 [target.'cfg(windows)'.dependencies]
 winsafe = { version = "0.0.29", features = ["kernel"] }

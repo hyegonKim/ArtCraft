@@ -178,6 +178,8 @@ pub enum FcpxmlVersion {
     #[default]
     V1_10,
     V1_11,
+    V1_12,
+    V1_13,
 }
 
 impl FcpxmlVersion {
@@ -186,13 +188,27 @@ impl FcpxmlVersion {
             FcpxmlVersion::V1_9 => "1.9",
             FcpxmlVersion::V1_10 => "1.10",
             FcpxmlVersion::V1_11 => "1.11",
+            FcpxmlVersion::V1_12 => "1.12",
+            FcpxmlVersion::V1_13 => "1.13",
         }
     }
 }
 
-/// Sniff which text format (EDL, xmeml, FCPXML, OTIO) a document is from its bytes, using the file
-/// extension as a hint. The binary formats (AAF, OMF) have their own sniffers; try those first.
+/// Extracts `Info.fcpxml` XML text if `bytes` is a Final Cut Pro `.fcpxmld` ZIP bundle (or raw XML).
+pub fn extract_fcpxmld_xml(bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(b"PK\x03\x04") {
+        let (xml, _) = craft_apple_formats::decode_fcpxmld_or_xml(bytes).ok()?;
+        return xml.contains("<fcpxml").then_some(xml);
+    }
+    None
+}
+
+/// Sniff which text format (EDL, xmeml, FCPXML / `.fcpxmld`, OTIO) a document is from its bytes,
+/// using the file extension as a hint. The binary formats (AAF, OMF) have their own sniffers.
 pub fn detect_text(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
+    if extract_fcpxmld_xml(bytes).is_some() {
+        return Some(Format::Fcpxml);
+    }
     let head = String::from_utf8_lossy(bytes.get(..bytes.len().min(4096)).unwrap_or_default());
     let head = head.trim_start_matches('\u{feff}').trim_start();
     if head.starts_with('<') {
@@ -216,8 +232,11 @@ pub fn detect_text(bytes: &[u8], extension: Option<&str>) -> Option<Format> {
     extension.and_then(Format::from_extension).filter(|f| *f == Format::Edl)
 }
 
-/// The text of a document: UTF-8 (with or without a byte order mark), else Latin-1 (old EDLs).
+/// The text of a document: `.fcpxmld` ZIP bundle `Info.fcpxml`, UTF-8 (with or without a BOM), else Latin-1 (old EDLs).
 pub fn decode_text(bytes: &[u8]) -> String {
+    if let Some(fcpxml) = extract_fcpxmld_xml(bytes) {
+        return fcpxml;
+    }
     let b = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     match std::str::from_utf8(b) {
         Ok(s) => s.to_string(),

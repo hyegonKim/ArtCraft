@@ -433,6 +433,8 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("prepress.hairlines", "Fix hairlines…", None, None, Modification, "minus"),
     c("page.properties", "Page properties…", PAGES, None, Modification, "info"),
     c("pdfchef.studio", "PDFChef Studio", Some("Window"), None, Nothing, "sparkles"),
+    c("preview.quartz_filter", "Apply Quartz Filter…", FILE, None, Modification, "sliders-horizontal"),
+    c("preview.redact", "Preview Redact Content…", None, None, Modification, "eye-off"),
     c("help.shortcuts", "Keyboard shortcuts", HELP, None, Nothing, "circle-help"),
     c("help.discord", "Join the ArtCraft Discord", HELP, None, Nothing, "messages-square"),
     c("help.app_page", "PdfCraft web page", HELP, None, Nothing, "globe"),

@@ -163,6 +163,24 @@ struct Ctx {
 
 /// Read an FCPXML document. Media paths are resolved against `opts.base_dir`; filters are looked
 /// up in `opts.catalog` by name. What cannot be represented is in `report`.
+/// Read an FCPXML or Final Cut Pro 13 `.fcpxmld` ZIP bundle (`Info.fcpxml`) from raw bytes.
+pub fn import_bytes(bytes: &[u8], opts: &ImportOptions, report: &mut Report) -> Result<Imported> {
+    let (xml, _) = craft_apple_formats::decode_fcpxmld_or_xml(bytes).map_err(|e| Error::parse(Format::Fcpxml, e))?;
+    import(&xml, opts, report)
+}
+
+/// Export a sequence as a Final Cut Pro 13 `.fcpxmld` stored ZIP bundle (`Info.fcpxml` + `Info.plist`).
+pub fn export_fcpxmld_bundle(
+    p: &Project,
+    seq_id: ItemId,
+    _bundle_name: &str,
+    opts: &ExportOptions,
+    report: &mut Report,
+) -> Result<Vec<u8>> {
+    let xml = export(p, seq_id, opts, report)?;
+    Ok(craft_apple_formats::encode_fcpxmld_bundle(&xml, opts.fcpxml_version.as_str()))
+}
+
 pub fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> Result<Imported> {
     let doc = crate::xml::parse(text).map_err(|e| Error::parse(Format::Fcpxml, e))?;
     let root = Node(&doc);
@@ -171,8 +189,8 @@ pub fn import(text: &str, opts: &ImportOptions, report: &mut Report) -> Result<I
     }
     if let Some(v) = root.attribute("version") {
         let minor = v.split('.').nth(1).and_then(|m| m.parse::<u32>().ok()).unwrap_or(0);
-        if !v.starts_with("1.") || minor > 11 {
-            report.info(format!("FCPXML version {v} is newer than 1.11; unknown elements were ignored"));
+        if !v.starts_with("1.") || minor > 13 {
+            report.info(format!("FCPXML version {v} is newer than 1.13; unknown elements were ignored"));
         }
     }
     let lib_name = child(root, "library").and_then(|l| child(l, "event")).and_then(|e| e.attribute("name")).unwrap_or("Imported FCPXML");

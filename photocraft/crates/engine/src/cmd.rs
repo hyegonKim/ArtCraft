@@ -60,6 +60,7 @@ pub mod adjust_cmds;
 mod adjust_params;
 pub mod align_cmds;
 pub mod analysis_cmds;
+pub mod apple_pixelmator;
 pub mod artboard_cmds;
 pub mod atn_cmds;
 pub mod automate_cmds;
@@ -1471,6 +1472,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::substance3d_cmds::specs());
     v.extend(crate::fresco_cmds::specs());
     v.extend(crate::movavi_cmds::specs());
+    v.extend(crate::apple_pixelmator::specs());
     // The dispatch guard's unit test needs a command that panics on purpose (REL-3).
     #[cfg(test)]
     v.push(test_panic_command());

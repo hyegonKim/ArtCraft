@@ -3,7 +3,8 @@ use std::process::Command;
 
 #[cfg(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "windows", target_arch = "x86_64")
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
 ))]
 #[test]
 fn optional_provider_is_explicit_and_errors_are_structured() {
@@ -31,7 +32,8 @@ fn default_demo_remains_the_existing_rust_lifter() {
 
 #[cfg(not(any(
     all(target_os = "macos", target_arch = "aarch64"),
-    all(target_os = "windows", target_arch = "x86_64")
+    all(target_os = "windows", target_arch = "x86_64"),
+    all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
 )))]
 #[test]
 fn external_provider_is_an_explicit_typed_unsupported_host_on_other_platforms() {

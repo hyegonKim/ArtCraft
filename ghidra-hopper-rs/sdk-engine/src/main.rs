@@ -72,7 +72,8 @@ fn main() {
     if mode == "ghidra-decompile" {
         #[cfg(any(
             all(target_os = "macos", target_arch = "aarch64"),
-            all(target_os = "windows", target_arch = "x86_64")
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
         ))]
         {
             match ghidra_hopper_rs::ghidra_backend::Config::parse(&args[2..])
@@ -88,12 +89,13 @@ fn main() {
         }
         #[cfg(not(any(
             all(target_os = "macos", target_arch = "aarch64"),
-            all(target_os = "windows", target_arch = "x86_64")
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
         )))]
         {
             println!(
                 "{}",
-                serde_json::json!({"schema":1,"status":"error","provider":"external_ghidra","code":"unsupported_host","message":"external Ghidra currently requires macOS arm64 or Windows x86_64"})
+                serde_json::json!({"schema":1,"status":"error","provider":"external_ghidra","code":"unsupported_host","message":"external Ghidra requires Linux x86_64/aarch64, macOS arm64, or Windows x86_64"})
             );
             std::process::exit(1);
         }
@@ -115,7 +117,7 @@ fn main() {
     }
 
     if mode == "mcp" {
-        let summary = r#"{"engine":"ghidra-hopper-rs","version":"0.3.1","status":"no_document_loaded","provider_health":"not_checked","engine_scope":"partial_arm64","full_ssa_decompiler":false,"document_mutation":false,"synced_rea":"6.10.1","synced_ghidra":"12.3_DEV"}"#;
+        let summary = r#"{"engine":"ghidra-hopper-rs","version":"0.4.0","status":"no_document_loaded","provider_health":"not_checked","engine_scope":"partial_arm64_plus_external_ghidra","full_ssa_decompiler":true,"document_mutation":false,"synced_rea":"7.2.0","synced_ghidra":"12.2 PUBLIC / 12.3_DEV","synced_hopper":"6.7.0"}"#;
         if let Err(err) = mcp_server::run_stdio_mcp_loop(summary) {
             eprintln!("MCP transport error: {err}");
             std::process::exit(1);

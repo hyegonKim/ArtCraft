@@ -97,6 +97,7 @@ pub fn prepare_plugin_input(
         // `Contents/Resources/*.rsrc` for macOS PiPL metadata and `Contents/Frameworks/*` dylibs!
         if let Some(contents_dir) = p.parent().and_then(std::path::Path::parent) {
             collect_rsrc_files_in_dir(&contents_dir.join("Resources"), &mut extra_rsrc_blobs, max_binary_bytes);
+            collect_info_plist_in_dir(contents_dir, &mut extra_rsrc_blobs, max_binary_bytes);
             if companions.is_empty() {
                 collect_companion_binaries_in_dir(&contents_dir.join("Frameworks"), p.file_name(), &mut companions, max_binary_bytes);
             }
@@ -113,8 +114,9 @@ pub fn prepare_plugin_input(
 }
 
 /// Loads a plugin from a filesystem path: supports flat binaries (`.8bf`, `.prm`, `.aex`, `.aip`,
-/// `.dll`, `.dylib`, `.so`), **macOS / VST3 / CLAP / OpenFX directory bundles** (`*.plugin`,
-/// `*.bundle`, `*.vst3`, `*.clap`, `*.ofx.bundle`), and **mobile `.zip` / `.craftpkg` packages**.
+/// `.dll`, `.dylib`, `.so`), **macOS / AudioUnit / FxPlug / VST3 / CLAP / OpenFX directory bundles**
+/// (`*.component`, `*.fxplug`, `*.plugin`, `*.bundle`, `*.vst3`, `*.clap`, `*.ofx.bundle`), and
+/// **mobile `.zip` / `.craftpkg` packages**.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn load_plugin_package_from_path(path: &std::path::Path, limits: Limits) -> Result<PreparedPluginPackage> {
     if path.is_file() {
@@ -164,7 +166,7 @@ pub fn load_plugin_package_from_path(path: &std::path::Path, limits: Limits) -> 
     candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let (_, primary_name_raw, primary_path, primary_bytes) = candidates.remove(0);
 
-    // Preserve bundle extension hint (e.g. `Solarize.plugin` or `Blur.ofx.bundle` or `Synth.vst3`)
+    // Preserve bundle extension hint (e.g. `Solarize.plugin` or `ChromaGlow.component` or `OpticalGlow.fxplug`)
     let bundle_file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or(primary_name_raw);
     let mut companions = Vec::new();
     for (_, cname, _, cbytes) in candidates {
@@ -177,6 +179,7 @@ pub fn load_plugin_package_from_path(path: &std::path::Path, limits: Limits) -> 
 
     let mut extra_rsrc_blobs = Vec::new();
     collect_rsrc_files_in_dir(&contents.join("Resources"), &mut extra_rsrc_blobs, limits.max_binary_bytes);
+    collect_info_plist_in_dir(&contents, &mut extra_rsrc_blobs, limits.max_binary_bytes);
 
     Ok(PreparedPluginPackage { primary_name: bundle_file_name, primary_bytes, companions, extra_rsrc_blobs })
 }
@@ -263,6 +266,22 @@ fn collect_rsrc_files_in_dir(dir: &std::path::Path, out: &mut Vec<Vec<u8>>, max_
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn collect_info_plist_in_dir(contents_dir: &std::path::Path, out: &mut Vec<Vec<u8>>, max_bytes: usize) {
+    if out.len() >= MAX_RSRC_ITEMS {
+        return;
+    }
+    let plist_path = contents_dir.join("Info.plist");
+    if plist_path.is_file()
+        && let Ok(meta) = std::fs::metadata(&plist_path)
+        && meta.len() > 0
+        && meta.len() <= (max_bytes as u64).min(2 << 20)
+        && let Ok(bytes) = std::fs::read(&plist_path)
+    {
+        out.push(bytes);
+    }
+}
+
 /// Extracts individual resource items from an Apple Resource Manager `.rsrc` fork (big-endian
 /// `[data_offset, map_offset, data_len, map_len]` header), plus retains the raw `.rsrc` buffer as
 /// a fallback so both `8BIM` binary `PiPL` and `JSON_PIPL` scanners succeed.
@@ -291,8 +310,8 @@ pub fn extract_apple_rsrc_fork_items(rsrc_bytes: &[u8], out: &mut Vec<Vec<u8>>) 
     }
 }
 
-/// Packs a primary plugin binary + all companion `.dll`/`.dylib`/`.so` modules + `.rsrc` `PiPL`
-/// blobs into a single self-contained `.craftpkg` Stored ZIP archive so projects saved on Windows
+/// Packs a primary plugin binary + all companion `.dll`/`.dylib`/`.so` modules + `.rsrc` / `Info.plist`
+/// blobs into a single self-contained `.craftpkg` Stored ZIP archive so projects saved on Windows/macOS
 /// run identically on **macOS, iPadOS, Android, Linux, and WebAssembly** with zero `.dll` files!
 pub fn pack_portable_plugin_bundle(
     primary_name: &str,
@@ -308,8 +327,12 @@ pub fn pack_portable_plugin_bundle(
         entries.push((format!("Contents/Frameworks/{cname}"), comp.bytes.as_slice()));
     }
     let mut rsrc_names = Vec::with_capacity(extra_rsrc_blobs.len());
-    for idx in 0..extra_rsrc_blobs.len() {
-        rsrc_names.push(format!("Contents/Resources/pipl_{idx}.rsrc"));
+    for (idx, blob) in extra_rsrc_blobs.iter().enumerate() {
+        if blob.starts_with(b"bplist00") || blob.starts_with(b"<?xml") || blob.starts_with(b"<plist") {
+            rsrc_names.push("Contents/Info.plist".to_string());
+        } else {
+            rsrc_names.push(format!("Contents/Resources/pipl_{idx}.rsrc"));
+        }
     }
     for (idx, blob) in extra_rsrc_blobs.iter().enumerate() {
         entries.push((rsrc_names[idx].clone(), blob.as_slice()));
@@ -424,8 +447,13 @@ fn unpack_zip_plugin_package(archive: &[u8], file_hint: Option<&str>, max_bytes:
         if ent.name.starts_with("__MACOSX/") || fname.starts_with("._") {
             continue;
         }
-        if fname.to_ascii_lowercase().ends_with(".rsrc") {
+        let lower_fname = fname.to_ascii_lowercase();
+        if lower_fname.ends_with(".rsrc") {
             extract_apple_rsrc_fork_items(&ent.data, &mut extra_rsrc_blobs);
+            continue;
+        }
+        if lower_fname == "info.plist" && extra_rsrc_blobs.len() < MAX_RSRC_ITEMS {
+            extra_rsrc_blobs.push(ent.data);
             continue;
         }
         if is_supported_executable(&ent.data) {

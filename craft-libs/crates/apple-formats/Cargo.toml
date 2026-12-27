@@ -1,0 +1,18 @@
+[package]
+name = "craft-apple-formats"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Clean-room Safe-Rust readers and writers for Apple Creator Studio formats: bplist00/XML Info.plist, iWork 16 (.key/.pages/.numbers Snappy .iwa + Protobuf), Motion 7 (.motn/.moti/.motr/.mott OZML), Final Cut Pro 13 (.fcpxmld), Logic Pro 13 / MainStage 5 (.logicx/.band/.concert + .caf Apple Loops), Pixelmator Pro 5 (.pxd), Apple Photos (.aae), and Freeform (.freeform)"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

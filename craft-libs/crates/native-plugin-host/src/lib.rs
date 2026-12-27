@@ -153,6 +153,8 @@ pub enum PluginFormat {
     AutoCadArx,
     ExcelXll,
     MovaviModule,
+    AudioUnitComponent,
+    AppleFxPlug,
 }
 
 impl PluginFormat {
@@ -190,6 +192,10 @@ impl PluginFormat {
             Some(Self::AutoCadArx)
         } else if lower.ends_with(".xll") {
             Some(Self::ExcelXll)
+        } else if lower.ends_with(".component") || lower.ends_with(".audiounit") || lower.ends_with(".auv3") {
+            Some(Self::AudioUnitComponent)
+        } else if lower.ends_with(".fxplug") || lower.ends_with(".pluginkit") {
+            Some(Self::AppleFxPlug)
         } else {
             None
         }
@@ -214,6 +220,8 @@ impl PluginFormat {
             Self::AutoCadArx => "arx",
             Self::ExcelXll => "xll",
             Self::MovaviModule => "dll",
+            Self::AudioUnitComponent => "component",
+            Self::AppleFxPlug => "fxplug",
         }
     }
 }
@@ -315,6 +323,10 @@ fn infer_format_from_exports_and_image(info: &LoadedImageInfo, bytes: &[u8]) -> 
         PluginFormat::Vst3Audio
     } else if exports.contains_key("ladspa_descriptor") || exports.contains_key("_ladspa_descriptor") {
         PluginFormat::LadspaAudio
+    } else if host_audio::is_audiounit_image(info, bytes) {
+        PluginFormat::AudioUnitComponent
+    } else if host_video_ext::is_apple_fxplug_image(info, bytes) {
+        PluginFormat::AppleFxPlug
     } else if exports.contains_key("acrxEntryPoint") || exports.contains_key("_acrxEntryPoint") {
         PluginFormat::AutoCadArx
     } else if exports.contains_key("xlAutoOpen") || exports.contains_key("_xlAutoOpen") {
@@ -384,6 +396,13 @@ pub(crate) fn resolve_plugin_entrypoint(info: &LoadedImageInfo, pipl: &PiplMetad
         PluginFormat::AutoCadArx => &["acrxEntryPoint"],
         PluginFormat::ExcelXll => &["xlAutoOpen"],
         PluginFormat::MovaviModule => &["qt_plugin_instance", "qt_plugin_query_metadata", "CreatePlugin"],
+        PluginFormat::AudioUnitComponent => &[
+            "CraftAudioUnitProcessF32",
+            "AudioComponentPlugInFactory",
+            "AUComponentEntry",
+            "ComponentEntryPoint",
+        ],
+        PluginFormat::AppleFxPlug => &["CraftFxPlugProcessRgba8", "FxRenderRgba8", "FxPlugPrincipalInit"],
     };
     candidates.extend_from_slice(defaults);
     for cand in candidates {
@@ -398,7 +417,7 @@ pub(crate) fn resolve_plugin_entrypoint(info: &LoadedImageInfo, pipl: &PiplMetad
     if let Some((first_name, &first_addr)) = info.exports.iter().find(|(k, _)| !k.starts_with("PluginDataEntry") && !k.starts_with("NvOptimus")) {
         return Ok((first_name.clone(), first_addr));
     }
-    if format == PluginFormat::MovaviModule {
+    if matches!(format, PluginFormat::MovaviModule | PluginFormat::AudioUnitComponent | PluginFormat::AppleFxPlug) {
         if let Some(ep) = info.dll_entry {
             return Ok(("DllMain".to_string(), ep));
         }

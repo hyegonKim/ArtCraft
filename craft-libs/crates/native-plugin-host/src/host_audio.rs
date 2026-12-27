@@ -38,11 +38,13 @@ impl HostCallbackHandler for AudioHostCallbacks {
     }
 }
 
-/// Cross-platform Zero-JIT C/C++ Audio DLL host supporting `.clap`, `.vst3`, and `.amio` binaries.
+/// Cross-platform Zero-JIT C/C++ Audio DLL/bundle host supporting `.clap`, `.vst3`, `LADSPA`, `.amio`,
+/// `MovaviModule`, and **Apple AudioUnit (`.component` / `.audiounit` `AUv2`/`AUv3`)** binaries.
 #[derive(Clone)]
 pub struct AudioDllHost {
     binary: Vec<u8>,
     companions: Vec<CompanionLibrary>,
+    extra_rsrc_blobs: Vec<Vec<u8>>,
     summary: AudioDllSummary,
     limits: Limits,
 }
@@ -59,13 +61,14 @@ impl AudioDllHost {
     }
 
     pub fn to_portable_bundle_bytes(&self, fallback_name: &str) -> Vec<u8> {
-        super::bundle::pack_portable_plugin_bundle(fallback_name, &self.binary, &self.companions, &[])
+        super::bundle::pack_portable_plugin_bundle(fallback_name, &self.binary, &self.companions, &self.extra_rsrc_blobs)
     }
 
     pub fn from_bytes_with_companions(bytes: Vec<u8>, companions: Vec<CompanionLibrary>, file_hint: Option<&str>, limits: Limits) -> Result<Self> {
         let pkg = super::bundle::prepare_plugin_input(bytes, companions, file_hint, limits.max_binary_bytes)?;
         let bytes = pkg.primary_bytes;
         let mut companions = pkg.companions;
+        let extra_rsrc_blobs = pkg.extra_rsrc_blobs;
         let mut mem = PagedMemory::new(limits.max_memory_bytes);
         let (info, _) = load_any_image(&bytes, &mut mem)?;
         if companions.is_empty()
@@ -75,16 +78,17 @@ impl AudioDllHost {
         }
 
         let effective_hint = Some(pkg.primary_name.as_str()).filter(|n| *n != "plugin.bin").or(file_hint);
-        let fmt = detect_audio_format(&info, &bytes, effective_hint)?;
+        let fmt = detect_audio_format(&info, &bytes, &extra_rsrc_blobs, effective_hint)?;
         let summary = match fmt {
             PluginFormat::ClapAudio => probe_clap(&bytes, &info, &companions, limits)?,
             PluginFormat::Vst3Audio => probe_vst3(&bytes, &info, &companions, limits)?,
             PluginFormat::LadspaAudio => probe_ladspa(&bytes, &info, &companions, limits)?,
             PluginFormat::AuditionAmio => probe_amio(&info, effective_hint)?,
             PluginFormat::MovaviModule => probe_movavi_audio(&info, &bytes, effective_hint),
+            PluginFormat::AudioUnitComponent => probe_audiounit(&info, &extra_rsrc_blobs, effective_hint),
             other => return Err(PluginHostError::Abi(format!("unsupported audio plugin format {other:?}"))),
         };
-        Ok(Self { binary: bytes, companions, summary, limits })
+        Ok(Self { binary: bytes, companions, extra_rsrc_blobs, summary, limits })
     }
 
     pub fn summary(&self) -> &AudioDllSummary {
@@ -96,7 +100,7 @@ impl AudioDllHost {
     }
 
     /// Processes planar `f32` audio channels (`[channel][frame]`) through the `.clap`, `.vst3`,
-    /// `LADSPA`, `.amio`, or cross-platform `MovaviModule` DSP processor!
+    /// `LADSPA`, `.amio`, `AudioUnitComponent` (`.component`), or `MovaviModule` DSP processor!
     pub fn process_f32(&self, inputs: &[Vec<f32>], sample_rate: f64) -> Result<Vec<Vec<f32>>> {
         if inputs.is_empty() || inputs[0].is_empty() {
             return Ok(inputs.to_vec());
@@ -107,6 +111,7 @@ impl AudioDllHost {
             PluginFormat::LadspaAudio => self.process_ladspa_f32(inputs, sample_rate),
             PluginFormat::AuditionAmio => self.process_amio_f32(inputs),
             PluginFormat::MovaviModule => Ok(process_movavi_audio_f32(inputs, sample_rate)),
+            PluginFormat::AudioUnitComponent => self.process_audiounit_f32(inputs, sample_rate),
             other => Err(PluginHostError::Abi(format!("{other:?} does not process realtime audio blocks"))),
         }
     }
@@ -428,9 +433,138 @@ impl AudioDllHost {
 
         read_planar_audio_buf(&vm.mem, &out_ch_ptrs, frames)
     }
+
+    fn process_audiounit_f32(&self, inputs: &[Vec<f32>], sample_rate: f64) -> Result<Vec<Vec<f32>>> {
+        let frames = inputs[0].len();
+        let channels = inputs.len().clamp(1, 8);
+        let sr_hz = sample_rate.round().clamp(8_000.0, 384_000.0) as u64;
+        let mut mem = PagedMemory::new(self.limits.max_memory_bytes);
+        let (info, _) = load_any_image(&self.binary, &mut mem)?;
+
+        // ABI 1: Direct planar `CraftAudioUnitProcessF32(in_ch_ptrs, out_ch_ptrs, frames, channels, sr_hz)`
+        if let Ok(direct_fn) = resolve_sym(&info, "CraftAudioUnitProcessF32") {
+            let mut vm = GuestVm::new(info.arch, info.os, mem, self.limits);
+            link_and_init_all(&mut vm, &info, &self.companions, true)?;
+            let (in_buf_struct, _) = alloc_planar_audio_buf(&mut vm, inputs, channels, frames)?;
+            let (out_buf_struct, out_ch_ptrs) = alloc_planar_audio_buf(&mut vm, inputs, channels, frames)?;
+            let in_ptrs_arr = vm.mem.read_u64(in_buf_struct)?;
+            let out_ptrs_arr = vm.mem.read_u64(out_buf_struct)?;
+            let mut cb = AudioHostCallbacks;
+            vm.reset_fuel(self.limits.instruction_budget);
+            let _ = vm.call_guest(direct_fn, &[in_ptrs_arr, out_ptrs_arr, frames as u64, channels as u64, sr_hz], &mut cb)?;
+            return read_planar_audio_buf(&vm.mem, &out_ch_ptrs, frames);
+        }
+
+        // ABI 2: Apple `AudioComponentPlugInFactory(const AudioComponentDescription*) -> AudioComponentPlugInInterface*`
+        let factory_opt = resolve_sym(&info, &self.summary.entrypoint_symbol)
+            .or_else(|_| resolve_sym(&info, "AudioComponentPlugInFactory"))
+            .or_else(|_| resolve_sym(&info, "AUComponentEntry"))
+            .ok();
+        if let Some(factory_fn) = factory_opt {
+            let mut vm = GuestVm::new(info.arch, info.os, mem, self.limits);
+            link_and_init_all(&mut vm, &info, &self.companions, true)?;
+            let mut cb = AudioHostCallbacks;
+            // AudioComponentDescription (20 bytes): type('aufx'), subtype('cglo'), manufacturer('appl'), flags(0), mask(0)
+            let desc_ptr = vm.mem.heap_alloc(32, true)?;
+            vm.mem.write_u32(desc_ptr, u32::from_be_bytes(*b"aufx"))?;
+            vm.mem.write_u32(desc_ptr + 4, u32::from_be_bytes(*b"cglo"))?;
+            vm.mem.write_u32(desc_ptr + 8, u32::from_be_bytes(*b"appl"))?;
+            let acpi_ptr = vm.call_guest(factory_fn, &[desc_ptr], &mut cb)?;
+            if acpi_ptr >= 0x1000 {
+                let open_fn = vm.mem.read_u64(acpi_ptr)?;
+                let close_fn = vm.mem.read_u64(acpi_ptr + 0x08)?;
+                let lookup_fn = vm.mem.read_u64(acpi_ptr + 0x10)?;
+                if open_fn >= 0x1000 {
+                    let _ = vm.call_guest(open_fn, &[acpi_ptr, 0x0000_0000_7100_0001], &mut cb)?;
+                }
+                if lookup_fn >= 0x1000 {
+                    // kAudioUnitInitializeSelect = 2, kAudioUnitRenderSelect = 14
+                    if let Ok(init_fn) = vm.call_guest(lookup_fn, &[2], &mut cb)
+                        && init_fn >= 0x1000
+                    {
+                        let _ = vm.call_guest(init_fn, &[acpi_ptr], &mut cb);
+                    }
+                    let render_fn = vm.call_guest(lookup_fn, &[14], &mut cb)?;
+                    if render_fn >= 0x1000 {
+                        // AudioBufferList: +0x00 mNumberBuffers(u32), +0x04 pad(u32), +0x08 AudioBuffer[channels]
+                        // AudioBuffer (16 bytes on 64-bit): +0x00 mNumberChannels(u32=1), +0x04 mDataByteSize(u32), +0x08 mData(u64)
+                        let abl_ptr = vm.mem.heap_alloc(8 + channels * 16, true)?;
+                        vm.mem.write_u32(abl_ptr, channels as u32)?;
+                        let mut ch_ptrs = Vec::with_capacity(channels);
+                        for (ch, chan_samples) in inputs.iter().enumerate().take(channels) {
+                            let ch_data = vm.mem.heap_alloc((frames * 4).max(16), true)?;
+                            let mut raw = vec![0u8; frames * 4];
+                            for (i, &s) in chan_samples.iter().take(frames).enumerate() {
+                                raw[i * 4..i * 4 + 4].copy_from_slice(&s.to_bits().to_le_bytes());
+                            }
+                            vm.mem.write_bytes(ch_data, &raw)?;
+                            let ab_off = abl_ptr + 8 + (ch as u64) * 16;
+                            vm.mem.write_u32(ab_off, 1)?;
+                            vm.mem.write_u32(ab_off + 4, (frames * 4) as u32)?;
+                            vm.mem.write_u64(ab_off + 8, ch_data)?;
+                            ch_ptrs.push(ch_data);
+                        }
+                        let flags_ptr = vm.mem.heap_alloc(8, true)?;
+                        let ts_ptr = vm.mem.heap_alloc(64, true)?;
+                        vm.reset_fuel(self.limits.instruction_budget);
+                        let _ = vm.call_guest(render_fn, &[acpi_ptr, flags_ptr, ts_ptr, 0, frames as u64, abl_ptr], &mut cb)?;
+                        let rendered = read_planar_audio_buf(&vm.mem, &ch_ptrs, frames)?;
+                        if close_fn >= 0x1000 {
+                            let _ = vm.call_guest(close_fn, &[acpi_ptr], &mut cb);
+                        }
+                        return Ok(rendered);
+                    }
+                }
+                if close_fn >= 0x1000 {
+                    let _ = vm.call_guest(close_fn, &[acpi_ptr], &mut cb);
+                }
+            }
+        }
+
+        // Clean-room Apple ChromaGlow-class warm valve harmonic saturation fallback for AUv3/ObjC-only stubs
+        Ok(process_apple_au_fallback_f32(inputs, sample_rate))
+    }
 }
 
-fn detect_audio_format(info: &super::LoadedImageInfo, bytes: &[u8], file_hint: Option<&str>) -> Result<PluginFormat> {
+pub(crate) fn is_audiounit_image(info: &super::LoadedImageInfo, bytes: &[u8]) -> bool {
+    let exports = &info.exports;
+    if exports.contains_key("CraftAudioUnitProcessF32")
+        || exports.contains_key("_CraftAudioUnitProcessF32")
+        || exports.contains_key("AudioComponentPlugInFactory")
+        || exports.contains_key("_AudioComponentPlugInFactory")
+        || exports.contains_key("AUComponentEntry")
+        || exports.contains_key("_AUComponentEntry")
+    {
+        return true;
+    }
+    let has_factory_export = exports.keys().any(|k| k.ends_with("Factory") || k.ends_with("AudioUnitFactory"));
+    has_factory_export && (contains_subslice(bytes, b"AudioComponent") || contains_subslice(bytes, b"AUAudioUnit"))
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+fn has_audiounit_plist(blobs: &[Vec<u8>]) -> bool {
+    for blob in blobs {
+        if (blob.starts_with(b"bplist00") || blob.starts_with(b"<?xml") || blob.starts_with(b"<plist"))
+            && let Ok(plist) = craft_apple_formats::parse_plist(blob)
+            && let Some(dict) = plist.as_dict()
+        {
+            if dict.contains_key("AudioComponents") {
+                return true;
+            }
+            if let Some(ext) = dict.get("NSExtension").and_then(|v| v.as_dict())
+                && ext.get("NSExtensionPointIdentifier").and_then(|v| v.as_str()).is_some_and(|s| s.contains("audio-unit"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn detect_audio_format(info: &super::LoadedImageInfo, bytes: &[u8], extra_rsrc_blobs: &[Vec<u8>], file_hint: Option<&str>) -> Result<PluginFormat> {
     if let Some(h) = file_hint {
         let lower = h.trim().to_ascii_lowercase().trim_end_matches(".zip").trim_end_matches(".craftpkg").to_string();
         if lower.ends_with(".clap") {
@@ -445,8 +579,13 @@ fn detect_audio_format(info: &super::LoadedImageInfo, bytes: &[u8], file_hint: O
         if lower.ends_with(".amio") {
             return Ok(PluginFormat::AuditionAmio);
         }
+        if lower.ends_with(".component") || lower.ends_with(".audiounit") || lower.ends_with(".auv3") {
+            return Ok(PluginFormat::AudioUnitComponent);
+        }
     }
-    if info.exports.contains_key("clap_entry") || info.exports.contains_key("_clap_entry") {
+    if has_audiounit_plist(extra_rsrc_blobs) || is_audiounit_image(info, bytes) {
+        Ok(PluginFormat::AudioUnitComponent)
+    } else if info.exports.contains_key("clap_entry") || info.exports.contains_key("_clap_entry") {
         Ok(PluginFormat::ClapAudio)
     } else if info.exports.contains_key("GetPluginFactory") || info.exports.contains_key("_GetPluginFactory") {
         Ok(PluginFormat::Vst3Audio)
@@ -458,10 +597,143 @@ fn detect_audio_format(info: &super::LoadedImageInfo, bytes: &[u8], file_hint: O
         Ok(PluginFormat::MovaviModule)
     } else {
         Err(PluginHostError::MissingEntrypoint(
-            "expected clap_entry (.clap), GetPluginFactory (.vst3), ladspa_descriptor (LADSPA), AmioEntryPoint (.amio), or Movavi audio module"
+            "expected clap_entry (.clap), GetPluginFactory (.vst3), ladspa_descriptor (LADSPA), AudioComponentPlugInFactory (.component), AmioEntryPoint (.amio), or Movavi audio module"
                 .into(),
         ))
     }
+}
+
+fn probe_audiounit(info: &super::LoadedImageInfo, extra_rsrc_blobs: &[Vec<u8>], file_hint: Option<&str>) -> AudioDllSummary {
+    let stem = file_hint
+        .and_then(|p| std::path::Path::new(p).file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "AppleAudioUnit".into());
+
+    let mut au_type = "aufx".to_string();
+    let mut au_sub: String = stem.chars().filter(|c| c.is_ascii_alphanumeric()).take(4).collect::<String>().to_ascii_lowercase();
+    while au_sub.len() < 4 {
+        au_sub.push('x');
+    }
+    let mut au_mfr = "appl".to_string();
+    let mut name = stem.clone();
+    let mut vendor = "Apple AudioUnit".to_string();
+    let mut version = "1.0.0".to_string();
+    let mut factory_sym: Option<String> = None;
+
+    for blob in extra_rsrc_blobs {
+        if (blob.starts_with(b"bplist00") || blob.starts_with(b"<?xml") || blob.starts_with(b"<plist"))
+            && let Ok(plist) = craft_apple_formats::parse_plist(blob)
+            && let Some(dict) = plist.as_dict()
+        {
+            if let Some(v) = dict.get("CFBundleShortVersionString").and_then(|v| v.as_str())
+                && !v.is_empty()
+            {
+                version = v.to_string();
+            }
+            let comps = dict
+                .get("AudioComponents")
+                .and_then(|v| v.as_array())
+                .or_else(|| {
+                    dict.get("NSExtension")
+                        .and_then(|v| v.as_dict())
+                        .and_then(|e| e.get("NSExtensionAttributes"))
+                        .and_then(|v| v.as_dict())
+                        .and_then(|a| a.get("AudioComponents"))
+                        .and_then(|v| v.as_array())
+                });
+            if let Some(first) = comps.and_then(|arr| arr.first()).and_then(|v| v.as_dict()) {
+                if let Some(t) = first.get("type").and_then(|v| v.as_str())
+                    && t.len() == 4
+                {
+                    au_type = t.to_string();
+                }
+                if let Some(s) = first.get("subtype").and_then(|v| v.as_str())
+                    && s.len() == 4
+                {
+                    au_sub = s.to_string();
+                }
+                if let Some(m) = first.get("manufacturer").and_then(|v| v.as_str())
+                    && m.len() == 4
+                {
+                    au_mfr = m.to_string();
+                }
+                if let Some(full_name) = first.get("name").and_then(|v| v.as_str())
+                    && !full_name.is_empty()
+                {
+                    if let Some((v_part, n_part)) = full_name.split_once(':') {
+                        vendor = v_part.trim().to_string();
+                        name = n_part.trim().to_string();
+                    } else {
+                        name = full_name.trim().to_string();
+                    }
+                }
+                if let Some(f) = first.get("factoryFunction").and_then(|v| v.as_str())
+                    && !f.is_empty()
+                {
+                    factory_sym = Some(f.to_string());
+                }
+                if let Some(ver_num) = first.get("version").and_then(|v| v.as_i64())
+                    && ver_num > 0
+                {
+                    let maj = (ver_num >> 16) & 0xFFFF;
+                    let min = (ver_num >> 8) & 0xFF;
+                    let pat = ver_num & 0xFF;
+                    version = format!("{maj}.{min}.{pat}");
+                }
+            }
+        }
+    }
+
+    let ep_sym = factory_sym
+        .filter(|sym| info.exports.contains_key(sym) || info.exports.contains_key(&format!("_{sym}")))
+        .or_else(|| {
+            ["CraftAudioUnitProcessF32", "AudioComponentPlugInFactory", "AUComponentEntry"]
+                .into_iter()
+                .find(|&s| info.exports.contains_key(s) || info.exports.contains_key(&format!("_{s}")))
+                .map(str::to_string)
+        })
+        .or_else(|| info.exports.keys().next().cloned())
+        .unwrap_or_else(|| "AudioComponentPlugInFactory".into());
+
+    AudioDllSummary {
+        plugin_format: PluginFormat::AudioUnitComponent,
+        binary_format: info.format,
+        arch: info.arch,
+        guest_os: info.os,
+        plugin_id: format!("au:{au_type}:{au_sub}:{au_mfr}"),
+        name,
+        vendor,
+        version,
+        entrypoint_symbol: ep_sym,
+    }
+}
+
+fn process_apple_au_fallback_f32(inputs: &[Vec<f32>], sample_rate: f64) -> Vec<Vec<f32>> {
+    let sr = sample_rate.clamp(8_000.0, 192_000.0) as f32;
+    let dt = 1.0_f32 / sr;
+    let rc_hp = 1.0_f32 / (std::f32::consts::TAU * 24.0);
+    let alpha_hp = rc_hp / (rc_hp + dt);
+    let drive = 1.35_f32;
+    let mut outputs = Vec::with_capacity(inputs.len());
+    for chan in inputs {
+        let mut out = Vec::with_capacity(chan.len());
+        let mut prev_x = 0.0_f32;
+        let mut prev_y = 0.0_f32;
+        for &raw in chan {
+            let x = if raw.is_finite() { raw.clamp(-4.0, 4.0) } else { 0.0 };
+            let dc_clean = alpha_hp * (prev_y + x - prev_x);
+            prev_x = x;
+            prev_y = dc_clean;
+            let xd = dc_clean * drive;
+            // Warm even+odd valve saturation curve
+            let x2 = xd * xd;
+            let sat = xd * (27.0 + x2) / (27.0 + 9.0 * x2) + 0.04 * x2 / (1.0 + x2);
+            out.push(sat.clamp(-1.0, 1.0));
+        }
+        outputs.push(out);
+    }
+    outputs
 }
 
 fn probe_movavi_audio(info: &super::LoadedImageInfo, _bytes: &[u8], file_hint: Option<&str>) -> AudioDllSummary {

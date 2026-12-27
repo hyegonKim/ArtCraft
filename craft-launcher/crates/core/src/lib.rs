@@ -6,6 +6,7 @@
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod apple;
 pub mod args;
 pub mod catalog;
 pub mod counterpart;
@@ -23,6 +24,7 @@ pub mod status;
 pub mod time;
 pub mod version;
 
+pub use apple::{APPLE_CREATOR_STUDIO_PRODUCTS, APPLE_QUICK_WORKFLOWS, AppleProductId, AppleProductSpec};
 pub use catalog::{CraftApp, SUITE};
 pub use counterpart::{CreativeCategory, route_file_extension, route_file_path, route_file_to_craft_app};
 pub use creative_hub::HubTab;

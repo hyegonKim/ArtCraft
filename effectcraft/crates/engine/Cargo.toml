@@ -10,6 +10,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
+craft-apple-formats = { path = "../../../craft-libs/crates/apple-formats" }
+craft-native-plugin-host = { path = "../../../craft-libs/crates/native-plugin-host" }
 craft-docpath = { workspace = true }
 effectcraft-time = { workspace = true }
 effectcraft-geom = { workspace = true }

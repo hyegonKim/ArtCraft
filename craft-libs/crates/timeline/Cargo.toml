@@ -19,6 +19,7 @@ xml = ["dep:craft-xml"]
 otio = ["dep:serde_json"]
 
 [dependencies]
+craft-apple-formats = { path = "../apple-formats" }
 serde = { workspace = true, optional = true }
 craft-time.workspace = true
 craft-xml = { workspace = true, optional = true }

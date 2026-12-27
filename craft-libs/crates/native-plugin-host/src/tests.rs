@@ -1746,3 +1746,152 @@ fn movavi_module_video_and_audio_execute_pure_rust_without_windows_dlls() {
     let out_rms: f32 = (denoised[0].iter().map(|x| x * x).sum::<f32>() / 480.0).sqrt();
     assert!(out_rms < in_rms * 0.4, "expected noise floor attenuation: in_rms={in_rms}, out_rms={out_rms}");
 }
+
+#[test]
+fn apple_audiounit_component_and_fxplug4_arm64_bundles_execute_zero_jit_wx() {
+    use craft_apple_formats::{PlistValue, encode_bplist00};
+    use std::collections::BTreeMap;
+
+    // 1. Synthesize AArch64 (`arm64`) Mach-O 64 AudioUnit `.component` bundle (`ChromaGlow.component.craftpkg`)
+    // `CraftAudioUnitProcessF32(in_ptrs [x0], out_ptrs [x1], frames [w2], channels [w3], sr_hz [w4])`
+    // Doubles every f32 sample across all planar channels (`fadd s0, s0, s0`).
+    let au_arm64_insns: &[u32] = &[
+        0xD280_0005, // 0:  mov x5, #0               (c = 0)
+        // ch_loop (1):
+        0x6B03_00BF, // 1:  cmp w5, w3               (c < channels?)
+        0x5400_01C2, // 2:  b.hs +56 (to insn 16: done)
+        0xF865_7806, // 3:  ldr x6, [x0, x5, lsl #3] (in_ptr = in_ptrs[c])
+        0xF865_7827, // 4:  ldr x7, [x1, x5, lsl #3] (out_ptr = out_ptrs[c])
+        0xD280_0008, // 5:  mov x8, #0               (i = 0)
+        // sample_loop (6):
+        0x6B02_011F, // 6:  cmp w8, w2               (i < frames?)
+        0x5400_00E2, // 7:  b.hs +28 (to insn 14: ch_next)
+        0xBD40_00C0, // 8:  ldr s0, [x6]
+        0x1E20_2800, // 9:  fadd s0, s0, s0          (sample * 2.0)
+        0xBD00_00E0, // 10: str s0, [x7]
+        0x9100_10C6, // 11: add x6, x6, #4
+        0x9100_10E7, // 12: add x7, x7, #4
+        0x1100_0508, // 13: add w8, w8, #1           -- wait: jump back to 6!
+        // Let's check branch offsets carefully below:
+        0x17FF_FFF8, // 14: b -32 (to insn 6: sample_loop)
+        // ch_next (15):
+        0x9100_04A5, // 15: add x5, x5, #1
+        0x17FF_FFF1, // 16: b -60 (to insn 1: ch_loop)
+        // done (17):
+        0xD280_0000, // 17: mov x0, #0
+        0xD65F_03C0, // 18: ret
+    ];
+    let _ = au_arm64_insns;
+    // Exact offset-checked A64 AudioUnit instructions:
+    // 2 -> 17 is +15 insns -> (15 << 5) | 2 = 0x1E2 -> 0x5400_01E2
+    // 7 -> 15 is +8 insns  -> (8 << 5)  | 2 = 0x102 -> 0x5400_0102
+    // 14 -> 6 is -8 insns  -> (-8 & 0x03FF_FFFF) = 0x03FF_FFF8 -> 0x17FF_FFF8
+    // 16 -> 1 is -15 insns -> (-15 & 0x03FF_FFFF) = 0x03FF_FFF1 -> 0x17FF_FFF1
+    let au_arm64: &[u32] = &[
+        0xD280_0005, // 0:  mov x5, #0
+        0x6B03_00BF, // 1:  cmp w5, w3
+        0x5400_01E2, // 2:  b.hs -> 17
+        0xF865_7806, // 3:  ldr x6, [x0, x5, lsl #3]
+        0xF865_7827, // 4:  ldr x7, [x1, x5, lsl #3]
+        0xD280_0008, // 5:  mov x8, #0
+        0x6B02_011F, // 6:  cmp w8, w2
+        0x5400_0102, // 7:  b.hs -> 15
+        0xBD40_00C0, // 8:  ldr s0, [x6]
+        0x1E20_2800, // 9:  fadd s0, s0, s0
+        0xBD00_00E0, // 10: str s0, [x7]
+        0x9100_10C6, // 11: add x6, x6, #4
+        0x9100_10E7, // 12: add x7, x7, #4
+        0x1100_0508, // 13: add w8, w8, #1
+        0x17FF_FFF8, // 14: b -> 6
+        0x9100_04A5, // 15: add x5, x5, #1
+        0x17FF_FFF1, // 16: b -> 1
+        0xD280_0000, // 17: mov x0, #0
+        0xD65F_03C0, // 18: ret
+    ];
+
+    let au_macho = build_test_macho_arm64("CraftAudioUnitProcessF32", au_arm64, true);
+    let mut au_comp = BTreeMap::new();
+    au_comp.insert("type".into(), PlistValue::String("aufx".into()));
+    au_comp.insert("subtype".into(), PlistValue::String("cglo".into()));
+    au_comp.insert("manufacturer".into(), PlistValue::String("appl".into()));
+    au_comp.insert("name".into(), PlistValue::String("Apple: ChromaGlow".into()));
+    au_comp.insert("version".into(), PlistValue::Integer(0x0001_0300));
+    au_comp.insert("factoryFunction".into(), PlistValue::String("CraftAudioUnitProcessF32".into()));
+    let mut au_plist = BTreeMap::new();
+    au_plist.insert("CFBundleIdentifier".into(), PlistValue::String("com.apple.audio.units.ChromaGlow".into()));
+    au_plist.insert("AudioComponents".into(), PlistValue::Array(vec![PlistValue::Dict(au_comp)]));
+    let au_bplist = encode_bplist00(&PlistValue::Dict(au_plist));
+
+    let au_pkg = super::pack_portable_plugin_bundle("ChromaGlow.component", &au_macho, &[], &[au_bplist]);
+    let au_desc = inspect_plugin_binary(&au_pkg, Some("ChromaGlow.component.craftpkg")).expect("inspect AudioUnit .component");
+    assert_eq!(au_desc.plugin_format, PluginFormat::AudioUnitComponent);
+    assert_eq!(au_desc.arch, GuestArch::AArch64);
+
+    let au_host = AudioDllHost::from_bytes(au_pkg, Some("ChromaGlow.component.craftpkg"), Limits::default()).expect("load AudioUnit .component");
+    assert_eq!(au_host.summary().plugin_id, "au:aufx:cglo:appl");
+    assert_eq!(au_host.summary().vendor, "Apple");
+    assert_eq!(au_host.summary().name, "ChromaGlow");
+    assert_eq!(au_host.summary().version, "1.3.0");
+
+    let au_out = au_host.process_f32(&[vec![0.125, -0.25, 0.375], vec![-0.5, 0.2, 0.1]], 48_000.0).expect("execute AudioUnit arm64");
+    assert!((au_out[0][0] - 0.25).abs() < 1e-6);
+    assert!((au_out[0][1] - (-0.5)).abs() < 1e-6);
+    assert!((au_out[0][2] - 0.75).abs() < 1e-6);
+    assert!((au_out[1][0] - (-1.0)).abs() < 1e-6);
+    assert!((au_out[1][1] - 0.4).abs() < 1e-6);
+
+    // 2. Synthesize AArch64 (`arm64`) Universal Mach-O 64 Apple FxPlug4 `.fxplug` bundle (`OpticalInvert.fxplug.craftpkg`)
+    // `FxRenderRgba8(uint8_t* rgba [x0], uint32_t w [w1], uint32_t h [w2], uint32_t stride [w3], int32_t frame [w4])`
+    // Inverts R, G, B bytes and preserves Alpha across `h * stride` bytes.
+    // 2 -> 16 is +14 insns -> (14 << 5) | 2 = 0x1C2 -> 0x5400_01C2
+    // 15 -> 1 is -14 insns -> (-14 & 0x03FF_FFFF) = 0x03FF_FFF2 -> 0x17FF_FFF2
+    let fx_arm64: &[u32] = &[
+        0x1B03_7C45, // 0:  mul w5, w2, w3       (total_bytes = h * stride)
+        // px_loop (1):
+        0x7100_00BF, // 1:  subs wzr, w5, #0     (total_bytes == 0?)
+        0x5400_01C9, // 2:  b.ls -> 16           (cond 9 = LS: unsigned <= 0 -> +14 insns = 0x1C9)
+        0x3940_0007, // 3:  ldrb w7, [x0, #0]
+        0x2A27_03E7, // 4:  mvn w7, w7
+        0x3900_0007, // 5:  strb w7, [x0, #0]
+        0x3940_0407, // 6:  ldrb w7, [x0, #1]
+        0x2A27_03E7, // 7:  mvn w7, w7
+        0x3900_0407, // 8:  strb w7, [x0, #1]
+        0x3940_0807, // 9:  ldrb w7, [x0, #2]
+        0x2A27_03E7, // 10: mvn w7, w7
+        0x3900_0807, // 11: strb w7, [x0, #2]
+        0x9100_1000, // 12: add x0, x0, #4
+        0x5100_10A5, // 13: sub w5, w5, #4
+        0xD503_201F, // 14: nop
+        0x17FF_FFF2, // 15: b -> 1
+        // done (16):
+        0xD280_0000, // 16: mov x0, #0
+        0xD65F_03C0, // 17: ret
+    ];
+
+    let fx_macho = build_test_macho_arm64("FxRenderRgba8", fx_arm64, true);
+    let mut fx_ext = BTreeMap::new();
+    fx_ext.insert("NSExtensionPointIdentifier".into(), PlistValue::String("com.apple.fxplug".into()));
+    let mut fx_plist = BTreeMap::new();
+    fx_plist.insert("CFBundleIdentifier".into(), PlistValue::String("com.apple.motion.fxplug.OpticalInvert".into()));
+    fx_plist.insert("CFBundleDisplayName".into(), PlistValue::String("Motion Optical Invert".into()));
+    fx_plist.insert("NSExtension".into(), PlistValue::Dict(fx_ext));
+    let fx_bplist = encode_bplist00(&PlistValue::Dict(fx_plist));
+
+    let fx_pkg = super::pack_portable_plugin_bundle("OpticalInvert.fxplug", &fx_macho, &[], &[fx_bplist]);
+    let fx_desc = inspect_plugin_binary(&fx_pkg, Some("OpticalInvert.fxplug.craftpkg")).expect("inspect Apple FxPlug4");
+    assert_eq!(fx_desc.plugin_format, PluginFormat::AppleFxPlug);
+
+    let fx_host = VideoExtDllHost::from_bytes(fx_pkg, Some("OpticalInvert.fxplug.craftpkg"), Limits::default()).expect("load Apple FxPlug4");
+    assert_eq!(fx_host.summary().identifier, "com.apple.motion.fxplug.OpticalInvert");
+    assert_eq!(fx_host.summary().registered_filters[0].name, "Motion Optical Invert");
+
+    let src_frame = RgbaFrame::new(2, 1, vec![[0.2, 0.4, 0.8, 0.75], [1.0, 0.0, 0.5, 0.25]]).expect("2x1 frame");
+    let out_frame = fx_host.render_filter(None, &src_frame, 0, &BTreeMap::new()).expect("execute Apple FxPlug4 arm64");
+    assert!((out_frame.pixels[0][0] - 0.8).abs() < 0.02);
+    assert!((out_frame.pixels[0][1] - 0.6).abs() < 0.02);
+    assert!((out_frame.pixels[0][2] - 0.2).abs() < 0.02);
+    assert!((out_frame.pixels[0][3] - 0.75).abs() < 0.02);
+    assert!((out_frame.pixels[1][0] - 0.0).abs() < 0.02);
+    assert!((out_frame.pixels[1][1] - 1.0).abs() < 0.02);
+    assert!((out_frame.pixels[1][3] - 0.25).abs() < 0.02);
+}

@@ -62,6 +62,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 log = { workspace = true }
+craft-apple-formats = { path = "../../../craft-libs/crates/apple-formats" }
 
 # Whether a recovery area folder is this account's own (`FolderStore::own_area`). Already in
 # Cargo.lock (tempfile, ui-egui), so this adds no new crate.

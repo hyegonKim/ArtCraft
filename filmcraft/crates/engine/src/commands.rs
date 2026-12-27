@@ -4276,6 +4276,7 @@ fn build() -> Vec<CommandSpec> {
     v.extend(crate::movavi_editor::commands());
     v.extend(crate::movavi_converter::commands());
     v.extend(crate::movavi_recorder::commands());
+    v.extend(crate::apple_fcp::commands());
     // Edit ▸ Label ▸ <colour>, Paste Attributes, subclips, Video / Audio Options, Replace With Clip…
     // and their menu order
     crate::clip_ops::apply_layout(&mut v);

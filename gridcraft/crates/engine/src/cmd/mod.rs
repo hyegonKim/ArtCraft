@@ -2,6 +2,7 @@
 //! `data.sortAscending`) plus primitive editing commands (`cell.set`, `selection.set`).
 
 pub mod analysis;
+pub mod apple_numbers;
 pub mod controls;
 pub mod data;
 pub mod data_merge;
@@ -191,6 +192,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(analysis::specs());
         v.extend(print::specs());
         v.extend(xll::specs());
+        v.extend(apple_numbers::specs());
         v
     })
 }

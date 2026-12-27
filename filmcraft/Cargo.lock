@@ -1168,6 +1168,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-audio"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=b577b219e96a1aa8cba5ed2966c6b32ea9cfc7b2#b577b219e96a1aa8cba5ed2966c6b32ea9cfc7b2"
@@ -2256,6 +2264,7 @@ name = "filmcraft-engine"
 version = "0.20.1"
 dependencies = [
  "chrono",
+ "craft-apple-formats",
  "craft-docpath",
  "craft-media",
  "filmcraft-audio-dsp",

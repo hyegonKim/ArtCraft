@@ -1,5 +1,8 @@
+pub mod apple_bundle;
 pub mod cfg_tags;
+pub mod elf64;
 pub mod ghidra_port;
+pub mod hopper_types;
 pub mod macho_objc;
 pub mod mcp_server;
 pub mod pcode_sleigh;

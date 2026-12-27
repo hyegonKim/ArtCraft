@@ -227,6 +227,10 @@ pub(crate) fn apply_filter_to_surface_in(
     if let Some(out) = crate::movavi_cmds::apply_to_surface(id, params, surf, canvas) {
         return Ok(Some(out));
     }
+    // Apple Pixelmator Pro 5 Deband / ML Color Match smart filter replay (apple_pixelmator).
+    if let Some(out) = crate::apple_pixelmator::apply_to_surface(id, params, surf, canvas) {
+        return Ok(Some(out));
+    }
     // Image › Adjustments recorded as smart filters (Levels, Curves, Shadows/Highlights… from PSD).
     if let Some(kind) = id.strip_prefix("image.adjustments.") {
         return crate::adjust_cmds::adjust_as_filter(kind, params, surf, None);

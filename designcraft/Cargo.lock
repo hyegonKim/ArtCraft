@@ -1081,6 +1081,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-atomic"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=92d392cff132eaf53e13afff77f38b5c11b73aa0#92d392cff132eaf53e13afff77f38b5c11b73aa0"
@@ -2101,6 +2109,7 @@ name = "designcraft-engine"
 version = "0.20.1"
 dependencies = [
  "caseless",
+ "craft-apple-formats",
  "craft-atomic",
  "craft-csv",
  "craft-docpath",

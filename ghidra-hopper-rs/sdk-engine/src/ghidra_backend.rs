@@ -112,12 +112,19 @@ impl Config {
                     .join("ArtCraft_Rebuild")
                     .join("ghidra-provider")
                 }
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
                 {
                     PathBuf::from(std::env::var_os("HOME").ok_or_else(|| {
                         error("configuration", "HOME missing; pass --project-root")
                     })?)
                     .join("Library/ArtCraft_Rebuild/ghidra-provider")
+                }
+                #[cfg(not(any(windows, target_os = "macos")))]
+                {
+                    PathBuf::from(std::env::var_os("HOME").ok_or_else(|| {
+                        error("configuration", "HOME missing; pass --project-root")
+                    })?)
+                    .join("ArtCraft_Rebuild/ghidra-provider")
                 }
             }
         };
@@ -168,18 +175,22 @@ impl ResidentPolicy {
                 Ok(Self { previous })
             }
         }
-        #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
+        #[cfg(any(
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+        ))]
         {
             Ok(Self {})
         }
         #[cfg(not(any(
             target_os = "macos",
-            all(target_os = "windows", target_arch = "x86_64")
+            all(target_os = "windows", target_arch = "x86_64"),
+            all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
         )))]
         {
             Err(error(
                 "unsupported_host",
-                "external Ghidra currently requires macOS arm64 or Windows x86_64",
+                "external Ghidra requires Linux x86_64/aarch64, macOS arm64, or Windows x86_64",
             ))
         }
     }
@@ -515,6 +526,21 @@ fn dependencies(config: &Config) -> Result<(Fingerprints, PathBuf, String)> {
         return Err(error("configuration", "JDK 25 x86_64/amd64 required"));
     }
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if !matches!(
+        property(&release, "OS_ARCH").as_deref(),
+        Some("x86_64" | "amd64")
+    ) {
+        return Err(error("configuration", "JDK 25 x86_64/amd64 required"));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if !matches!(
+        property(&release, "OS_ARCH").as_deref(),
+        Some("aarch64" | "arm64")
+    ) {
+        return Err(error("configuration", "JDK 25 aarch64 required"));
+    }
+
     #[cfg(target_os = "macos")]
     let (native, headless_bin, launch_script, java_bin, javac_bin) = {
         let build = config
@@ -526,6 +552,31 @@ fn dependencies(config: &Config) -> Result<(Fingerprints, PathBuf, String)> {
             config
                 .ghidra_home
                 .join("Ghidra/Features/Decompiler/os/mac_arm_64/decompile")
+        };
+        (
+            native,
+            config.ghidra_home.join("support/analyzeHeadless"),
+            config.ghidra_home.join("support/launch.sh"),
+            config.java_home.join("bin/java"),
+            config.java_home.join("bin/javac"),
+        )
+    };
+
+    #[cfg(target_os = "linux")]
+    let (native, headless_bin, launch_script, java_bin, javac_bin) = {
+        #[cfg(target_arch = "x86_64")]
+        let os_dir = "linux_x86_64";
+        #[cfg(target_arch = "aarch64")]
+        let os_dir = "linux_arm_64";
+        let build = config
+            .ghidra_home
+            .join(format!("Ghidra/Features/Decompiler/build/os/{os_dir}/decompile"));
+        let native = if build.try_exists().map_err(|e| error("configuration", e))? {
+            build
+        } else {
+            config
+                .ghidra_home
+                .join(format!("Ghidra/Features/Decompiler/os/{os_dir}/decompile"))
         };
         (
             native,
@@ -585,6 +636,26 @@ fn dependencies(config: &Config) -> Result<(Fingerprints, PathBuf, String)> {
         return Err(error(
             "configuration",
             "native decompiler must be Mach-O arm64",
+        ));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if native_bytes.len() < 20
+        || &native_bytes[..6] != b"\x7fELF\x02\x01"
+        || u16::from_le_bytes([native_bytes[18], native_bytes[19]]) != 0x003e
+    {
+        return Err(error(
+            "configuration",
+            "native decompiler must be ELF64 x86_64",
+        ));
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    if native_bytes.len() < 20
+        || &native_bytes[..6] != b"\x7fELF\x02\x01"
+        || u16::from_le_bytes([native_bytes[18], native_bytes[19]]) != 0x00b7
+    {
+        return Err(error(
+            "configuration",
+            "native decompiler must be ELF64 aarch64",
         ));
     }
     #[cfg(target_os = "windows")]
@@ -1022,6 +1093,7 @@ fn validate(
     native: &Path,
     native_sha: &Value,
     sdk_ver: &str,
+    expected_arch: &str,
 ) -> Result<()> {
     if result.get("schema") != Some(&json!(1))
         || result.get("request_id") != request.get("request_id")
@@ -1044,7 +1116,7 @@ fn validate(
         ("sdk_version", json!(sdk_ver)),
         ("native_sha256", native_sha.clone()),
         ("exporter_sha256", json!(sha(EXPORTER.as_bytes()))),
-        ("architecture", json!("AARCH64")),
+        ("architecture", json!(expected_arch)),
         ("high_function", json!(true)),
         ("decompile_completed", json!(true)),
         ("analysis_timed_out", json!(false)),
@@ -1107,30 +1179,8 @@ fn bounded_result(result: Value) -> Result<Value> {
     Ok(result)
 }
 
-pub fn decompile(config: &Config) -> Result<Value> {
-    let policy = ResidentPolicy::enter()?;
-    let result = decompile_inner(config);
-    policy.finish()?;
-    result
-}
-fn decompile_inner(config: &Config) -> Result<Value> {
-    if !cfg!(any(
-        all(target_os = "macos", target_arch = "aarch64"),
-        all(target_os = "windows", target_arch = "x86_64")
-    )) {
-        return Err(error(
-            "unsupported_host",
-            "external provider currently supports macOS arm64 and Windows x86_64 only",
-        ));
-    }
-    if config.timeout.is_zero() || config.timeout > Duration::from_secs(180) {
-        return Err(error(
-            "configuration",
-            "overall process timeout must be positive and <=180 seconds",
-        ));
-    }
-    let input = read(&config.input, INPUT_LIMIT)?;
-    if !matches!(
+fn inspect_target_entry(input: &[u8], entry: u64) -> Result<(&'static str, &'static str)> {
+    if matches!(
         input.get(..4),
         Some(
             [0xcf, 0xfa, 0xed, 0xfe]
@@ -1140,29 +1190,149 @@ fn decompile_inner(config: &Config) -> Result<Value> {
                 | [0xbf, 0xba, 0xfe, 0xca]
         )
     ) {
-        return Err(error("unsupported_input", "only ARM64 Mach-O is supported"));
+        let image = MachOImage::parse(input).map_err(|e| error("input", e))?;
+        if image.selected_arch != "arm64" {
+            return Err(error("unsupported_input", "only ARM64 Mach-O is supported"));
+        }
+        if entry % 4 != 0
+            || !image.segments.iter().any(|s| {
+                s.permissions.is_some_and(|p| p & 4 != 0) && s.read_bytes(entry, 4).is_some()
+            })
+        {
+            return Err(error(
+                "entry",
+                "requested entry must be aligned and backed by executable Mach-O bytes",
+            ));
+        }
+        return Ok(("AARCH64", "input.macho"));
     }
-    let image = MachOImage::parse(&input).map_err(|e| error("input", e))?;
-    if image.selected_arch != "arm64" {
-        return Err(error("unsupported_input", "only ARM64 Mach-O is supported"));
+
+    if input.len() >= 64 && &input[..6] == b"\x7fELF\x02\x01" {
+        let e_type = u16::from_le_bytes([input[16], input[17]]);
+        let e_machine = u16::from_le_bytes([input[18], input[19]]);
+        let expected_arch = match e_machine {
+            0x003e => "x86",
+            0x00b7 => {
+                if entry % 4 != 0 {
+                    return Err(error("entry", "AArch64 ELF64 entry must be 4-byte aligned"));
+                }
+                "AARCH64"
+            }
+            _ => {
+                return Err(error(
+                    "unsupported_input",
+                    "only x86_64 and AArch64 ELF64 are supported",
+                ))
+            }
+        };
+        let e_phoff = u64::from_le_bytes([
+            input[32], input[33], input[34], input[35], input[36], input[37], input[38], input[39],
+        ]) as usize;
+        let e_phentsize = u16::from_le_bytes([input[54], input[55]]) as usize;
+        let e_phnum = u16::from_le_bytes([input[56], input[57]]) as usize;
+        let mut backed = false;
+        if e_phoff > 0 && e_phentsize >= 56 {
+            for idx in 0..e_phnum.min(128) {
+                let Some(ph) = e_phoff.checked_add(idx.saturating_mul(e_phentsize)) else {
+                    break;
+                };
+                let Some(s) = input.get(ph..ph + 56) else {
+                    break;
+                };
+                let p_type = u32::from_le_bytes([s[0], s[1], s[2], s[3]]);
+                let p_flags = u32::from_le_bytes([s[4], s[5], s[6], s[7]]);
+                let p_vaddr =
+                    u64::from_le_bytes([s[16], s[17], s[18], s[19], s[20], s[21], s[22], s[23]]);
+                let p_filesz =
+                    u64::from_le_bytes([s[32], s[33], s[34], s[35], s[36], s[37], s[38], s[39]]);
+                if p_type == 1 && (p_flags & 1) != 0 && p_filesz > 0 {
+                    let in_direct = entry >= p_vaddr && (entry - p_vaddr) < p_filesz;
+                    let pie_base = 0x10_0000u64.saturating_add(p_vaddr);
+                    let in_pie =
+                        e_type == 3 && entry >= pie_base && (entry - pie_base) < p_filesz;
+                    if in_direct || in_pie {
+                        backed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !backed {
+            return Err(error(
+                "entry",
+                "requested entry must be backed by executable ELF64 PT_LOAD bytes",
+            ));
+        }
+        return Ok((expected_arch, "input.elf"));
     }
-    if config.entry % 4 != 0
-        || !image.segments.iter().any(|s| {
-            s.permissions.is_some_and(|p| p & 4 != 0) && s.read_bytes(config.entry, 4).is_some()
-        })
-    {
+
+    if input.len() >= 0x80 && &input[..2] == b"MZ" {
+        let pe_off =
+            u32::from_le_bytes([input[0x3c], input[0x3d], input[0x3e], input[0x3f]]) as usize;
+        if let Some(hdr) = input.get(pe_off..pe_off.saturating_add(24)) {
+            if &hdr[..4] == b"PE\0\0" {
+                let machine = u16::from_le_bytes([hdr[4], hdr[5]]);
+                let expected_arch = match machine {
+                    0x8664 => "x86",
+                    0xaa64 => {
+                        if entry % 4 != 0 {
+                            return Err(error("entry", "ARM64 PE32+ entry must be 4-byte aligned"));
+                        }
+                        "AARCH64"
+                    }
+                    _ => {
+                        return Err(error(
+                            "unsupported_input",
+                            "only x86_64 and ARM64 PE32+ are supported",
+                        ))
+                    }
+                };
+                if entry == 0 || entry == u64::MAX {
+                    return Err(error("entry", "invalid PE32+ virtual address"));
+                }
+                return Ok((expected_arch, "input.pe"));
+            }
+        }
+    }
+
+    Err(error(
+        "unsupported_input",
+        "supported inputs are ARM64 Mach-O, x86_64/AArch64 ELF64, and x86_64/ARM64 PE32+",
+    ))
+}
+
+pub fn decompile(config: &Config) -> Result<Value> {
+    let policy = ResidentPolicy::enter()?;
+    let result = decompile_inner(config);
+    policy.finish()?;
+    result
+}
+fn decompile_inner(config: &Config) -> Result<Value> {
+    if !cfg!(any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "windows", target_arch = "x86_64"),
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+    )) {
         return Err(error(
-            "entry",
-            "requested entry must be aligned and backed by executable Mach-O bytes",
+            "unsupported_host",
+            "external provider supports Linux x86_64/aarch64, macOS arm64, and Windows x86_64",
         ));
     }
+    if config.timeout.is_zero() || config.timeout > Duration::from_secs(180) {
+        return Err(error(
+            "configuration",
+            "overall process timeout must be positive and <=180 seconds",
+        ));
+    }
+    let input = read(&config.input, INPUT_LIMIT)?;
+    let (expected_arch, staged_name) = inspect_target_entry(&input, config.entry)?;
     let original_metadata = identity(&io(fs::symlink_metadata(&config.input))?);
     let engine_path = io(std::env::current_exe())?;
     let engine_sha = sha(&read(&engine_path, 256 * 1024 * 1024)?);
     let (before, native, sdk_ver) = dependencies(config)?;
     let work = workspace(&config.project_root)?;
     let result = (|| {
-        let input_path = work.join("input.macho");
+        let input_path = work.join(staged_name);
         let script = work.join("scripts/ArtCraftDecompile.java");
         let output = work.join("result.json");
         create_file(&input_path, &input)?;
@@ -1174,7 +1344,7 @@ fn decompile_inner(config: &Config) -> Result<Value> {
             &serde_json::to_vec(&request).map_err(|e| error("protocol", e))?,
         )?;
         let options = format!(
-            "-Duser.home={} -Dapplication.settingsdir={} -Dapplication.cachedir={} -Dapplication.tempdir={} -Djava.io.tmpdir={} -Djava.util.prefs.userRoot={} -XX:ActiveProcessorCount=2 -Xmx1G",
+            "-Duser.home={} -Dapplication.settingsdir={} -Dapplication.cachedir={} -Dapplication.tempdir={} -Djava.io.tmpdir={} -Djava.util.prefs.userRoot={} -Djava.awt.headless=true -XX:ActiveProcessorCount=2 -Xmx1G",
             work.join("home").display(),
             work.join("settings").display(),
             work.join("cache").display(),
@@ -1292,6 +1462,7 @@ fn decompile_inner(config: &Config) -> Result<Value> {
             &native,
             &before[&native.to_string_lossy().into_owned()]["sha256"],
             &sdk_ver,
+            expected_arch,
         )?;
         let (after, after_native, after_ver) = dependencies(config)?;
         if after != before
@@ -1381,7 +1552,13 @@ mod win_tests {
     }
 }
 
-#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+#[cfg(all(
+    test,
+    any(
+        all(target_os = "macos", target_arch = "aarch64"),
+        all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))
+    )
+))]
 mod tests {
     use super::*;
     struct Temp(PathBuf);
@@ -1464,15 +1641,40 @@ mod tests {
             b"unit launch support",
             false,
         );
-        let native = sdk.join("Ghidra/Features/Decompiler/build/os/mac_arm_64/decompile");
-        let mut header = vec![0; 32];
-        header[..8].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1]);
+        #[cfg(target_os = "macos")]
+        let (native, header, release_bytes): (PathBuf, Vec<u8>, &[u8]) = {
+            let mut h = vec![0; 32];
+            h[..8].copy_from_slice(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0, 0, 1]);
+            (
+                sdk.join("Ghidra/Features/Decompiler/build/os/mac_arm_64/decompile"),
+                h,
+                b"JAVA_VERSION=\"25.0.5\"\nOS_ARCH=\"aarch64\"\n",
+            )
+        };
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let (native, header, release_bytes): (PathBuf, Vec<u8>, &[u8]) = {
+            let mut h = vec![0; 32];
+            h[..6].copy_from_slice(b"\x7fELF\x02\x01");
+            h[18..20].copy_from_slice(&0x003eu16.to_le_bytes());
+            (
+                sdk.join("Ghidra/Features/Decompiler/build/os/linux_x86_64/decompile"),
+                h,
+                b"JAVA_VERSION=\"25.0.5\"\nOS_ARCH=\"x86_64\"\n",
+            )
+        };
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        let (native, header, release_bytes): (PathBuf, Vec<u8>, &[u8]) = {
+            let mut h = vec![0; 32];
+            h[..6].copy_from_slice(b"\x7fELF\x02\x01");
+            h[18..20].copy_from_slice(&0x00b7u16.to_le_bytes());
+            (
+                sdk.join("Ghidra/Features/Decompiler/build/os/linux_arm_64/decompile"),
+                h,
+                b"JAVA_VERSION=\"25.0.5\"\nOS_ARCH=\"aarch64\"\n",
+            )
+        };
         put(&native, &header, true);
-        put(
-            &jdk.join("release"),
-            b"JAVA_VERSION=\"25.0.5\"\nOS_ARCH=\"aarch64\"\n",
-            false,
-        );
+        put(&jdk.join("release"), release_bytes, false);
         for bin in ["java", "javac"] {
             put(
                 &jdk.join("bin").join(bin),
@@ -1559,12 +1761,14 @@ mod tests {
     fn fake_provider_success_is_bound_to_observed_request_and_dependencies() {
         let t = Temp::new();
         let config = fake_config(&t, "good");
+        #[cfg(target_os = "macos")]
         let before = unsafe { getiopolicy_np(3, 1) };
         let result = decompile(&config).unwrap();
         assert_eq!(result["status"], "complete");
         assert_eq!(result["runtime_checked"], true);
         assert_eq!(result["result"]["entry"], "0x100001000");
         assert!(result["fingerprints"].as_object().unwrap().len() >= 9);
+        #[cfg(target_os = "macos")]
         assert_eq!(unsafe { getiopolicy_np(3, 1) }, before);
         assert_eq!(fs::read(&config.input).unwrap(), fixture());
     }
@@ -1591,11 +1795,13 @@ mod tests {
         ] {
             let t = Temp::new();
             let config = fake_config(&t, mode);
+            #[cfg(target_os = "macos")]
             let policy = unsafe { getiopolicy_np(3, 1) };
             let failure = decompile(&config).unwrap_err();
             assert_eq!(failure.code, code, "mode {mode}: {failure}");
             assert!(failure.workspace.is_some());
             assert_eq!(failure.json()["status"], "error");
+            #[cfg(target_os = "macos")]
             assert_eq!(unsafe { getiopolicy_np(3, 1) }, policy, "{mode}");
         }
     }

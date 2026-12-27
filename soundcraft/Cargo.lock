@@ -1062,6 +1062,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-apple-formats"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "craft-audio"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=6a86adb58a6e8e1929484a4514600ed54bca36dc#6a86adb58a6e8e1929484a4514600ed54bca36dc"
@@ -1128,6 +1136,7 @@ dependencies = [
 name = "craft-native-plugin-host"
 version = "0.1.0"
 dependencies = [
+ "craft-apple-formats",
  "serde",
  "serde_json",
 ]
@@ -4505,8 +4514,10 @@ dependencies = [
 name = "soundcraft-engine"
 version = "0.20.1"
 dependencies = [
+ "craft-apple-formats",
  "craft-audio",
  "craft-docpath",
+ "craft-native-plugin-host",
  "craft-scraft-format",
  "log",
  "proptest",
