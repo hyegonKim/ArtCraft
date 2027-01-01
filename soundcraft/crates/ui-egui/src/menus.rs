@@ -707,7 +707,7 @@ pub fn run_ui_command(app: &mut SoundApp, id: &str, p: &Value) -> Option<Result<
         "window.beat_detective" => toggle(&mut app.ui.show_beat_detective),
         "window.movavi_studio" => {
             if let Some(tab) = p.get("tab").and_then(Value::as_u64) {
-                app.ui.movavi_studio_tab = (tab as u8).min(4);
+                app.ui.movavi_studio_tab = (tab as u8).min(5);
             }
             toggle(&mut app.ui.show_movavi_studio)
         }

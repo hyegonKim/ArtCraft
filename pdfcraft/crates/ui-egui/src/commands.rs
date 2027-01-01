@@ -828,6 +828,10 @@ impl PdfCraftApp {
             "pdfchef.studio" => {
                 self.pdfchef.open = !self.pdfchef.open;
             }
+            "preview.quartz_filter" | "preview.redact" => {
+                self.pdfchef.open = true;
+                self.pdfchef.tab = 4;
+            }
             _ => return None,
         }
         Some(true)

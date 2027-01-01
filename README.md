@@ -258,31 +258,45 @@ Unified **ArtCraft & Craft Suite** repository containing all 19 applications, li
 
 The native editor verification covered editing, PNG export, Undo/Redo, and reopening a 4097 × 2305 project on macOS. The web preview was tested in a browser with API access blocked. Email sign-up, password sign-in, and Google sign-in were verified against the private staging authentication backend on 2026-11-07. Billing and paid AI generation were outside this authentication verification. The Adobe products listed below are workflow references.
 
+## 4-Pillar Creative Ecosystem, Zero-JIT `W^X` Plug-in Host & Mobile/Pad Parity (2027-01)
+
+- **4-Pillar Counterpart & Workflow Coverage (`61+` Commercial Products)**:
+  - **Adobe Creative Cloud 2027 (33 products)**: Photoshop (`.psd`/`.8bf`), Lightroom/Camera Raw (`.xmp`/`.dng`), Premiere Pro (`.prproj`/`.prm`), After Effects (`.aex`), Audition, Illustrator (`.ai`/`.aip`), InDesign (`.idml`/`.apln`), Acrobat (`.pdf`/`.api`), Figma/XD, AutoCAD (`.dwg`/`.dxf`/`.arx`), Excel (`.xlsx`/`.xll`), PowerPoint (`.pptx`), Word (`.docx`).
+  - **Movavi Suite 27 / Unlimited 2027 (14 products)**: Video Editor 27 (`Montage Wizard`, `AI Auto-Subtitles`, `Silence Cut`, `Motion Track`, `Blocks`), Video Converter (`SuperSpeed` lossless stream-copy trim & `Smart Fit`), Screen Recorder & `Gecata 6` HUD, Photo Editor 24 (`Magic Enhance`, `Old Photo Restore`, `AI Sky/Object/Portrait`, `Scrolling Screenshot`), Photo Manager (64-bit `dHash` duplicates & GPS/Event albums), Audio Suite (`Denoise`, `Voice Changer`, `Auto-Duck`), Slideshow Maker, `PDFChef` Studio, and offline `Bazaar` `.mpack` packs.
+  - **Apple Creator Studio & Apple Pro Apps (14 products)**: Final Cut Pro 13 (`FCPXML 1.13` `.fcpxmld`, Magnetic Roles, Auditions, Voice Isolation, Magnetic Mask), Compressor 6 (multi-bitrate `HLS ABR .m3u8` & Broadcast Droplets), Motion 7 (`<ozml>` `.motn`/`.moti`/`.motr`/`.mott`, Behaviors, Replicators, Rig Sliders), Logic Pro 13 / GarageBand / MainStage 5 (`.logicx`/`.band`/`.concert`, `.caf` Apple Loops, 4-Stem Splitter, `ChromaGlow`, Mastering Assistant), Pixelmator Pro 5 (`.pxd`, ML Super Resolution, 16-Bit Deband + TPDF Dither, OKLab Color Match), Photomator & Apple Photos (`.aae` sidecars, 9 Photographic Styles, `EDR` + `ISO 21496-1` HDR Gain Map), Keynote 16 (`.key` Snappy `.iwa` + `Magic Move`), Pages 16 & Apple Books (`.pages` + `EPUB 3.3`), Numbers 16 (`.numbers` + `Smart Categories`), macOS Preview (`Quartz Filters` & permanent PDF content-stream redaction), and Apple Freeform (`.freeform` infinite boards).
+  - **DaVinci Resolve 21.2 & OpenFX**: `FCPXML 1.9–1.13`, `OTIO`, `EDL`, `AAF/OMF`, `OpenFX` (`.ofx`), `DCTL`, and 32-bit float `.cube` 3D LUT color pipeline.
+- **19 Zero-JIT `W^X` Binary Plug-in Formats (`craft-native-plugin-host`)**: Safely inspects and executes `PE32+`, `Mach-O 64`, `Universal2 FAT64`, `ELF64`, `.component` (`AudioUnit` `AUv2`/`AUv3`), `.fxplug` (`Apple FxPlug4`), `.8bf`, `.8bi`, `.prm`, `.aex`, `.aip`, `.apln`, `.api`, `.xll`, `.arx`, `.ofx`, `.vst3`, `.clap`, `.frei0r`, `.vpydll`, `.wasm`, and signed `.craftpkg` bundles without mapping `RWX` pages — fully compliant with iPadOS, iOS, Android, and WebAssembly sandboxes.
+- **100% Pad Desktop Parity & Mobile Multi-Touch / Stylus UX**:
+  - **Pad (`>= 600pt` / `600px`, iPadOS & Galaxy Tab)**: 100% desktop multi-panel workspace parity with `44pt` Apple HIG / Material 3 touch hit targets.
+  - **Mobile (`< 600pt` / `600px`)**: Safe-area-clamped single-column touch sheets with `48pt` thumb targets, 2-finger tap Undo, 3-finger tap Redo, 2-finger pinch zoom & pan, 1-finger long-press (`0.45s`) Studio sheet, 3-finger swipe tab/timeline cycle, and `280ms` Apple Pencil / S-Pen palm rejection.
+- **Reverse-Engineering Toolchain (`ghidra-hopper-rs` `v0.4.0`)**: Combines [`rea-agents@7.2.0`](./.agents/skills/reverse-engineer-anything/SKILL.md), **NSA Ghidra `12.2 PUBLIC`** (`OpenJDK 25.0.5.1` headless SLEIGH/P-Code C decompiler), and **Hopper Disassembler `6.7.0`** (`O(1)` `ByteType` state machine, `ELF64` `.eh_frame`, `Mach-O/FAT64` `arm64e` PAC + ObjC/Swift 5/6, `PE64` `.pdata`, `bplist00`/`Assets.car`, and 44-tool Multi-Document STDIO MCP server). Full evidence ledger: [`docs/apple_creator_studio_and_rea_7_2_verification.md`](./docs/apple_creator_studio_and_rea_7_2_verification.md) and [`docs/movavi-suite-integration.md`](./docs/movavi-suite-integration.md).
+
 ## Applications & Suites
 
-| Directory | Project | Adobe / Industry Counterpart |
+| Directory | Project | Adobe CC 2027 · Movavi Suite 27 · Apple Creator Studio Counterparts |
 | ------------------------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| [`artcraft/`](./artcraft) | **ArtCraft (`artcraft-native` & Desktop)** | Adobe Creative Cloud / Firefly AI Studio (Photoshop v27.11 GPT Image 2 & Edge Enhancement) |
-| [`photocraft/`](./photocraft) | **PhotoCraft** | Adobe Photoshop v27.11 / LTS v26.11.8 & Camera Raw v18.7 |
-| [`vectorcraft/`](./vectorcraft) | **VectorCraft** | Adobe Illustrator v30.8.2 / LTS v29.8.11 |
-| [`filmcraft/`](./filmcraft) | **FilmCraft** | Adobe Premiere Pro v26.5.2 / v25.6.6 / v24.6.4 & Media Encoder v26.5.2 (`hyegonKim/filmcraft` Korean Transcript base) |
-| [`lightcraft/`](./lightcraft) | **LightCraft** | Adobe Lightroom Classic & Camera Raw v18.7 |
-| [`effectcraft/`](./effectcraft) | **EffectCraft** | Adobe After Effects 2026 |
-| [`designcraft/`](./designcraft) | **DesignCraft** | Adobe InDesign 2026 |
-| [`soundcraft/`](./soundcraft) | **SoundCraft** | Adobe Audition 2026 |
-| [`figcraft/`](./figcraft) | **FigCraft** | Figma / Adobe XD |
-| [`wordcraft/`](./wordcraft) | **WordCraft** | Adobe Acrobat DC / Pro & Word Processor |
-| [`cadcraft/`](./cadcraft) | **CadCraft** | AutoCAD 2D/Parametric DCM |
-| [`deckcraft/`](./deckcraft) | **DeckCraft** | Presentation & PDF Handouts |
-| [`gridcraft/`](./gridcraft) | **GridCraft** | Spreadsheet & Formula Engine |
-| [`craft-launcher/`](./craft-launcher) | **Craft Launcher** | Adobe Creative Cloud Desktop (Recent Updates & App Management) |
+| [`artcraft/`](./artcraft) | **ArtCraft (`artcraft-native` & Web/Tauri)** | Adobe Creative Cloud / Firefly Studio · Movavi Photo & Video Touch Studio · Apple Pixelmator/Photomator & AU/FxPlug `W^X` |
+| [`photocraft/`](./photocraft) | **PhotoCraft** | Adobe Photoshop (`.psd`/`.8bf`) · Movavi Photo Editor 24 & Batch · Apple Pixelmator Pro 5 (`.pxd`, ML Super-Res, Deband) |
+| [`lightcraft/`](./lightcraft) | **LightCraft** | Adobe Lightroom Classic & Camera Raw · Movavi Photo Manager · Apple Photomator & Apple Photos (`.aae`, Photographic Styles, EDR HDR) |
+| [`filmcraft/`](./filmcraft) | **FilmCraft** | Adobe Premiere Pro & Media Encoder · Movavi Video Editor 27, Converter & Screen Recorder/Gecata · Apple Final Cut Pro 13 (`.fcpxmld`) & Compressor 6 (`HLS ABR`) |
+| [`effectcraft/`](./effectcraft) | **EffectCraft** | Adobe After Effects (`.aex`) · Movavi Effects Store (`.mpack` / `EffectsOgl.dll`) · Apple Motion 7 (`<ozml>`) & `FxPlug4` (`.fxplug`) |
+| [`soundcraft/`](./soundcraft) | **SoundCraft** | Adobe Audition · Movavi Audio Suite (`Denoise`, `Voice Changer`) · Apple Logic Pro 13, GarageBand, MainStage 5 & `AudioUnit` (`.component`) |
+| [`pdfcraft/`](./pdfcraft) | **PdfCraft** | Adobe Acrobat Pro DC · Movavi PDFChef Studio · macOS Preview (`Quartz Filters` & permanent PDF Redaction) |
+| [`deckcraft/`](./deckcraft) | **DeckCraft** | Microsoft PowerPoint · Movavi Slideshow Maker · Apple Keynote 16 (`.key` Snappy `.iwa` & `Magic Move`) |
+| [`wordcraft/`](./wordcraft) | **WordCraft** | Microsoft Word · Movavi PDFChef DOCX Reflow · Apple Pages 16 (`.pages`) & Apple Books (`EPUB 3.3`) |
+| [`designcraft/`](./designcraft) | **DesignCraft** | Adobe InDesign (`.idml`/`.apln`) · Apple Pages 16 Page-Layout & Fixed-Layout EPUB 3 |
+| [`gridcraft/`](./gridcraft) | **GridCraft** | Microsoft Excel (`.xlsx`/`.xll`) · Apple Numbers 16 (`.numbers` & `Smart Categories`) |
+| [`figcraft/`](./figcraft) | **FigCraft** | Figma / Adobe XD · Apple Freeform (`.freeform` Infinite Collaborative Boards) |
+| [`vectorcraft/`](./vectorcraft) | **VectorCraft** | Adobe Illustrator (`.ai`/`.aip`) · Apple Freeform Vector Whiteboards (`.freeform`) |
+| [`cadcraft/`](./cadcraft) | **CadCraft** | AutoCAD 2D/Parametric DCM (`.dwg`/`.dxf`/`.arx`) |
+| [`craft-launcher/`](./craft-launcher) | **Craft Launcher** | Unified Creative Hub (Adobe CC + Movavi Suite 27 + Apple Creator Studio Quick Workflows & 19-format Universal File Router) |
 
 ## Shared Libraries, Services & Tooling
 
 | Directory | Description |
 | ------------------------------------------- | --------------------------------------------------------------------------------- |
-| [`craft-libs/`](./craft-libs) | Shared UI widgets, print, update, and platform crates |
+| [`craft-libs/`](./craft-libs) | Shared UI widgets, `craft-apple-formats`, `craft-native-plugin-host` (Zero-JIT `W^X`), `craft-tablet-host`, `craft-timeline`, print, and update crates |
 | [`craft-i18n/`](./craft-i18n) | Localization & internationalization infrastructure |
-| [`artcraft-services/`](./artcraft-services) | Backend services and asset pipelines |
+| [`artcraft-services/`](./artcraft-services) | Backend services, web/Tauri frontends, and responsive Pad/Mobile touch editors |
 | [`artcraftx/`](./artcraftx) | Extended ArtCraft experimental & cross-platform modules |
-| [`ghidra-hopper-rs/`](./ghidra-hopper-rs) | Rust-native SLEIGH/P-Code decompiler & Hopper ByteType reverse-engineering engine |
+| [`ghidra-hopper-rs/`](./ghidra-hopper-rs) | Rust-native Ghidra 12.2 SLEIGH/P-Code headless bridge + Hopper 6.7 `O(1)` `ByteType` RE engine (`v0.4.0`, 44 STDIO MCP tools) |

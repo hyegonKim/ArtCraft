@@ -175,6 +175,8 @@ struct CommandLine {
     new_instance: bool,
     /// `--safe-mode`: no plug-in loads or runs in this launch.
     safe_mode: bool,
+    /// `--workflow <slug>`: Craft Launcher / Creator Studio workflow (`freeform-board`).
+    workflow: Option<String>,
 }
 
 /// Reads the arguments after the program name. The automation roots and the control port go into
@@ -189,6 +191,7 @@ fn read_command_line(
     let mut in_window_menus = std::env::var_os("VECTORCRAFT_IN_WINDOW_MENUS").is_some_and(|v| !v.is_empty() && v != "0");
     let mut new_instance = false;
     let mut safe_mode = false;
+    let mut workflow = None;
     let mut unknown = None;
     while let Some(a) = args.next() {
         // After `--`, every argument is a file, even one whose name starts with '-'.
@@ -208,6 +211,9 @@ fn read_command_line(
             "--in-window-menus" => in_window_menus = true,
             "--new-instance" => new_instance = true,
             "--safe-mode" => safe_mode = true,
+            "--workflow" => {
+                workflow = args.next().filter(|w| !w.trim().is_empty());
+            }
             "--version" => {
                 println!("vectorcraft {}", env!("CARGO_PKG_VERSION"));
                 return Err(std::process::ExitCode::SUCCESS);
@@ -219,6 +225,9 @@ fn read_command_line(
                 // there is nothing left to tell then.
                 let _ = std::io::Write::write_all(&mut std::io::stdout(), USAGE.as_bytes());
                 return Err(std::process::ExitCode::SUCCESS);
+            }
+            s if s.starts_with("--workflow=") => {
+                workflow = s.strip_prefix("--workflow=").map(str::to_string).filter(|w| !w.trim().is_empty());
             }
             // The process serial number older macOS versions pass to an app the Finder starts.
             #[cfg(target_os = "macos")]
@@ -235,7 +244,7 @@ fn read_command_line(
         eprintln!("vectorcraft: unknown option {a}; see vectorcraft --help, or put -- before a file whose name starts with '-'");
         return Err(std::process::ExitCode::FAILURE);
     }
-    Ok(CommandLine { files, in_window_menus, new_instance, safe_mode })
+    Ok(CommandLine { files, in_window_menus, new_instance, safe_mode, workflow })
 }
 
 fn main() -> std::process::ExitCode {
@@ -253,7 +262,7 @@ fn main() -> std::process::ExitCode {
     let root_env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
     let mut roots_args =
         automation_args::AutomationArgs::new(root_env("VECTORCRAFT_AUTOMATION_READ_ROOT"), root_env("VECTORCRAFT_AUTOMATION_WRITE_ROOT"));
-    let CommandLine { files, in_window_menus, new_instance, safe_mode: safe_mode_flag } =
+    let CommandLine { files, in_window_menus, new_instance, safe_mode: safe_mode_flag, workflow } =
         match read_command_line(std::env::args().skip(1), &mut control, &mut roots_args) {
             Ok(command_line) => command_line,
             Err(code) => return code,
@@ -620,7 +629,22 @@ fn main() -> std::process::ExitCode {
                     single_instance::set_ui(&cc.egui_ctx);
                 }
                 app.services.native_input_hook = native_input_hook(&app);
-                let held_files = file_access::unconfined(|| open_or_hold(&mut app, files));
+                let (freeform_files, other_files): (Vec<String>, Vec<String>) =
+                    files.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".freeform"));
+                let held_files = file_access::unconfined(|| {
+                    for fp in &freeform_files {
+                        if let Err(e) = app.session.execute("freeform.importBoard", &serde_json::json!({ "path": fp, "createNewDoc": true })) {
+                            log::warn!("{fp}: {e}");
+                        }
+                    }
+                    open_or_hold(&mut app, other_files)
+                });
+                if let Some(wf) = workflow.as_deref() {
+                    if app.session.documents().is_empty() {
+                        let _ = app.session.execute("file.new", &serde_json::json!({}));
+                    }
+                    app.status(format!("Apple Freeform vector board workflow `{wf}` ready."));
+                }
                 // The first frame is due from now (`gpu::watch_first_frame`).
                 #[cfg(feature = "wgpu")]
                 created.ready();

@@ -273,15 +273,20 @@ fn main() -> std::process::ExitCode {
     let mut control_port = control_port_from("DESIGNCRAFT_CONTROL_PORT", std::env::var("DESIGNCRAFT_CONTROL_PORT").ok());
     let mut files = Vec::new();
     let mut sample = false;
+    let mut workflow: Option<String> = None;
     let mut skip = Vec::new();
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--control" => control_port = control_port_from("--control", args.next()),
             "--sample" => sample = true,
+            "--workflow" => workflow = args.next().filter(|w| !w.trim().is_empty()),
             "--version" => {
                 println!("designcraft {}", env!("CARGO_PKG_VERSION"));
                 return std::process::ExitCode::SUCCESS;
+            }
+            s if s.starts_with("--workflow=") => {
+                workflow = s.strip_prefix("--workflow=").map(str::to_string).filter(|w| !w.trim().is_empty());
             }
             _ => match gpu::skip_arg(&a) {
                 Some(list) => skip = list,
@@ -454,9 +459,19 @@ fn main() -> std::process::ExitCode {
                     let _ = app.run("file.newSample", serde_json::json!({}));
                 }
                 for f in files {
-                    if let Err(e) = app.open_file("file.open", serde_json::json!({"path": f})) {
+                    if f.to_ascii_lowercase().ends_with(".pages") {
+                        if let Err(e) = app.run("pages.importLayoutBundle", serde_json::json!({ "path": f, "createNewDoc": true })) {
+                            log::warn!("{f}: {e}");
+                        }
+                    } else if let Err(e) = app.open_file("file.open", serde_json::json!({"path": f})) {
                         log::warn!("{f}: {e}");
                     }
+                }
+                if let Some(wf) = workflow.as_deref() {
+                    if app.session.documents().is_empty() && !sample {
+                        let _ = app.run("file.new", serde_json::json!({}));
+                    }
+                    app.status(format!("Apple Pages 16 Page-Layout & EPUB 3 workflow `{wf}` ready."));
                 }
                 // The first frame is due from now (`gpu::watch_first_frame`).
                 created.ready();

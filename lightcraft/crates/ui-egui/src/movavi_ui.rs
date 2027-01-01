@@ -43,7 +43,7 @@ impl Default for MovaviManagerUiState {
     }
 }
 
-/// Applies a startup `--workflow <slug>` preset (`photo-manager`, `duplicates`, `places`, `plugins`).
+/// Applies a startup `--workflow <slug>` preset (`photo-manager`, `duplicates`, `places`, `plugins`, `photomator-hdr`).
 pub fn apply_launch_workflow(app: &mut LightcraftApp, slug: &str) {
     match slug.trim() {
         "photo-manager" | "duplicates" => {
@@ -60,6 +60,11 @@ pub fn apply_launch_workflow(app: &mut LightcraftApp, slug: &str) {
             app.movavi.studio_open = true;
             app.movavi.studio_tab = 2;
             app.movavi.last_summary = "Movavi Binary Plug-in (W^X) & Bazaar Pack Studio ready".to_string();
+        }
+        "photomator-hdr" | "photomator" | "photographic-styles" | "apple-photos" => {
+            app.movavi.studio_open = true;
+            app.movavi.studio_tab = 3;
+            app.movavi.last_summary = "Apple Photomator & Photos: EDR HDR Gain Map, 9 Photographic Styles & .aae ready".to_string();
         }
         _ => {}
     }
@@ -109,7 +114,7 @@ pub fn tick_tablet_gestures(app: &mut LightcraftApp, ctx: &egui::Context) {
             }
             TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
                 if app.movavi.studio_open {
-                    cycle_tab(&mut app.movavi.studio_tab, 3, dir);
+                    cycle_tab(&mut app.movavi.studio_tab, 4, dir);
                 } else {
                     let _ = app.run("view.beforeAfterSplit", json!({}));
                 }
@@ -118,8 +123,23 @@ pub fn tick_tablet_gestures(app: &mut LightcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Ingests an in-memory `.mpack` or `.craftpkg`/`.dll`/`.8bf`/`.frei0r` binary dropped on Mobile, Pad, or Web.
+/// Ingests an in-memory `.aae`, `.mpack`, or `.craftpkg`/`.dll`/`.8bf`/`.frei0r` binary dropped on Mobile, Pad, or Web.
 pub fn ingest_mobile_bytes(app: &mut LightcraftApp, ctx: &egui::Context, file_name: &str, bytes: &[u8]) -> bool {
+    if file_name.to_ascii_lowercase().ends_with(".aae") {
+        let b64 = crate::tablet_host::encode_base64(bytes);
+        match app.run("apple.importAae", json!({ "base64": b64 })) {
+            Ok(v) => {
+                let style = v["photographicStyle"].as_str().unwrap_or("Standard");
+                let msg = format!("Applied Apple Photos `.aae` sidecar (`{style}`)");
+                app.movavi.last_summary = msg.clone();
+                app.movavi.studio_open = true;
+                app.movavi.studio_tab = 3;
+                app.toast(ctx, msg);
+            }
+            Err(e) => app.toast(ctx, e),
+        }
+        return true;
+    }
     match classify_mobile_payload(file_name, bytes) {
         MobileDroppedPayloadKind::PortablePluginPackage => {
             let hex = encode_hex(bytes);
@@ -144,16 +164,16 @@ pub fn ingest_mobile_bytes(app: &mut LightcraftApp, ctx: &egui::Context, file_na
     }
 }
 
-/// Renders the responsive 3-tab **Movavi Photo Manager & Plug-in Studio** window.
+/// Renders the responsive 4-tab **Movavi & Photomator HDR Studio** window.
 pub fn show_studio(app: &mut LightcraftApp, ctx: &egui::Context) {
     if !app.movavi.studio_open {
         return;
     }
     let mut open = app.movavi.studio_open;
-    let base = egui::Window::new("Movavi Photo Manager & Plug-in Studio")
+    let base = egui::Window::new("Movavi Photo Manager & Photomator HDR Studio")
         .id(egui::Id::unique("lightcraft_movavi_studio"))
         .open(&mut open);
-    configure_studio_window(base, ctx, &app.tablet_gestures, 540.0).show(ctx, |ui| {
+    configure_studio_window(base, ctx, &app.tablet_gestures, 560.0).show(ctx, |ui| {
         let bar = touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.movavi.tablet_mode);
         if bar.undo {
             let _ = app.run("edit.undo", json!({}));
@@ -161,14 +181,20 @@ pub fn show_studio(app: &mut LightcraftApp, ctx: &egui::Context) {
         if bar.redo {
             let _ = app.run("edit.redo", json!({}));
         }
-        let labels = ["Duplicates & Best Shot", "Places & Smart Events", "Plug-ins & Touch"];
+        let labels = [
+            "Duplicates & Best Shot",
+            "Places & Smart Events",
+            "Plug-ins & Touch",
+            "Photomator HDR & .aae",
+        ];
         touch_tab_strip(ui, &mut app.movavi.studio_tab, &labels, app.tablet_gestures.is_touch_mode_active());
         ui.separator();
 
         match app.movavi.studio_tab {
             0 => show_duplicates_tab(app, ctx, ui),
             1 => show_places_events_tab(app, ctx, ui),
-            _ => show_plugins_tab(app, ctx, ui),
+            2 => show_plugins_tab(app, ctx, ui),
+            _ => show_photomator_hdr_tab(app, ctx, ui),
         }
 
         if !app.movavi.last_summary.is_empty() {
@@ -300,4 +326,78 @@ fn show_plugins_tab(app: &mut LightcraftApp, ctx: &egui::Context, ui: &mut egui:
     });
     ui.add_space(6.0);
     ui.weak("Touch UX: 2-Finger Tap = Undo · 3-Finger Tap = Redo · Pinch = Grid/Loupe Zoom · 2-Finger Pan = Loupe Pan · 3-Finger Swipe = Cycle Tabs / Prev-Next Photo · Long-Press = Open Studio");
+}
+
+fn show_photomator_hdr_tab(app: &mut LightcraftApp, ctx: &egui::Context, ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Apple Photomator & Apple Photos (.aae Sidecar · Photographic Styles · EDR HDR)").strong());
+    ui.horizontal(|ui| {
+        ui.label(".aae Sidecar Path:");
+        ui.text_edit_singleline(&mut app.movavi.pack_or_plugin_path);
+        if ui.button("Import .aae").clicked() {
+            let p_str = app.movavi.pack_or_plugin_path.trim().to_string();
+            match app.run("apple.importAae", json!({ "path": p_str })) {
+                Ok(v) => {
+                    let style = v["photographicStyle"].as_str().unwrap_or("Standard");
+                    let msg = format!("Imported Apple Photos `.aae` sidecar (`{style}`)");
+                    app.movavi.last_summary = msg.clone();
+                    app.toast(ctx, msg);
+                }
+                Err(e) => app.toast(ctx, e),
+            }
+        }
+        if ui.button("Export .aae").clicked() {
+            let p_str = app.movavi.pack_or_plugin_path.trim().to_string();
+            let params = if p_str.is_empty() { json!({}) } else { json!({ "outPath": p_str }) };
+            match app.run("apple.exportAae", params) {
+                Ok(v) => {
+                    let blen = v["byteLen"].as_u64().unwrap_or(0);
+                    let msg = format!("Exported Apple Photos `.aae` sidecar ({blen} bytes)");
+                    app.movavi.last_summary = msg.clone();
+                    app.toast(ctx, msg);
+                }
+                Err(e) => app.toast(ctx, e),
+            }
+        }
+    });
+    ui.separator();
+    ui.label(egui::RichText::new("Apple Photographic Styles (Non-Destructive Tone & Undertone)").strong());
+    ui.horizontal_wrapped(|ui| {
+        for (style_id, label) in [
+            ("standard", "Standard"),
+            ("rich_contrast", "Rich Contrast"),
+            ("vibrant", "Vibrant"),
+            ("warm", "Warm"),
+            ("cool", "Cool"),
+            ("amber", "Amber"),
+            ("gold", "Gold"),
+            ("rose_gold", "Rose Gold"),
+            ("stark_bw", "Stark B&W"),
+        ] {
+            if ui.button(label).clicked() {
+                match app.run("apple.applyPhotographicStyle", json!({ "style": style_id, "intensity": 1.0 })) {
+                    Ok(v) => {
+                        let applied = v["style"].as_str().unwrap_or(style_id);
+                        let msg = format!("Applied Apple Photographic Style `{applied}`");
+                        app.movavi.last_summary = msg.clone();
+                        app.toast(ctx, msg);
+                    }
+                    Err(e) => app.toast(ctx, e),
+                }
+            }
+        }
+    });
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(egui::RichText::new("Activate Apple EDR & ISO 21496-1 HDR Gain Map (+3.0 EV)").strong()).clicked() {
+            match app.run("apple.computeHdrGainMap", json!({ "headroomStops": 3.0, "enableHdrDevelop": true })) {
+                Ok(v) => {
+                    let nits = v["peakNits"].as_f64().unwrap_or(1600.0);
+                    let msg = format!("Apple EDR HDR Gain Map active (3.0 stops · {nits:.0} nits peak)");
+                    app.movavi.last_summary = msg.clone();
+                    app.toast(ctx, msg);
+                }
+                Err(e) => app.toast(ctx, e),
+            }
+        }
+    });
 }

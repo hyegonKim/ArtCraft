@@ -125,7 +125,7 @@ pub fn tick_tablet_gestures(app: &mut PdfCraftApp, ctx: &egui::Context) {
             }
             TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
                 if app.pdfchef.open {
-                    cycle_tab(&mut app.pdfchef.tab, 4, dir);
+                    cycle_tab(&mut app.pdfchef.tab, 5, dir);
                 } else if let Some(i) = app.active
                     && let Some(view) = app.views.get_mut(i)
                     && let Some(doc) = app.session.get(view.id)
@@ -192,14 +192,14 @@ fn claim_mobile_module_drops(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Draws the movable / responsive **PDFChef Studio** window when `app.pdfchef.open` is `true`.
+/// Draws the movable / responsive **PDFChef & Preview Studio** window when `app.pdfchef.open` is `true`.
 pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
     if !app.pdfchef.open {
         return;
     }
     let mut open = app.pdfchef.open;
     let base = egui::Window::new(tl!("PDFChef Studio")).id(egui::Id::unique("pdfchef_studio_window"));
-    let win = configure_studio_window(base, ctx, &app.tablet_gestures, 500.0);
+    let win = configure_studio_window(base, ctx, &app.tablet_gestures, 520.0);
     win.open(&mut open).show(ctx, |ui| {
         let bar = touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.pdfchef.tablet_mode);
         if bar.undo {
@@ -214,8 +214,9 @@ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
             tl!("Watermark & Sign"),
             tl!("Merge & Convert"),
             tl!("Present, Plug-ins & Touch"),
+            tl!("Preview Quartz & Redact"),
         ];
-        let label_refs: [&str; 4] = [&labels[0], &labels[1], &labels[2], &labels[3]];
+        let label_refs: [&str; 5] = [&labels[0], &labels[1], &labels[2], &labels[3], &labels[4]];
         touch_tab_strip(ui, &mut app.pdfchef.tab, &label_refs, app.tablet_gestures.is_touch_mode_active());
         ui.separator();
 
@@ -223,7 +224,8 @@ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
             0 => show_pages_edit_tab(app, ui),
             1 => show_watermark_sign_tab(app, ui),
             2 => show_merge_convert_tab(app, ui),
-            _ => show_present_module_tab(app, ui),
+            3 => show_present_module_tab(app, ui),
+            _ => show_preview_quartz_redact_tab(app, ui),
         });
 
         if !app.pdfchef.status.is_empty() {
@@ -234,7 +236,7 @@ pub fn show(app: &mut PdfCraftApp, ctx: &egui::Context) {
     app.pdfchef.open = open;
 }
 
-/// Dispatches a `pdfchef.*` RPC command from the UI control channel, keeping open tab views in sync
+/// Dispatches a `pdfchef.*` / `preview.*` RPC command from the UI control channel, keeping open tab views in sync
 /// when new documents (`pdfchef.createBlank`, `pdfchef.createFromText`, `pdfchef.merge`) are created.
 pub fn execute_control_rpc(app: &mut PdfCraftApp, method: &str, params: &Value) -> Result<Value, String> {
     if method == "pdfchef.studio" {
@@ -244,7 +246,7 @@ pub fn execute_control_rpc(app: &mut PdfCraftApp, method: &str, params: &Value) 
             app.pdfchef.open = !app.pdfchef.open;
         }
         if let Some(tab) = params.get("tab").and_then(Value::as_u64) {
-            app.pdfchef.tab = (tab as u8).min(3);
+            app.pdfchef.tab = (tab as u8).min(4);
         }
         return Ok(json!({ "open": app.pdfchef.open, "tab": app.pdfchef.tab }));
     }
@@ -725,6 +727,95 @@ fn show_present_module_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     );
 }
 
+fn refresh_active_pdf_view(app: &mut PdfCraftApp, doc_id: pdfcraft_engine::DocId) {
+    if let (Some(idx), Some(doc)) = (app.active, app.session.get(doc_id))
+        && let Some(view) = app.views.get_mut(idx)
+    {
+        view.document_changed(&doc.info);
+    }
+    if let Some(ctx) = &app.ctx {
+        ctx.request_repaint();
+    }
+}
+
+fn show_preview_quartz_redact_tab(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    use pdfcraft_engine::apple_preview::{
+        PreviewQuartzFilter, apply_preview_quartz_filter, apply_preview_redaction, redact_preview_text,
+    };
+
+    ui.label(RichText::new(tl!("macOS Preview Quartz Filters (.qfilter ColorSync Parity)")).strong());
+    ui.horizontal_wrapped(|ui| {
+        for (filter, label) in [
+            (PreviewQuartzFilter::ReduceFileSize, "Reduce File Size"),
+            (PreviewQuartzFilter::BlackAndWhite, "Black & White"),
+            (PreviewQuartzFilter::GrayTone, "Gray Tone"),
+            (PreviewQuartzFilter::SepiaTone, "Sepia Tone"),
+            (PreviewQuartzFilter::LightnessIncrease, "Lightness Increase"),
+            (PreviewQuartzFilter::LightnessDecrease, "Lightness Decrease"),
+        ] {
+            if ui.button(label).clicked() {
+                if let Some((doc_id, _, _)) = active_doc_page_info(app) {
+                    match apply_preview_quartz_filter(&mut app.session, doc_id, filter) {
+                        Ok(v) => {
+                            refresh_active_pdf_view(app, doc_id);
+                            let before = v["beforeBytes"].as_u64().unwrap_or(0);
+                            let after = v["afterBytes"].as_u64().unwrap_or(0);
+                            app.pdfchef.status = format!(
+                                "Applied Quartz Filter `{}` ({before} -> {after} bytes).",
+                                filter.canonical_id()
+                            );
+                        }
+                        Err(e) => app.pdfchef.status = e.to_string(),
+                    }
+                } else {
+                    app.pdfchef.status = "Open or create a PDF tab first.".to_string();
+                }
+            }
+        }
+    });
+
+    ui.add_space(6.0);
+    ui.separator();
+    ui.label(RichText::new(tl!("Permanent Content-Stream Redaction (Physical Glyph Burn-Out)")).strong());
+    ui.horizontal(|ui| {
+        ui.label(tl!("Sensitive Text:"));
+        ui.text_edit_singleline(&mut app.pdfchef.search_query);
+        if ui.button(RichText::new(tl!("Redact All Matches")).strong()).clicked() {
+            let needle = app.pdfchef.search_query.trim().to_string();
+            if needle.is_empty() {
+                app.pdfchef.status = "Enter sensitive text to permanently redact.".to_string();
+            } else if let Some((doc_id, _, _)) = active_doc_page_info(app) {
+                match redact_preview_text(&mut app.session, doc_id, &needle) {
+                    Ok(v) => {
+                        refresh_active_pdf_view(app, doc_id);
+                        let hits = v["matchesRedacted"].as_u64().unwrap_or(0);
+                        let pages = v["pagesAffected"].as_u64().unwrap_or(0);
+                        app.pdfchef.status = format!("Permanently excised {hits} match(es) across {pages} page(s).");
+                    }
+                    Err(e) => app.pdfchef.status = e.to_string(),
+                }
+            } else {
+                app.pdfchef.status = "Open or create a PDF tab first.".to_string();
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button("Redact Current Page Header Zone ([54, 700, 540, 760])").clicked() {
+            if let Some((doc_id, cur_page, _)) = active_doc_page_info(app) {
+                match apply_preview_redaction(&mut app.session, doc_id, cur_page, [54.0, 700.0, 540.0, 760.0], "REDACTED") {
+                    Ok(_) => {
+                        refresh_active_pdf_view(app, doc_id);
+                        app.pdfchef.status = format!("Permanently redacted header zone on page {}.", cur_page + 1);
+                    }
+                    Err(e) => app.pdfchef.status = e.to_string(),
+                }
+            } else {
+                app.pdfchef.status = "Open or create a PDF tab first.".to_string();
+            }
+        }
+    });
+}
+
 /// Builds a compact, spec-valid uncompressed RGBA PNG signature stamp (`64 x 20`) with a dark navy
 /// border and signature stroke in pure Rust (zero external file dependency).
 fn build_signature_badge_png() -> Vec<u8> {
@@ -805,7 +896,11 @@ mod tests {
         let mut app = PdfCraftApp::new();
         assert!(!app.pdfchef.open);
 
-        // 1. `--workflow pdfchef-studio` opens PDFChef Studio and enters Edit mode.
+        // 1. `--workflow pdfchef-studio` & `--workflow preview-quartz` open PDFChef/Preview Studio cleanly.
+        app.set_option("workflow", "preview-quartz").unwrap();
+        assert!(app.pdfchef.open);
+        assert_eq!(app.pdfchef.tab, 4);
+
         app.set_option("workflow", "pdfchef-studio").unwrap();
         assert!(app.pdfchef.open);
         assert_eq!(app.pdfchef.tab, 0);
@@ -820,6 +915,13 @@ mod tests {
         let created = execute_control_rpc(&mut app, "pdfchef.createBlank", &json!({ "pages": 2, "name": "Deck.pdf" })).unwrap();
         let doc_id = created["docId"].as_u64().unwrap();
         assert_eq!(app.views.len(), 1);
+
+        // File menu / Cmd+K `preview.quartz_filter` & `preview.redact` execute cleanly when a doc is open.
+        assert!(app.execute("preview.quartz_filter"));
+        assert!(app.pdfchef.open);
+        assert_eq!(app.pdfchef.tab, 4);
+        assert!(app.execute("preview.redact"));
+        assert_eq!(app.pdfchef.tab, 4);
 
         let rotated = execute_control_rpc(
             &mut app,
@@ -848,14 +950,14 @@ mod tests {
         let hits = execute_control_rpc(&mut app, "pdfchef.searchText", &json!({ "docId": txt_id, "query": "Studio" })).unwrap();
         assert_eq!(hits["totalMatches"], 1);
 
-        // 4. Headless egui pass across all 4 PDFChef Studio tabs on both Pad (1024x768) and Mobile (390x844).
+        // 4. Headless egui pass across all 5 PDFChef & Preview Studio tabs on both Pad (1024x768) and Mobile (390x844).
         let sig_png = build_signature_badge_png();
         assert!(sig_png.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let ctx = egui::Context::default();
         for (size, mode) in [([1024.0_f32, 768.0], TabletModePref::TabletTouch), ([390.0, 844.0], TabletModePref::MobileCompact)] {
             app.pdfchef.tablet_mode = mode;
-            for tab in 0..=3u8 {
+            for tab in 0..=4u8 {
                 app.pdfchef.tab = tab;
                 let mut out = ctx.run_ui(
                     egui::RawInput {

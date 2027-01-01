@@ -447,7 +447,7 @@ impl SoundApp {
                 }
                 craft_tablet_host::TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
                     if self.ui.show_movavi_studio {
-                        craft_tablet_host::cycle_tab(&mut self.ui.movavi_studio_tab, 5, dir);
+                        craft_tablet_host::cycle_tab(&mut self.ui.movavi_studio_tab, 6, dir);
                     } else {
                         let sr = self.engine.session().sample_rate.samples(2.0);
                         let cur = self.engine.session().edit.selection.start;

@@ -345,6 +345,37 @@ pub const APPLE_QUICK_WORKFLOWS: [AppleQuickWorkflowCard; 10] = [
     },
 ];
 
+impl AppleQuickWorkflowCard {
+    pub fn by_id(id: &str) -> Option<&'static Self> {
+        APPLE_QUICK_WORKFLOWS.iter().find(|w| w.id == id)
+    }
+}
+
+/// Pure path-list matcher resolving which Apple Creator Studio / Apple Creative products appear
+/// in a set of candidate filesystem paths (for example `/Applications/*.app` or `/System/Applications/*.app`).
+pub fn match_installed_apple_paths(existing_paths: &[String]) -> Vec<(AppleProductId, String)> {
+    let mut found = Vec::new();
+    for spec in &APPLE_CREATOR_STUDIO_PRODUCTS {
+        let mut hit: Option<String> = None;
+        for raw in existing_paths {
+            let norm = raw.replace('\\', "/").to_ascii_lowercase();
+            let matches_bundle = spec.mac_bundle_paths.iter().any(|bundle| {
+                let b_norm = bundle.trim_start_matches('/').to_ascii_lowercase();
+                let leaf = b_norm.rsplit('/').next().unwrap_or(b_norm.as_str());
+                norm.ends_with(&b_norm) || norm.ends_with(&format!("/{leaf}")) || norm == leaf
+            });
+            if matches_bundle {
+                hit = Some(raw.clone());
+                break;
+            }
+        }
+        if let Some(p) = hit {
+            found.push((spec.id, p));
+        }
+    }
+    found
+}
+
 /// Route an Apple project bundle, iWork archive, or AudioUnit / FxPlug4 package path to `(primary, secondaries)`.
 pub fn route_apple_path(path: &Path) -> Option<(&'static CraftApp, Vec<&'static CraftApp>)> {
     let ext = path
@@ -379,7 +410,19 @@ mod tests {
         assert_eq!(APPLE_QUICK_WORKFLOWS.len(), 10);
         for wf in &APPLE_QUICK_WORKFLOWS {
             assert!(CraftApp::by_id(wf.target_app_id).is_some());
+            assert_eq!(AppleQuickWorkflowCard::by_id(wf.id), Some(wf));
         }
+        let detected = match_installed_apple_paths(&[
+            "/Applications/Final Cut Pro.app".to_string(),
+            "/Applications/Logic Pro.app".to_string(),
+            "/Applications/Pixelmator Pro.app".to_string(),
+            "/System/Applications/Preview.app".to_string(),
+        ]);
+        assert_eq!(detected.len(), 4);
+        assert!(detected.iter().any(|(id, _)| *id == AppleProductId::FinalCutPro13));
+        assert!(detected.iter().any(|(id, _)| *id == AppleProductId::LogicPro13));
+        assert!(detected.iter().any(|(id, _)| *id == AppleProductId::PixelmatorPro5));
+        assert!(detected.iter().any(|(id, _)| *id == AppleProductId::MacPreview));
     }
 
     #[test]

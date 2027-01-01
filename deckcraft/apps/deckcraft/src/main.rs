@@ -125,9 +125,10 @@ fn services(native_wayland: bool) -> Services {
                 "video" => d.add_filter("Video", &["mp4", "m4v", "mov", "webm", "mkv", "wmv"]),
                 "theme" => d.add_filter("Themes and presentations", &["thmx", "pptx", "potx", "ppsx"]).add_filter("Office Theme", &["thmx"]),
                 _ => d
-                    .add_filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "odp", "otp"])
+                    .add_filter("Presentations", &["deckcraft", "pptx", "potx", "ppsx", "odp", "otp", "key"])
                     .add_filter("DeckCraft", &["deckcraft"])
                     .add_filter("PowerPoint", &["pptx", "potx", "ppsx"])
+                    .add_filter("Apple Keynote", &["key"])
                     .add_filter("OpenDocument", &["odp", "otp"])
                     .add_filter("Outline", &["txt", "md", "rtf"]),
             };
@@ -321,9 +322,14 @@ fn main() -> eframe::Result {
             }
             let is_slideshow_wf = workflow
                 .as_deref()
-                .is_some_and(|w| matches!(w, "movavi-slideshow" | "slideshow" | "slideshow-wizard"));
+                .is_some_and(|w| matches!(w, "movavi-slideshow" | "slideshow" | "slideshow-wizard" | "slideshow-maker"));
+            let is_keynote_wf = workflow
+                .as_deref()
+                .is_some_and(|w| matches!(w, "keynote-magic-move" | "keynote" | "apple-keynote"));
+            let (key_files, after_key): (Vec<String>, Vec<String>) =
+                files.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".key"));
             let (mpack_files, rem_files): (Vec<String>, Vec<String>) =
-                files.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
+                after_key.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
             let (slideshow_imgs, open_files): (Vec<String>, Vec<String>) = if !sample && is_slideshow_wf {
                 rem_files.into_iter().partition(|p| {
                     std::path::Path::new(p)
@@ -336,7 +342,7 @@ fn main() -> eframe::Result {
             };
             if sample && let Err(e) = deckcraft_engine::sample::open_sample(&mut app.session) {
                 log::error!("sample: {e}");
-            } else if !sample && is_slideshow_wf && open_files.is_empty() {
+            } else if !sample && is_slideshow_wf && open_files.is_empty() && key_files.is_empty() {
                 let mut params = serde_json::json!({});
                 if !slideshow_imgs.is_empty() {
                     let mut slides = Vec::new();
@@ -360,10 +366,24 @@ fn main() -> eframe::Result {
                     Ok(_) => app.set_status("Movavi Slideshow Wizard ready (120 BPM beat-synced transitions)".to_string()),
                     Err(e) => log::error!("movavi.buildSlideshow: {e}"),
                 }
+            } else if !sample && is_keynote_wf && open_files.is_empty() && key_files.is_empty() {
+                let _ = app.session.execute("slide.new", &serde_json::json!({}));
+                let _ = app.session.execute("keynote.applyDynamicBackground", &serde_json::json!({ "preset": "aurora", "all": true }));
+                let _ = app.session.execute("keynote.applyMagicMove", &serde_json::json!({ "allPairs": true, "durationSec": 1.2 }));
+                app.set_status("Apple Keynote 16 Magic Move & Dynamic Background Studio ready".to_string());
             }
             // A .ppsx opened last starts its slide show (#862).
             for (f, e) in app.open_from_system(&open_files) {
                 log::error!("{f}: {e}");
+            }
+            for kp in &key_files {
+                match app.session.execute("keynote.importBundle", &serde_json::json!({ "path": kp, "replace": true })) {
+                    Ok(v) => {
+                        let slides = v["slideCount"].as_u64().unwrap_or(1);
+                        app.set_status(format!("Imported Apple Keynote 16 presentation ({slides} slide(s))"));
+                    }
+                    Err(e) => log::error!("{kp}: {e}"),
+                }
             }
             for mp in &mpack_files {
                 if let Err(e) = app.session.execute("movavi.importPack", &serde_json::json!({ "path": mp })) {

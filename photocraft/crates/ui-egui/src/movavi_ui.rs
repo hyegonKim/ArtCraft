@@ -191,6 +191,9 @@ pub const MOVAVI_WORKFLOWS: &[(&str, &str)] = &[
     ("photo.applyMovaviFrame", "Movavi Photo Frame"),
     ("photo.batchProcess", "Movavi Photo Batch"),
     ("capture.stitchScrolling", "Stitch Scrolling Capture"),
+    ("pixelmator.mlSuperResolution", "Pixelmator ML Super-Res (2x)"),
+    ("pixelmator.deband", "Pixelmator 16-Bit Deband"),
+    ("pixelmator.colorMatch", "Pixelmator OKLab Color Match"),
 ];
 
 const ATMOSPHERIC_PRESETS: &[(&str, &str)] = &[
@@ -218,20 +221,34 @@ const FRAME_PRESETS: &[(&str, &str)] = &[
     ("softVignette", "Soft Vignette"),
 ];
 
-/// Activates a Creator Hub `--workflow <slug>` startup preset (`magic-enhance`,
-/// `restore-old-photo`, `photo-batch`, `scrolling-screenshot`, or `inspect-extensions`) on `PhotocraftApp`.
+/// Activates a Creator Hub `--workflow <slug>` startup preset (`magic-enhance`, `photo-editor`,
+/// `pixelmator-pro`, `restore-old-photo`, `photo-batch`, `scrolling-screenshot`, or `inspect-extensions`) on `PhotocraftApp`.
 pub fn apply_launch_workflow(app: &mut PhotocraftApp, slug: &str) {
     match slug.trim() {
-        "magic-enhance" => {
+        "magic-enhance" | "photo-editor" => {
             app.ui.movavi.split_wipe.enabled = true;
             if !app.ui.movavi.is_favorite("photo.magicEnhance") {
                 app.ui.movavi.favorites.push("photo.magicEnhance".into());
+            }
+            if slug.trim() == "photo-editor" {
+                app.ui.movavi.studio_open = true;
             }
             app.ui.status = "Movavi Quick Workflow: Magic Photo Enhance ready".into();
             app.ui.status_error = false;
             if app.session.is_enabled("photo.magicEnhance") {
                 let _ = app.run("photo.magicEnhance", json!({ "intensity": app.ui.movavi.effect_intensity }));
             }
+        }
+        "pixelmator-pro" | "pixelmator" => {
+            app.ui.movavi.split_wipe.enabled = true;
+            app.ui.movavi.studio_open = true;
+            for cmd in ["pixelmator.mlSuperResolution", "pixelmator.deband", "pixelmator.colorMatch"] {
+                if !app.ui.movavi.is_favorite(cmd) {
+                    app.ui.movavi.favorites.push(cmd.into());
+                }
+            }
+            app.ui.status = "Apple Pixelmator Pro 5: ML Super Resolution, 16-Bit Deband & .pxd Studio ready".into();
+            app.ui.status_error = false;
         }
         "restore-old-photo" => {
             app.ui.movavi.split_wipe.enabled = true;
@@ -405,6 +422,9 @@ fn build_workflow_params(st: &MovaviUiState, cmd: &str) -> serde_json::Value {
             p
         }
         "capture.stitchScrolling" => json!({ "useOpenDocuments": true }),
+        "pixelmator.mlSuperResolution" => json!({ "scale": 2, "sharpness": st.effect_intensity }),
+        "pixelmator.deband" => json!({ "radius": 8, "threshold": 0.025, "dither": 0.85 }),
+        "pixelmator.colorMatch" => json!({ "strength": st.effect_intensity, "referenceMeanRgb": [0.62, 0.50, 0.38] }),
         _ => json!({}),
     }
 }
@@ -431,9 +451,15 @@ fn show_batch_and_mpack_controls(
             if path.is_empty() {
                 let hex = craft_tablet_host::encode_hex(&synthesize_photo_bazaar_mpack());
                 *pending_cmd = Some(("photo.importMovaviPack", json!({ "hex": hex })));
+            } else if path.to_ascii_lowercase().ends_with(".pxd") {
+                *pending_cmd = Some(("pixelmator.importPxd", json!({ "path": path })));
             } else {
                 *pending_cmd = Some(("photo.importMovaviPack", json!({ "path": path })));
             }
+        }
+        if ui.button("Export .pxd").clicked() {
+            let path = app.ui.movavi.mpack_path.trim().to_string();
+            *pending_cmd = Some(("pixelmator.exportPxd", json!({ "outPath": path, "colorProfile": "Display P3" })));
         }
     });
     ui.horizontal_wrapped(|ui| {
@@ -513,16 +539,21 @@ fn synthesize_photo_movavi_pe64() -> Vec<u8> {
     pe
 }
 
-/// Ingests an in-memory `.mpack` or `.craftpkg`/`.dll`/`.8bf`/`.wasm` binary dropped on Mobile/Pad/Web.
+/// Ingests an in-memory `.pxd`, `.mpack`, or `.craftpkg`/`.dll`/`.8bf`/`.wasm` binary dropped on Mobile/Pad/Web.
 pub fn is_package_or_plugin_drop(file_name: &str, bytes: &[u8]) -> bool {
-    matches!(
-        craft_tablet_host::classify_mobile_payload(file_name, bytes),
-        craft_tablet_host::MobileDroppedPayloadKind::MovaviEffectsPack
-            | craft_tablet_host::MobileDroppedPayloadKind::PortablePluginPackage
-    )
+    file_name.to_ascii_lowercase().ends_with(".pxd")
+        || matches!(
+            craft_tablet_host::classify_mobile_payload(file_name, bytes),
+            craft_tablet_host::MobileDroppedPayloadKind::MovaviEffectsPack
+                | craft_tablet_host::MobileDroppedPayloadKind::PortablePluginPackage
+        )
 }
 
 pub fn ingest_mobile_bytes(app: &mut PhotocraftApp, file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    if file_name.to_ascii_lowercase().ends_with(".pxd") {
+        let b64 = craft_tablet_host::encode_base64(bytes);
+        return app.run("pixelmator.importPxd", json!({ "base64": b64 })).map(|_| ());
+    }
     match craft_tablet_host::classify_mobile_payload(file_name, bytes) {
         craft_tablet_host::MobileDroppedPayloadKind::MovaviEffectsPack => {
             let hex = craft_tablet_host::encode_hex(bytes);
@@ -536,7 +567,7 @@ pub fn ingest_mobile_bytes(app: &mut PhotocraftApp, file_name: &str, bytes: &[u8
     }
 }
 
-/// Responsive floating **Movavi Photo & Plug-in Touch Studio** sheet/window (100% full desktop
+/// Responsive floating **Movavi & Pixelmator Pro Touch Studio** sheet/window (100% full desktop
 /// parity on Pad `iPadOS` / `Galaxy Tab`, safe-area touch sheet on Mobile Phone `< 600pt`).
 pub fn show_studio(app: &mut PhotocraftApp, ctx: &egui::Context) {
     if !app.ui.movavi.studio_open {
@@ -544,10 +575,10 @@ pub fn show_studio(app: &mut PhotocraftApp, ctx: &egui::Context) {
     }
     let mut open = app.ui.movavi.studio_open;
     let mut pending_cmd: Option<(&'static str, serde_json::Value)> = None;
-    let base = egui::Window::new("Movavi Photo & Plug-in Touch Studio")
+    let base = egui::Window::new("Movavi & Pixelmator Pro Touch Studio")
         .id(egui::Id::unique("movavi_photo_touch_studio"))
         .open(&mut open);
-    craft_tablet_host::configure_studio_window(base, ctx, &app.tablet_gestures, 440.0).show(ctx, |ui| {
+    craft_tablet_host::configure_studio_window(base, ctx, &app.tablet_gestures, 460.0).show(ctx, |ui| {
         let bar = craft_tablet_host::touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.ui.movavi.tablet_mode);
         if bar.undo {
             pending_cmd = Some(("edit.undo", json!({})));
@@ -572,6 +603,10 @@ pub fn show_studio(app: &mut PhotocraftApp, ctx: &egui::Context) {
             if ui.button("Install Movavi EffectsOgl Plug-in").clicked() {
                 let b64 = craft_tablet_host::encode_base64(&synthesize_photo_movavi_pe64());
                 pending_cmd = Some(("plugin.install", json!({ "data": b64, "name": "EffectsOgl.dll" })));
+            }
+            if ui.add_enabled(app.session.is_enabled("pixelmator.exportPxd"), egui::Button::new("Export Pixelmator .pxd")).clicked() {
+                let path = app.ui.movavi.mpack_path.trim().to_string();
+                pending_cmd = Some(("pixelmator.exportPxd", json!({ "outPath": path, "colorProfile": "Display P3" })));
             }
         });
         ui.weak("Touch UX: 2-Finger Tap = Undo · 3-Finger Tap = Redo · Pinch = Zoom · 3-Finger Swipe = Before/After Split · Long-Press = Open Studio");
@@ -628,6 +663,11 @@ mod tests {
         apply_launch_workflow(&mut app, "magic-enhance");
         assert!(app.ui.movavi.split_wipe.enabled);
         assert!(app.ui.movavi.is_favorite("photo.magicEnhance"));
+
+        apply_launch_workflow(&mut app, "pixelmator-pro");
+        assert!(app.ui.movavi.studio_open);
+        assert!(app.ui.movavi.is_favorite("pixelmator.mlSuperResolution"));
+        assert!(app.ui.movavi.is_favorite("pixelmator.deband"));
 
         apply_launch_workflow(&mut app, "restore-old-photo");
         assert!(app.ui.movavi.restore_colorize);

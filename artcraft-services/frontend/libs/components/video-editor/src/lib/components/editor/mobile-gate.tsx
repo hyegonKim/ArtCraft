@@ -411,6 +411,18 @@ export function MobileGate({ children }: MobileGateProps) {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    setMobilePanel("properties");
+                    flashHud("Movavi 27 + Apple FCP 13 & W^X FxPlug4 Ready");
+                  }}
+                  style={{ minHeight: `${minHitTargetPx - 8}px` }}
+                  className="rounded bg-sky-500/20 px-2.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/30 active:bg-sky-500/40"
+                  title="Open Movavi Suite 27 & Apple Final Cut Pro / FxPlug4 Properties"
+                >
+                  Suite
+                </button>
+                <button
+                  type="button"
                   onClick={cycleMode}
                   style={{ minHeight: `${minHitTargetPx - 8}px` }}
                   className="rounded border border-white/15 px-2 text-[11px] text-white/80 hover:bg-white/10"

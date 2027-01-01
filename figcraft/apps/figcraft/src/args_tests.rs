@@ -72,3 +72,15 @@ fn file_urls_are_paths() {
         assert_eq!(file_url_path(bad), None, "{bad}");
     }
 }
+
+#[test]
+fn workflow_flag_parses_both_forms_without_unknown_flag_error() {
+    let a = parse(&args(&["--workflow", "freeform-board"]));
+    assert_eq!(a.workflow.as_deref(), Some("freeform-board"));
+    assert!(a.unknown.is_empty() && a.files.is_empty());
+
+    let b = parse(&args(&["--workflow=freeform-board", "sprint.freeform"]));
+    assert_eq!(b.workflow.as_deref(), Some("freeform-board"));
+    assert_eq!(b.files, args(&["sprint.freeform"]));
+    assert!(b.unknown.is_empty());
+}
