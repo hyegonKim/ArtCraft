@@ -154,11 +154,18 @@ fn movavi_studio(app: &mut SoundApp, ctx: &egui::Context) {
         }
         ui.separator();
 
-        let mut tab = app.ui.movavi_studio_tab.min(4);
+        let mut tab = app.ui.movavi_studio_tab.min(5);
         craft_tablet_host::touch_tab_strip(
             ui,
             &mut tab,
-            &["1-Click Denoise", "Voice Changer", "Beat & .mpack", "Duck, Sync & EQ", "Plug-ins & Touch"],
+            &[
+                "1-Click Denoise",
+                "Voice Changer",
+                "Beat & .mpack",
+                "Duck, Sync & EQ",
+                "Plug-ins & Touch",
+                "Logic Pro 13 & AU",
+            ],
             app.tablet_gestures.is_touch_mode_active(),
         );
         app.ui.movavi_studio_tab = tab;
@@ -169,7 +176,8 @@ fn movavi_studio(app: &mut SoundApp, ctx: &egui::Context) {
             1 => show_movavi_voice_tab(app, ui),
             2 => show_movavi_beats_tab(app, ui),
             3 => show_movavi_duck_sync_eq_tab(app, ui),
-            _ => show_movavi_plugins_touch_tab(app, ui, layout),
+            4 => show_movavi_plugins_touch_tab(app, ui, layout),
+            _ => show_apple_logic_tab(app, ui),
         });
 
         if !app.ops.movavi_status.is_empty() {
@@ -411,6 +419,110 @@ fn show_movavi_plugins_touch_tab(app: &mut SoundApp, ui: &mut egui::Ui, layout: 
                     v["packTitle"].as_str().unwrap_or("Cinematic Whooshes"),
                     v["importedSounds"].as_u64().unwrap_or(0),
                 ),
+                Err(e) => e,
+            };
+        }
+    });
+}
+
+fn show_apple_logic_tab(app: &mut SoundApp, ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Apple Logic Pro 13 · MainStage 5 · AudioUnit (.component W^X)").strong());
+    ui.horizontal(|ui| {
+        ui.label("Bundle / CAF:");
+        ui.text_edit_singleline(&mut app.ops.movavi_mpack_path);
+        if ui.button("Import .logicx/.band/.concert").clicked() {
+            let path = app.ops.movavi_mpack_path.trim().to_string();
+            let res = app.run("logic.importProject", json!({ "path": path }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "Imported `{}` ({} track(s), {:.1} BPM)",
+                    v["title"].as_str().unwrap_or("Logic Project"),
+                    v["tracksImported"].as_u64().unwrap_or(0),
+                    v["tempoBpm"].as_f64().unwrap_or(120.0),
+                ),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Import .caf Loop").clicked() {
+            let path = app.ops.movavi_mpack_path.trim().to_string();
+            let res = app.run("logic.inspectAppleLoop", json!({ "path": path, "placeOnTrack": true }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "Apple Loop CAF: {:.1} BPM · key {}",
+                    v["tempoBpm"].as_f64().unwrap_or(120.0),
+                    v["rootKey"].as_str().unwrap_or("C"),
+                ),
+                Err(e) => e,
+            };
+        }
+    });
+    ui.separator();
+    ui.label(egui::RichText::new("Logic Pro 13 Stem Splitter, ChromaGlow & Mastering Assistant").strong());
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(egui::RichText::new("4-Stem Splitter (Vocals/Drums/Bass/Other)").strong()).clicked() {
+            let res = app.run("logic.stemSplit", json!({}));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Created {} lossless stem track(s)", v["stemsCreated"].as_u64().unwrap_or(4)),
+                Err(e) => e,
+            };
+        }
+        for (model, label) in [
+            ("modern_tube", "ChromaGlow: Modern Tube"),
+            ("magnetic", "ChromaGlow: Magnetic"),
+            ("retro_tube", "ChromaGlow: Retro Tube"),
+        ] {
+            if ui.button(label).clicked() {
+                let res = app.run("logic.chromaGlow", json!({ "model": model, "drivePct": 55.0, "mixPct": 85.0 }));
+                app.ops.movavi_status = match res {
+                    Ok(v) => format!("ChromaGlow (`{model}`) applied to {} clip(s)", v["processedClips"].as_u64().unwrap_or(0)),
+                    Err(e) => e,
+                };
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (character, label) in [
+            ("clean", "Mastering: Clean"),
+            ("valve", "Mastering: Valve"),
+            ("punch", "Mastering: Punch"),
+            ("transparent", "Mastering: Transparent"),
+        ] {
+            if ui.button(label).clicked() {
+                let res = app.run("logic.masteringAssistant", json!({ "character": character, "ceilingDb": -1.0, "widthPct": 108.0 }));
+                app.ops.movavi_status = match res {
+                    Ok(v) => format!(
+                        "Mastering Assistant (`{character}`): {:.1} LUFS",
+                        v["integratedLufs"].as_f64().unwrap_or(-14.0),
+                    ),
+                    Err(e) => e,
+                };
+            }
+        }
+    });
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(egui::RichText::new("Inspect ChromaGlow.component (AU W^X)").strong()).clicked() {
+            let res = app.run("logic.inspectAudioUnit", json!({ "sample": "ChromaGlow.component" }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!(
+                    "AudioUnit `{}` ({}) Zero-JIT W^X ready",
+                    v["name"].as_str().unwrap_or("ChromaGlow"),
+                    v["componentType"].as_str().unwrap_or("aufx"),
+                ),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Apply AudioUnit (W^X)").clicked() {
+            let res = app.run("logic.applyAudioUnit", json!({ "sample": "ChromaGlow.component", "mixPct": 80.0 }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Applied AudioUnit to {} clip(s)", v["processedClips"].as_u64().unwrap_or(0)),
+                Err(e) => e,
+            };
+        }
+        if ui.button("Build MainStage 5 Rig (.concert)").clicked() {
+            let res = app.run("mainstage.buildConcert", json!({ "title": "ArtCraft Live Rig", "tempoBpm": 124.0 }));
+            app.ops.movavi_status = match res {
+                Ok(v) => format!("Built MainStage 5 `.concert` ({} MIDI zone(s))", v["zoneCount"].as_u64().unwrap_or(2)),
                 Err(e) => e,
             };
         }
@@ -759,7 +871,7 @@ mod tests {
         assert_eq!(app.ui.movavi_studio_tab, 1);
 
         let ctx = egui::Context::default();
-        for tab in 0..=4u8 {
+        for tab in 0..=5u8 {
             app.ui.movavi_studio_tab = tab;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
                 let c = ui.ctx().clone();

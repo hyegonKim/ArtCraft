@@ -24,7 +24,9 @@ pub mod status;
 pub mod time;
 pub mod version;
 
-pub use apple::{APPLE_CREATOR_STUDIO_PRODUCTS, APPLE_QUICK_WORKFLOWS, AppleProductId, AppleProductSpec};
+pub use apple::{
+    APPLE_CREATOR_STUDIO_PRODUCTS, APPLE_QUICK_WORKFLOWS, AppleProductId, AppleProductSpec, AppleQuickWorkflowCard, match_installed_apple_paths,
+};
 pub use catalog::{CraftApp, SUITE};
 pub use counterpart::{CreativeCategory, route_file_extension, route_file_path, route_file_to_craft_app};
 pub use creative_hub::HubTab;

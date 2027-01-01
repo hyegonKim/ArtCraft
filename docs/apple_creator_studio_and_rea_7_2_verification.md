@@ -106,4 +106,23 @@
 | **`lightcraft-engine`** | `cmd::apple_photomator` (Photomator / Apple Photos `.aae` sidecars, 9 Photographic Styles + 2D Tone/Undertone pad, EDR + ISO 21496-1 HDR Gain Map) | **`1 passed; 0 failed`** |
 | **`pdfcraft-engine`** | `apple_preview` (macOS Preview Quartz Filters `.qfilter` & permanent PDF content-stream text/rect redaction burn-out) | **`1 passed; 0 failed`** |
 | **`vectorcraft-engine`** | `cmd::apple_freeform` (Apple Freeform `.freeform` infinite vector whiteboard artboard import/export) | **`1 passed; 0 failed`** |
-| **`artcraft-native`** | `pages::craft_suite` (`APPLE_CREATOR_WORKFLOWS` + `MOVAVI_SUITE_WORKFLOWS` + Pad `>=600pt` / Mobile `<600pt` touch studio) | **Clean compile (`0 errors`)** |
+| **`artcraft-native`** | `pages::craft_suite` + `movavi_touch` (`APPLE_CREATOR_WORKFLOWS`, Tab 4 `04 · Apple Creator & AU/FxPlug`, Pad `>=600pt` 100% parity / Mobile `<600pt` touch studio) | **Unit tests passed & clean compile (`0 errors`)** |
+
+---
+
+## 5. End-to-End Launcher UI, `--workflow` CLI, Native File-Open & Pad/Mobile Touch Studio Wiring
+
+| Surface / App | `--workflow <slug>` Flags Wired End-to-End | Native Apple Project / Plug-in File-Open & Drop Routing | Interactive Studio UI & Pad/Mobile Touch Surface |
+| --- | --- | --- | --- |
+| **`craft-launcher`** | Dispatches all 10 `APPLE_QUICK_WORKFLOWS` + all Movavi Quick Workflows | 19 `BINARY_PLUGIN_FORMATS` (`.component`, `.fxplug`, `.8bf`, `.prm`, `.aex`, `.aip`, `.ofx`, `.vst3`, `.clap`, `.dll`, `.dylib`, `.so`, `.craftpkg`, …) + `RoutedFileKind::AppleCreatorBundle` | Creative Hub renders **10 Apple Creator Studio Quick Workflows** + **14 Apple Product Counterpart Rows** with local `/Applications/*.app` badge detection |
+| **`FilmCraft`** | `fcp-editor`, `compressor-hls`, `video-editor`, `video-converter`, `screen-recorder` | `.fcpxmld` / `.fcpxml` -> `fcp.importFcpxmld` (CLI + iPadOS/Android byte drop) | Studio Tab 5: **Final Cut Pro & Compressor** (`.fcpxmld`, Magnetic Roles, Voice Isolation, Magnetic Mask, Compressor 6 HLS `.m3u8` & Droplets) |
+| **`EffectCraft`** | `motion-studio`, `effects-store` | `.motn` / `.moti` / `.motr` / `.mott` -> `motion.importOzml`; `.fxplug` -> `motion.inspectFxPlug` | Studio Tab 3: **Motion 7 & FxPlug4** (OZML round-trip, Procedural Behaviors, 2D/3D Replicators, FCP Rig Publishing, Zero-JIT `W^X` `.fxplug`) |
+| **`SoundCraft`** | `logic-pro`, `mainstage-concert`, `audio-converter` | `.logicx` / `.band` / `.concert` -> `logic.importProject`; `.caf` -> `logic.inspectAppleLoop`; `.component` -> `logic.inspectAudioUnit` | Studio Tab 5: **Logic Pro 13 & AU** (4-Stem Splitter, ChromaGlow, Mastering Assistant, MainStage 5 `.concert`, Zero-JIT `W^X` `.component`) |
+| **`PhotoCraft`** | `pixelmator-pro`, `photo-editor`, `magic-enhance` | `.pxd` -> `pixelmator.importPxd` (CLI + Properties panel + Mobile/Pad byte drop) | Properties & Touch Studio: **Pixelmator ML Super-Res (2x)**, **16-Bit Deband**, **OKLab Color Match**, and `.pxd` Display P3 Export |
+| **`LightCraft`** | `photomator-hdr`, `photo-manager`, `duplicates` | `.aae` -> `apple.importAae` (CLI + Mobile/Pad byte drop) | Studio Tab 3: **Photomator HDR & .aae** (`.aae` sidecar round-trip, 9 Apple Photographic Styles, EDR + ISO 21496-1 HDR Gain Map `+3.0 EV`) |
+| **`PdfCraft`** | `preview-quartz`, `preview-redact`, `pdfchef-studio` | `.pdf` + File menu / `Cmd+K` `preview.quartz_filter` & `preview.redact` | Studio Tab 4: **Preview Quartz & Redact** (6 macOS ColorSync Quartz Filters + permanent PDF content-stream text & region burn-out) |
+| **`DeckCraft`** | `keynote-magic-move`, `slideshow-maker`, `movavi-slideshow` | `.key` -> `keynote.importBundle` (Open dialog filter + CLI startup) | 1-click Keynote 16 `Magic Move` morph trajectory solver & Dynamic Aurora/Wave backgrounds |
+| **`WordCraft` & `DesignCraft`** | `pages-publishing`, `pdfchef-docx` | `.pages` -> `pages.importBundle` (`WordCraft`) & `pages.importLayoutBundle` (`DesignCraft`) | Apple Pages 16 word-processing & multi-frame spread layout + Apple Books EPUB 3.3 export |
+| **`GridCraft`** | `numbers-categories` | `.numbers` -> `numbers.importBundle` (Open dialog filter + CLI startup) | Apple Numbers 16 **Smart Categories** (`Subtotal`, `Average`, `Count`, `Min`, `Max` + summary sheet) |
+| **`FigCraft` & `VectorCraft`** | `freeform-board` | `.freeform` -> `freeform.importBoard` (CLI startup + `file.newBoard` infinite canvas) | Apple Freeform sticky notes, shapes, and routed connectors on infinite collaborative boards & vector artboards |
+| **`ArtCraft Native` & `Web/Tauri`** | Launches all 10 Apple + 9 Movavi workflows from `CraftSuitePage` | Drag-and-drop `.mpack`, `.cube`, `.dll`, `.dylib`, `.so`, `.craftpkg`, `.component`, `.fxplug` | `MovaviNativeStudio` Tab 3 (`04 · Apple Creator & AU/FxPlug`) + floating Touch Quick Bar (`Movavi` / `Apple` pills, Pad `44pt` 100% parity, Mobile `48pt` multi-touch) |

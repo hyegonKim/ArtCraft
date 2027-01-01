@@ -422,7 +422,7 @@ fn build_sha() -> &'static str {
     option_env!("WORDCRAFT_BUILD_SHA").map(|s| s.get(..8).unwrap_or(s)).unwrap_or("dev")
 }
 
-/// Applies a Craft-Launcher `--workflow` preset (`pdfchef-*`, `movavi-*`) on startup.
+/// Applies a Craft-Launcher `--workflow` preset (`pdfchef-*`, `movavi-*`, `pages-publishing`) on startup.
 fn apply_startup_workflow(app: &mut WordApp, slug: &str, opened_any_file: bool) {
     let norm = slug.trim().to_ascii_lowercase();
     if norm.contains("pdfchef") || norm.contains("pdf") || norm.contains("movavi") {
@@ -431,6 +431,8 @@ fn apply_startup_workflow(app: &mut WordApp, slug: &str, opened_any_file: bool) 
         if !opened_any_file && (norm.contains("pdfchef") || norm.contains("pdf")) {
             let _ = app.run("file.pdfchefImport", serde_json::json!({}));
         }
+    } else if norm.contains("pages") || norm.contains("epub") || norm.contains("books") {
+        log::info!("Apple Pages 16 & Apple Books EPUB 3.3 workflow `{slug}` active");
     }
 }
 
@@ -694,7 +696,11 @@ fn main() -> eframe::Result {
             }
             // A Word template named here starts a new document based on it (#3433).
             for f in files {
-                if let Err(e) = app.open_from_platform(&f, None) {
+                if f.to_ascii_lowercase().ends_with(".pages") {
+                    if let Err(e) = app.run("pages.importBundle", serde_json::json!({ "path": f })) {
+                        app.report_open_failure(&f, &e);
+                    }
+                } else if let Err(e) = app.open_from_platform(&f, None) {
                     app.report_open_failure(&f, &e);
                 }
             }

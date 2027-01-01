@@ -15,6 +15,9 @@ use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
+use artcraft_launcher_core::apple::{
+    APPLE_CREATOR_STUDIO_PRODUCTS, APPLE_QUICK_WORKFLOWS, AppleProductId, AppleProductSpec, AppleQuickWorkflowCard, match_installed_apple_paths,
+};
 use artcraft_launcher_core::creative_hub::{
     BUNDLED_FONTS, FontCategoryFilter, HubTab, LIBRARY_TARGET_APPS, LibraryFormat, LibraryInspection, SAMPLE_KOREAN_PANGRAM, SAMPLE_LATIN_PANGRAM,
     STARTER_STUDIO_SWATCHES, SUITE_PLUGINS, SpecimenStyle, SwatchColor, build_starter_ase, build_starter_cclibs, inspect_library_bytes,
@@ -1087,6 +1090,30 @@ impl LauncherUi {
             }
         });
 
+        sheet::panel(ui, "Apple Creator Studio Quick Workflows (10 Pro & iWork Workflows)", |ui| {
+            let detected_apple = detected_local_apple_installs();
+            if !detected_apple.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    widgets::badge(ui, &format!("{} Local Apple App(s) Detected", detected_apple.len()), link_c);
+                });
+                ui.add_space(6.0);
+            }
+            for wf in &APPLE_QUICK_WORKFLOWS {
+                if state.hub_category == CreatorHubCategory::Favorites && !self.settings.favorites_hub.is_favorite_action(wf.id) {
+                    continue;
+                }
+                close_dialog |= self.render_apple_workflow_card(ui, &t, wf);
+                ui.add_space(8.0);
+            }
+        });
+
+        sheet::panel(ui, "Apple Creator Studio & Apple Pro Apps Counterpart Matrix (14 Products)", |ui| {
+            for prod in &APPLE_CREATOR_STUDIO_PRODUCTS {
+                close_dialog |= self.render_apple_counterpart_row(ui, &t, prod);
+                ui.add_space(8.0);
+            }
+        });
+
         sheet::panel(ui, "Movavi Suite 27 & Unlimited 2027 Counterpart Matrix (14 Products)", |ui| {
             for prod in &MOVAVI_SUITE_27_PRODUCTS {
                 close_dialog |= self.render_movavi_counterpart_row(ui, &t, prod);
@@ -1253,6 +1280,162 @@ impl LauncherUi {
             });
         });
         close_dialog
+    }
+
+    fn render_apple_workflow_card(&mut self, ui: &mut Ui, t: &Tokens, wf: &'static AppleQuickWorkflowCard) -> bool {
+        let Some(app) = artcraft_launcher_core::CraftApp::by_id(wf.target_app_id) else {
+            return false;
+        };
+        let prod = AppleProductSpec::by_id(wf.apple_product);
+        let mut close_dialog = false;
+        let installed = self.is_installed(app.id);
+        let starred = self.settings.favorites_hub.is_favorite_action(wf.id);
+        let launches = self.settings.favorites_hub.action_launch_count(wf.id);
+        let pal = MOVAVI_SUITE_27_PALETTE;
+        let card_fill = if t.dark { Color32::from_rgb(pal.card_surface[0], pal.card_surface[1], pal.card_surface[2]) } else { t.sunken };
+        let sub_color = if t.dark { Color32::from_rgb(pal.muted_text[0], pal.muted_text[1], pal.muted_text[2]) } else { t.muted };
+
+        egui::Frame::new().fill(card_fill).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                if let Some(icon) = crate::icons::app(app.id) {
+                    ui.add(egui::Image::new(icon).fit_to_exact_size(vec2(32.0, 32.0)));
+                }
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(wf.title).size(14.5).family(theme::medium()).color(t.ink_strong));
+                        widgets::badge(ui, app.name, t.app_ink(app));
+                        if prod.has_ipad_counterpart {
+                            widgets::badge(ui, "iPadOS · 100% Parity", t.muted);
+                        }
+                        if launches > 0 {
+                            widgets::badge(ui, &format!("{launches}x"), t.faint);
+                        }
+                    });
+                    ui.label(RichText::new(wf.subtitle).size(12.0).color(sub_color));
+                    ui.label(RichText::new(format!("{} {}", prod.apple_name, prod.release_version)).size(11.0).color(t.faint));
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let star_tip = format!("{}: {}", wf.title, if starred { tl!("Unpin") } else { tl!("Pin to top") });
+                    let glyph = if starred { widgets::Glyph::StarFilled } else { widgets::Glyph::StarOutline };
+                    let star_c = if starred {
+                        Color32::from_rgb(pal.electric_accent[0], pal.electric_accent[1], pal.electric_accent[2])
+                    } else {
+                        t.faint
+                    };
+                    if widgets::inline_colored_glyph_button(ui, glyph, star_c, &star_tip).clicked() {
+                        self.settings.favorites_hub.toggle_favorite_action(wf.id);
+                    }
+                    if self.caps.manage_apps && installed {
+                        let acc = format!("{}: {}", wf.title, fmt(tl!("Open in {name}"), &[("name", app.name)]));
+                        if widgets::labelled_button(ui, tl!("Open"), &acc, Kind::Primary, 86.0).clicked() {
+                            self.launch_apple_workflow(wf, None);
+                            close_dialog = true;
+                        }
+                    } else if self.caps.manage_apps {
+                        let acc = format!("{}: {}", wf.title, fmt(tl!("Install {name}"), &[("name", app.name)]));
+                        if widgets::labelled_button(ui, tl!("Install"), &acc, Kind::Secondary, 86.0).clicked() {
+                            self.install_app(app.id);
+                            close_dialog = true;
+                        }
+                    } else {
+                        let acc = format!("{}: {}", wf.title, fmt(tl!("{name} details"), &[("name", app.name)]));
+                        if widgets::labelled_button(ui, tl!("App details"), &acc, Kind::Secondary, 96.0).clicked() {
+                            self.detail = Some(app.id.to_string());
+                            close_dialog = true;
+                        }
+                    }
+                });
+            });
+        });
+        close_dialog
+    }
+
+    fn render_apple_counterpart_row(&mut self, ui: &mut Ui, t: &Tokens, prod: &AppleProductSpec) -> bool {
+        let Some(app) = artcraft_launcher_core::CraftApp::by_id(prod.primary_app_id) else {
+            return false;
+        };
+        let pal = MOVAVI_SUITE_27_PALETTE;
+        let card_fill = if t.dark { Color32::from_rgb(pal.card_surface[0], pal.card_surface[1], pal.card_surface[2]) } else { t.sunken };
+        let local_hit = detected_local_apple_installs().iter().any(|(id, _)| *id == prod.id);
+        let mut close_dialog = false;
+        egui::Frame::new().fill(card_fill).stroke(t.hairline()).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let icon_src = crate::icons::app(app.id).unwrap_or_else(crate::icons::artcraft_mark);
+                ui.add(egui::Image::new(icon_src).fit_to_exact_size(vec2(28.0, 28.0)));
+                ui.add_space(6.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new(format!("{} {}", prod.apple_name, prod.release_version))
+                                .size(13.5)
+                                .family(theme::medium())
+                                .color(t.ink_strong),
+                        );
+                        widgets::badge(ui, prod.primary_artcraft_name, t.app_ink(app));
+                        if prod.has_ipad_counterpart {
+                            widgets::badge(ui, "iPad + Pencil", t.muted);
+                        }
+                        if local_hit {
+                            widgets::badge(
+                                ui,
+                                "Installed on Host",
+                                Color32::from_rgb(pal.link_highlight[0], pal.link_highlight[1], pal.link_highlight[2]),
+                            );
+                        }
+                        for ext in prod.supported_extensions.iter().take(6) {
+                            widgets::badge(ui, ext, t.muted);
+                        }
+                    });
+                    ui.label(RichText::new(prod.parity_notes).size(12.0).color(t.muted));
+                });
+                let installed = self.is_installed(app.id);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.caps.manage_apps && installed {
+                        let acc = format!("{}: {}", prod.apple_name, fmt(tl!("Open in {name}"), &[("name", app.name)]));
+                        if widgets::labelled_button(ui, tl!("Open"), &acc, Kind::Secondary, 82.0).clicked() {
+                            self.launch_app(app.id);
+                            close_dialog = true;
+                        }
+                    } else if self.caps.manage_apps {
+                        let acc = format!("{}: {}", prod.apple_name, fmt(tl!("Install {name}"), &[("name", app.name)]));
+                        if widgets::labelled_button(ui, tl!("Install"), &acc, Kind::Secondary, 82.0).clicked() {
+                            self.install_app(app.id);
+                            close_dialog = true;
+                        }
+                    }
+                });
+            });
+        });
+        close_dialog
+    }
+}
+
+fn detected_local_apple_installs() -> &'static [(AppleProductId, String)] {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static DETECTED_APPLE: OnceLock<Vec<(AppleProductId, String)>> = OnceLock::new();
+        DETECTED_APPLE.get_or_init(|| {
+            let mut found_paths = Vec::new();
+            for spec in &APPLE_CREATOR_STUDIO_PRODUCTS {
+                for bundle in spec.mac_bundle_paths {
+                    let candidate = Path::new(bundle);
+                    if candidate.exists() {
+                        found_paths.push(candidate.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            match_installed_apple_paths(&found_paths)
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (&APPLE_CREATOR_STUDIO_PRODUCTS, match_installed_apple_paths);
+        &[]
     }
 }
 

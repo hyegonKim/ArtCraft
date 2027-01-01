@@ -347,8 +347,15 @@ pub fn ingest_mobile_bytes(app: &mut FilmcraftApp, file_name: &str, bytes: &[u8]
             }
         }
         MobileDroppedPayloadKind::FilmCraftProject => {
+            let lower_name = file_name.to_ascii_lowercase();
+            if lower_name.ends_with(".fcpxmld") || lower_name.ends_with(".fcpxml") {
+                return app
+                    .session
+                    .execute("fcp.importFcpxmld", json!({ "base64": b64, "name": file_name }))
+                    .map_err(|e| e.to_string());
+            }
             let text = std::str::from_utf8(bytes).map_err(|e| format!("expected UTF-8 project XML/JSON `{file_name}`: {e}"))?;
-            if file_name.to_ascii_lowercase().ends_with(".fcproj") {
+            if lower_name.ends_with(".fcproj") {
                 let proj: filmcraft_engine::project::Project = serde_json::from_str(text).map_err(|e| e.to_string())?;
                 app.session.project = std::sync::Arc::new(proj);
                 app.session.fix_state();
@@ -357,7 +364,20 @@ pub fn ingest_mobile_bytes(app: &mut FilmcraftApp, file_name: &str, bytes: &[u8]
                 app.session.execute("movavi.importProject", json!({ "data": text })).map_err(|e| e.to_string())
             }
         }
-        other => Err(format!("mobile byte-stream kind `{other:?}` for `{file_name}` requires media pool staging")),
+        other => {
+            let lower_name = file_name.to_ascii_lowercase();
+            if lower_name.ends_with(".fcpxmld") || lower_name.ends_with(".fcpxml") {
+                app.session
+                    .execute("fcp.importFcpxmld", json!({ "base64": b64, "name": file_name }))
+                    .map_err(|e| e.to_string())
+            } else if lower_name.ends_with(".component") || lower_name.ends_with(".fxplug") {
+                app.session
+                    .execute("plugins.importNativeBinary", json!({ "data": b64, "name": file_name, "embed": true }))
+                    .map_err(|e| e.to_string())
+            } else {
+                Err(format!("mobile byte-stream kind `{other:?}` for `{file_name}` requires media pool staging"))
+            }
+        }
     }
 }
 
@@ -540,7 +560,7 @@ fn run_quick_fasttrack(app: &mut FilmcraftApp, params: &Value) -> Result<Value, 
 fn open_studio_cmd(app: &mut FilmcraftApp, params: &Value) -> Value {
     let open = params.get("open").and_then(Value::as_bool).unwrap_or(true);
     if let Some(tab) = params.get("tab").and_then(Value::as_u64) {
-        app.ui.movavi.studio_tab = (tab.min(4)) as u8;
+        app.ui.movavi.studio_tab = (tab.min(5)) as u8;
     }
     app.ui.movavi.studio_open = open;
     json!({ "studioOpen": open, "tab": app.ui.movavi.studio_tab })
@@ -653,6 +673,7 @@ pub fn show_studio(app: &mut FilmcraftApp, ctx: &egui::Context) {
             tl!("SuperSpeed & Smart Fit"),
             tl!("Capture & Gecata"),
             tl!("Plug-ins & Touch"),
+            tl!("Final Cut Pro & Compressor"),
         ];
         crate::tablet_host::touch_tab_strip(ui, &mut app.ui.movavi.studio_tab, &labels, app.tablet_gestures.is_touch_mode_active());
         ui.separator();
@@ -661,7 +682,8 @@ pub fn show_studio(app: &mut FilmcraftApp, ctx: &egui::Context) {
             1 => show_ai_2027_tab(app, ui),
             2 => show_converter_tab(app, ui),
             3 => show_capture_tab(app, ui),
-            _ => show_plugins_touch_tab(app, ui),
+            4 => show_plugins_touch_tab(app, ui),
+            _ => show_fcp_compressor_tab(app, ui),
         }
         if !app.ui.movavi.last_action_summary.is_empty() {
             ui.add_space(6.0);
@@ -678,6 +700,120 @@ pub fn show_studio(app: &mut FilmcraftApp, ctx: &egui::Context) {
         open = false;
     }
     app.ui.movavi.studio_open = open;
+}
+
+fn show_fcp_compressor_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new(tl!("Apple Final Cut Pro 13 (.fcpxmld FCPXML 1.13) & Compressor 6")).strong());
+    ui.horizontal(|ui| {
+        ui.label(tl!("FCPXMLD / XML Path:"));
+        ui.text_edit_singleline(&mut app.ui.movavi.pack_or_project_path);
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("Import .fcpxmld Bundle")).clicked() {
+            let path = app.ui.movavi.pack_or_project_path.trim().to_string();
+            match app.session.execute("fcp.importFcpxmld", json!({ "path": path })) {
+                Ok(v) => {
+                    let seq_name = v["sequenceName"].as_str().unwrap_or("Final Cut Sequence");
+                    let msg = format!("Imported Final Cut Pro 13 bundle `{seq_name}`");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("Export .fcpxmld Bundle")).clicked() {
+            let out_path = app.ui.movavi.pack_or_project_path.trim().to_string();
+            let params = if out_path.is_empty() { json!({ "version": "1.13" }) } else { json!({ "outPath": out_path, "version": "1.13" }) };
+            match app.session.execute("fcp.exportFcpxmld", params) {
+                Ok(v) => {
+                    let bytes = v["bundleByteLen"].as_u64().or_else(|| v["xmlByteLen"].as_u64()).unwrap_or(0);
+                    let msg = format!("Exported FCPXML 1.13 `.fcpxmld` bundle ({bytes} bytes)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label(egui::RichText::new(tl!("Magnetic Roles, AI Voice Isolation & Magnetic Mask:")).strong());
+    ui.horizontal_wrapped(|ui| {
+        for (role_id, role_label) in [
+            ("dialogue", tl!("Role: Dialogue")),
+            ("music", tl!("Role: Music")),
+            ("effects", tl!("Role: Effects")),
+            ("captions", tl!("Role: Captions")),
+            ("video", tl!("Role: Video")),
+        ] {
+            if ui.button(role_label).clicked() {
+                match app.session.execute("fcp.assignRole", json!({ "role": role_id })) {
+                    Ok(v) => {
+                        let n = v["updatedClips"].as_u64().unwrap_or(1);
+                        let msg = format!("Assigned Final Cut Magnetic Role `{role_id}` to {n} clip(s)");
+                        app.ui.movavi.last_action_summary = msg.clone();
+                        app.ui.status = msg;
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("AI Voice Isolation (85%)")).clicked() {
+            match app.session.execute("fcp.voiceIsolation", json!({ "amount": 85.0 })) {
+                Ok(_) => {
+                    let msg = "Applied Final Cut Pro AI Voice Isolation (85%)".to_string();
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        if ui.button(tl!("AI Magnetic Mask (Subject)")).clicked() {
+            match app.session.execute("fcp.magneticMask", json!({ "seedX": 0.5, "seedY": 0.5, "feather": 12.0 })) {
+                Ok(_) => {
+                    let msg = "Applied Final Cut Pro AI Magnetic Mask onto active clip".to_string();
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+    });
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label(egui::RichText::new(tl!("Apple Compressor 6 HLS ABR Packager & Broadcast Droplets:")).strong());
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tl!("Package Multi-Bitrate HLS (.m3u8)")).clicked() {
+            match app.session.execute("compressor.packageHls", json!({ "include4kHevc": true, "segmentDurationSec": 6.0 })) {
+                Ok(v) => {
+                    let variants = v["variants"].as_array().map_or(0, Vec::len);
+                    let msg = format!("Compressor 6 packaged {variants}-rung HLS ABR master playlist (.m3u8)");
+                    app.ui.movavi.last_action_summary = msg.clone();
+                    app.ui.status = msg;
+                }
+                Err(e) => app.ui.status = e.to_string(),
+            }
+        }
+        for (preset, label) in [
+            ("prores_422_hq", tl!("Droplet: ProRes 422 HQ")),
+            ("hevc_10bit_hdr", tl!("Droplet: HEVC 10-Bit HDR")),
+            ("apple_devices_4k", tl!("Droplet: Apple Devices 4K")),
+        ] {
+            if ui.button(label).clicked() {
+                match app.session.execute("compressor.runDroplet", json!({ "preset": preset })) {
+                    Ok(v) => {
+                        let codec = v["codec"].as_str().unwrap_or(preset);
+                        let msg = format!("Compressor 6 droplet `{preset}` ready ({codec})");
+                        app.ui.movavi.last_action_summary = msg.clone();
+                        app.ui.status = msg;
+                    }
+                    Err(e) => app.ui.status = e.to_string(),
+                }
+            }
+        }
+    });
 }
 
 fn show_plugins_touch_tab(app: &mut FilmcraftApp, ui: &mut egui::Ui) {
@@ -1677,12 +1813,12 @@ mod tests {
             .unwrap();
         assert!(subs["cuesAdded"].as_u64().unwrap() >= 1);
 
-        // Movavi Suite Studio dialog opens and renders all 5 tabs cleanly across PadFullParity & MobileCompact viewports
-        let opened = route(&mut app, "movavi.quick.openStudio", &json!({ "open": true, "tab": 4 })).unwrap().unwrap();
+        // Movavi Suite Studio dialog opens and renders all 6 tabs cleanly across PadFullParity & MobileCompact viewports
+        let opened = route(&mut app, "movavi.quick.openStudio", &json!({ "open": true, "tab": 5 })).unwrap().unwrap();
         assert_eq!(opened["studioOpen"], json!(true));
-        assert_eq!(opened["tab"], json!(4));
+        assert_eq!(opened["tab"], json!(5));
         let ctx = egui::Context::default();
-        for tab in 0..=4u8 {
+        for tab in 0..=5u8 {
             app.ui.movavi.studio_tab = tab;
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show_studio(&mut app, ui.ctx()));
             out.textures_delta.clear();

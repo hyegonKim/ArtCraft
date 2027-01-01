@@ -37,7 +37,7 @@ pub(crate) fn workflow_view(slug: &str) -> Option<lightcraft_ui_egui::state::Vie
     match slug.trim().to_ascii_lowercase().as_str() {
         "photo-manager" | "movavi-photo-manager" | "library" | "organize" | "grid" => Some(ViewMode::PhotoGrid),
         "square-grid" | "albums" => Some(ViewMode::SquareGrid),
-        "develop" | "detail" | "retouch" => Some(ViewMode::Detail),
+        "develop" | "detail" | "retouch" | "photomator-hdr" | "photomator" | "photographic-styles" | "apple-photos" => Some(ViewMode::Detail),
         "compare" | "duplicates" => Some(ViewMode::Compare),
         "survey" => Some(ViewMode::Survey),
         _ => None,

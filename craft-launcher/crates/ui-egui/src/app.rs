@@ -454,8 +454,13 @@ impl LauncherUi {
                     self.backend.send(Command::Launch { app: id.clone(), args });
                 }
                 UiAction::LaunchQuickAction { action_id, extra_file } => {
-                    if let Some(spec) = artcraft_launcher_core::movavi::QuickActionSpec::by_id(action_id) {
-                        let id = spec.target_app_id;
+                    let resolved = artcraft_launcher_core::movavi::QuickActionSpec::by_id(action_id)
+                        .map(|spec| (spec.id, spec.target_app_id, spec.workflow_args))
+                        .or_else(|| {
+                            artcraft_launcher_core::AppleQuickWorkflowCard::by_id(action_id)
+                                .map(|wf| (wf.id, wf.target_app_id, wf.cli_args))
+                        });
+                    if let Some((wf_id, id, wf_args)) = resolved {
                         let flags = self.settings.launch_flags.get(id).map_or("", String::as_str);
                         let Ok(mut args) = artcraft_launcher_core::args::split(flags) else {
                             let name = self.entry(id).map_or(id, |e| e.app.name).to_string();
@@ -464,11 +469,11 @@ impl LauncherUi {
                             self.flushed.push(action.clone());
                             continue;
                         };
-                        args.extend(spec.workflow_args.iter().map(|s| (*s).to_string()));
+                        args.extend(wf_args.iter().map(|s| (*s).to_string()));
                         if let Some(f) = extra_file {
                             args.push(f.clone());
                         }
-                        self.settings.favorites_hub.record_action_launch(spec.id);
+                        self.settings.favorites_hub.record_action_launch(wf_id);
                         let opened = self.settings.launches.entry(id.to_string()).or_insert(0);
                         *opened = opened.saturating_add(1);
                         self.backend.send(Command::Launch { app: id.to_string(), args });
@@ -1127,6 +1132,11 @@ impl LauncherUi {
     /// Launches a Movavi Suite 27 Task-First Quick Action card, recording action & app usage.
     pub(crate) fn launch_quick_action(&mut self, spec: &'static artcraft_launcher_core::movavi::QuickActionSpec, extra_file: Option<&str>) {
         self.act(UiAction::LaunchQuickAction { action_id: spec.id, extra_file: extra_file.map(ToString::to_string) });
+    }
+
+    /// Launches an Apple Creator Studio Task-First Quick Workflow card, recording action & app usage.
+    pub(crate) fn launch_apple_workflow(&mut self, wf: &'static artcraft_launcher_core::AppleQuickWorkflowCard, extra_file: Option<&str>) {
+        self.act(UiAction::LaunchQuickAction { action_id: wf.id, extra_file: extra_file.map(ToString::to_string) });
     }
 
     /// Opens the Quick File Router modal dialog (`"Open File in Craft App…"`).
@@ -1938,10 +1948,22 @@ mod tests {
         h.run_steps(2);
         assert!(h.state().as_ref().unwrap().settings.is_pinned("filmcraft"));
 
-        // Verify Universal File Router routes .mepx, .mpack, .ladspa, and FiltersSpeex.dll
+        // Verify Universal File Router routes .mepx, .mpack, .ladspa, FiltersSpeex.dll, and Apple Creator Studio bundles/plug-ins
         assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("project.mepx").map(|a| a.id), Some("filmcraft"));
         assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("neon_titles.mpack").map(|a| a.id), Some("filmcraft"));
         assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("stereo_amp.ladspa").map(|a| a.id), Some("soundcraft"));
         assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("FiltersSpeex.dll").map(|a| a.id), Some("soundcraft"));
+        assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("Documentary.fcpxmld").map(|a| a.id), Some("filmcraft"));
+        assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("StudioPoster.pxd").map(|a| a.id), Some("photocraft"));
+        assert_eq!(h.state_mut().as_mut().unwrap().route_and_open_file("ChromaGlow.component").map(|a| a.id), Some("soundcraft"));
+
+        let logic_wf = artcraft_launcher_core::AppleQuickWorkflowCard::by_id("apple-logic-stems").unwrap();
+        h.state_mut().as_mut().unwrap().launch_apple_workflow(logic_wf, None);
+        h.run_steps(2);
+        assert!(
+            sent.borrow().contains(&Command::Launch { app: "soundcraft".into(), args: vec!["--workflow".into(), "logic-pro".into()] }),
+            "expected Apple Logic Pro workflow launch, got {:?}",
+            sent.borrow()
+        );
     }
 }

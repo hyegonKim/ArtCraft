@@ -19,6 +19,8 @@ pub struct Args {
     /// which is refused at startup.
     pub read_roots: Vec<String>,
     pub write_roots: Vec<String>,
+    /// `--workflow <slug>` (or `--workflow=<slug>`): Craft Launcher / Creator Studio workflow (`freeform-board`).
+    pub workflow: Option<String>,
     /// `--flags` the app doesn't know, as given.
     pub unknown: Vec<String>,
 }
@@ -73,6 +75,8 @@ pub fn parse(args: &[String]) -> Args {
             roots.push(inline.or_else(|| it.next().cloned()).unwrap_or_default());
         } else if flag == "--control" {
             out.control = inline.or_else(|| it.next().cloned()).and_then(|p| p.parse().ok());
+        } else if flag == "--workflow" {
+            out.workflow = inline.or_else(|| it.next().cloned()).filter(|w| !w.trim().is_empty());
         } else if is_invite(a) {
             out.join = Some(a.clone());
         } else if let Some(path) = file_url_path(a) {

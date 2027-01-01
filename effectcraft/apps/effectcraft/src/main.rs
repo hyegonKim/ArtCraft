@@ -391,8 +391,28 @@ fn run_desktop(reporter: &crash_report::Shutdown) -> eframe::Result {
                 let _ = session.execute("file.openDemoProject", json!({}));
             }
             let media: Vec<String> = files.iter().filter(|f| !is_project_file(f)).cloned().collect();
+            let (ozml_files, after_ozml): (Vec<String>, Vec<String>) = media.into_iter().partition(|p| {
+                let low = p.to_ascii_lowercase();
+                low.ends_with(".motn") || low.ends_with(".moti") || low.ends_with(".motr") || low.ends_with(".mott")
+            });
+            for ozml_path in &ozml_files {
+                if let Err(e) = session.execute("motion.importOzml", json!({ "path": ozml_path })) {
+                    log::warn!("motion.importOzml `{ozml_path}`: {e}");
+                }
+            }
+            let (fxplug_files, after_fxplug): (Vec<String>, Vec<String>) = after_ozml.into_iter().partition(|p| {
+                let low = p.to_ascii_lowercase();
+                low.ends_with(".fxplug") || low.ends_with(".pluginkit")
+            });
+            let mut fxplug_inspection = None;
+            for fx_path in &fxplug_files {
+                match session.execute("motion.inspectFxPlug", json!({ "path": fx_path })) {
+                    Ok(v) => fxplug_inspection = Some(v),
+                    Err(e) => log::warn!("motion.inspectFxPlug `{fx_path}`: {e}"),
+                }
+            }
             let (mpacks, regular_media): (Vec<String>, Vec<String>) =
-                media.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
+                after_fxplug.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
             for pack_path in &mpacks {
                 if let Err(e) = session.execute("movavi.importPack", json!({ "path": pack_path })) {
                     log::warn!("movavi.importPack `{pack_path}`: {e}");
@@ -416,17 +436,32 @@ fn run_desktop(reporter: &crash_report::Shutdown) -> eframe::Result {
             app.set_startup_update_check(startup_update_check(control_port));
             app.set_gpu_failure_bridge(gpu_failures);
             app.ui.start_screen = show_home;
-            if !mpacks.is_empty() {
+            if let Some(info) = fxplug_inspection {
+                app.movavi_ui.last_inspection = Some(info);
+                app.movavi_ui.open = true;
+                app.movavi_ui.active_tab = 3;
+            } else if !ozml_files.is_empty() {
+                app.movavi_ui.open = true;
+                app.movavi_ui.active_tab = 3;
+            } else if !mpacks.is_empty() {
                 app.movavi_ui.open = true;
                 app.movavi_ui.active_tab = 0;
             }
             if let Some(n) = notice {
                 app.ui.status = n;
             } else if let Some(wf) = workflow.as_deref() {
-                app.ui.status = format!("Movavi Extension & Effects workflow `{wf}` active");
-                app.movavi_ui.open = true;
                 let low = wf.trim().to_ascii_lowercase();
-                app.movavi_ui.active_tab = if low.contains("plugin") { 1 } else { 0 };
+                app.movavi_ui.open = true;
+                if low.contains("motion") || low.contains("fxplug") || low.contains("ozml") {
+                    app.ui.status = format!("Apple Motion 7 & FxPlug4 workflow `{wf}` active");
+                    app.movavi_ui.active_tab = 3;
+                } else if low.contains("plugin") {
+                    app.ui.status = format!("Movavi Extension & Plug-in workflow `{wf}` active");
+                    app.movavi_ui.active_tab = 1;
+                } else {
+                    app.ui.status = format!("Movavi Extension & Effects workflow `{wf}` active");
+                    app.movavi_ui.active_tab = 0;
+                }
             }
             if let Some(r) = recovery {
                 app.offer_recovery(r);

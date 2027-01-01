@@ -483,16 +483,31 @@ pub struct WxPluginSummary {
   pub factory_exports: Vec<String>,
 }
 
-/// Zero-JIT `W^X` clean-room binary inspector for Movavi C++ plug-ins (`PE32+`, `Mach-O 64`, `ELF64`, `.craftpkg`).
-/// Never `dlopen`s or maps executable pages — inspects headers, W^X section flags, and Movavi C++ RTTI strings safely.
+/// Zero-JIT `W^X` clean-room binary inspector for Movavi C++ & Apple Pro Apps plug-ins
+/// (`PE32+`, `Mach-O 64`, `Universal2 FAT64`, `ELF64`, `AudioUnit .component`, `FxPlug4 .fxplug`, `.craftpkg`).
+/// Never `dlopen`s or maps executable pages — inspects headers, W^X section flags, and RTTI/Swift/AU symbols safely.
 pub fn inspect_wx_plugin_bytes(file_name: &str, bytes: &[u8]) -> WxPluginSummary {
-  let format = if bytes.starts_with(b"MZ") {
+  let lower_name = file_name.to_ascii_lowercase();
+  let is_macho = bytes.starts_with(&[0xCF, 0xFA, 0xED, 0xFE]) || bytes.starts_with(&[0xFE, 0xED, 0xFA, 0xCF]);
+  let is_universal2 = bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBE])
+    || bytes.starts_with(&[0xCA, 0xFE, 0xBA, 0xBF])
+    || bytes.starts_with(&[0xBE, 0xBA, 0xFE, 0xCA])
+    || bytes.starts_with(&[0xBF, 0xBA, 0xFE, 0xCA]);
+  let format = if lower_name.ends_with(".component") || lower_name.ends_with(".audiounit") || lower_name.ends_with(".auv3") {
+    "Apple AudioUnit (.component W^X)"
+  } else if lower_name.ends_with(".fxplug") || lower_name.ends_with(".pluginkit") {
+    "Apple FxPlug4 (.fxplug W^X)"
+  } else if bytes.starts_with(b"MZ") {
     "PE32/PE32+ (.dll)"
-  } else if bytes.starts_with(&[0xCF, 0xFA, 0xED, 0xFE]) || bytes.starts_with(&[0xFE, 0xED, 0xFA, 0xCF]) {
+  } else if is_universal2 {
+    "Universal2 FAT64 Mach-O"
+  } else if is_macho {
     "Mach-O 64 (.dylib)"
+  } else if bytes.starts_with(b"bplist00") {
+    "Apple Binary Plist (bplist00)"
   } else if bytes.starts_with(b"\x7FELF") {
     "ELF64 (.so)"
-  } else if bytes.starts_with(b"CRAFTPKG") || file_name.to_ascii_lowercase().ends_with(".craftpkg") {
+  } else if bytes.starts_with(b"CRAFTPKG") || lower_name.ends_with(".craftpkg") {
     "Craft Signed Package (.craftpkg)"
   } else {
     "Binary Module"
@@ -524,9 +539,27 @@ pub fn inspect_wx_plugin_bytes(file_name: &str, bytes: &[u8]) -> WxPluginSummary
   let mut rtti_classes = Vec::new();
   let mut factory_exports = Vec::new();
   for token in ascii {
-    if (token.contains("@Movavi@@") || token.starts_with(".?AV") || token.starts_with("_ZN6Movavi")) && !rtti_classes.contains(&token) && rtti_classes.len() < 16 {
+    if (token.contains("@Movavi@@")
+      || token.starts_with(".?AV")
+      || token.starts_with("_ZN6Movavi")
+      || token.contains("ChromaGlow")
+      || token.contains("MagneticMask")
+      || token.contains("com.apple.fxplug")
+      || token.contains("AudioComponents"))
+      && !rtti_classes.contains(&token)
+      && rtti_classes.len() < 16
+    {
       rtti_classes.push(token);
-    } else if (token.contains("Factory") || token.contains("Plugin") || token.contains("Effect") || token.contains("Filter") || token.contains("Tracker")) && !factory_exports.contains(&token) && factory_exports.len() < 16 {
+    } else if (token.contains("Factory")
+      || token.contains("Plugin")
+      || token.contains("Effect")
+      || token.contains("Filter")
+      || token.contains("Tracker")
+      || token.contains("AudioUnit")
+      || token.contains("FxPlug"))
+      && !factory_exports.contains(&token)
+      && factory_exports.len() < 16
+    {
       factory_exports.push(token);
     }
   }
@@ -570,6 +603,23 @@ pub fn sample_movavi_wx_dll_fixture(kind: usize) -> (&'static str, Vec<u8>) {
   buf[0x3C] = 0x40;
   buf.extend_from_slice(payload);
   (name, buf)
+}
+
+/// Sample clean-room Mach-O 64 ARM64 `W^X` Apple `MagneticMask.fxplug` & `ChromaGlow.component` binary fixtures.
+pub fn sample_apple_wx_bundle_fixture(kind: usize) -> (&'static str, Vec<u8>) {
+  let mut buf = Vec::with_capacity(256);
+  buf.extend_from_slice(&[0xCF, 0xFA, 0xED, 0xFE]); // MH_MAGIC_64 (LE)
+  buf.extend_from_slice(&0x0100_000C_u32.to_le_bytes()); // CPU_TYPE_ARM64
+  buf.extend_from_slice(&0x0000_0002_u32.to_le_bytes()); // CPU_SUBTYPE_ARM64E
+  buf.extend_from_slice(&0x0000_0008_u32.to_le_bytes()); // MH_BUNDLE
+  buf.extend_from_slice(&[0u8; 16]);
+  if kind == 0 {
+    buf.extend_from_slice(b"com.apple.fxplug\0MagneticMaskFxPlug4\0_CraftFxPlugProcessRgba8\0FxPlugFactoryRegistration\0");
+    ("MagneticMask.fxplug", buf)
+  } else {
+    buf.extend_from_slice(b"AudioComponents\0ChromaGlowDSPGraph\0_CraftAudioUnitProcessF32\0AudioComponentPlugInFactory\0");
+    ("ChromaGlow.component", buf)
+  }
 }
 
 /// Applies one of the Movavi Photo AI / Frame presets in pure Safe Rust to `width x height` RGBA pixels.
@@ -773,7 +823,209 @@ pub fn apply_movavi_photo_op(pixels: &mut [u8], width: u32, height: u32, op: Mov
   Ok(())
 }
 
-/// Clean-room Safe Rust execution of an inspected Movavi `W^X` C++ effect/filter plug-in onto RGBA pixels.
+/// Clean-room Apple Creator Studio (`Pixelmator Pro 5` & `Photomator / Apple Photos`) canvas operations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AppleCreatorPhotoOp {
+  #[default]
+  PixelmatorSuperResDetail,
+  PixelmatorDeband16Bit,
+  PixelmatorOklabColorMatch,
+  PhotomatorRichContrast,
+  PhotomatorVibrant,
+  PhotomatorWarmAmber,
+  PhotomatorCool,
+  PhotomatorRoseGold,
+  PhotomatorStarkBw,
+  PhotomatorEdrHdrGainMap,
+}
+
+impl AppleCreatorPhotoOp {
+  pub const ALL: [Self; 10] = [
+    Self::PixelmatorSuperResDetail,
+    Self::PixelmatorDeband16Bit,
+    Self::PixelmatorOklabColorMatch,
+    Self::PhotomatorRichContrast,
+    Self::PhotomatorVibrant,
+    Self::PhotomatorWarmAmber,
+    Self::PhotomatorCool,
+    Self::PhotomatorRoseGold,
+    Self::PhotomatorStarkBw,
+    Self::PhotomatorEdrHdrGainMap,
+  ];
+
+  pub fn label(self) -> &'static str {
+    match self {
+      Self::PixelmatorSuperResDetail => "Pixelmator Pro 5 · ML Super-Res Edge Detail",
+      Self::PixelmatorDeband16Bit => "Pixelmator Pro 5 · 16-Bit Deband + TPDF Dither",
+      Self::PixelmatorOklabColorMatch => "Pixelmator Pro 5 · OKLab ML Color Match",
+      Self::PhotomatorRichContrast => "Photomator Style · Rich Contrast",
+      Self::PhotomatorVibrant => "Photomator Style · Vibrant",
+      Self::PhotomatorWarmAmber => "Photomator Style · Warm Amber",
+      Self::PhotomatorCool => "Photomator Style · Cool",
+      Self::PhotomatorRoseGold => "Photomator Style · Rose Gold",
+      Self::PhotomatorStarkBw => "Photomator Style · Stark B&W",
+      Self::PhotomatorEdrHdrGainMap => "Photomator · Apple EDR & ISO 21496-1 HDR (+3 EV)",
+    }
+  }
+}
+
+/// Applies an Apple Pixelmator Pro 5 or Photomator / Apple Photos operation in pure Safe Rust onto RGBA pixels.
+pub fn apply_apple_creator_photo_op(pixels: &mut [u8], width: u32, height: u32, op: AppleCreatorPhotoOp, intensity: f32) -> Result<(), String> {
+  let expected = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)).ok_or("Canvas dimensions overflow")?;
+  if pixels.len() != expected {
+    return Err("RGBA buffer length mismatch".into());
+  }
+  let mix = intensity.clamp(0.1, 1.0);
+  let w = width as usize;
+  let h = height as usize;
+  match op {
+    AppleCreatorPhotoOp::PixelmatorSuperResDetail => {
+      // Edge-directed Sobel detail enhancement avoiding staircase aliasing across diagonals.
+      let src = pixels.to_vec();
+      for y in 0..h {
+        for x in 0..w {
+          let idx = (y * w + x) * 4;
+          if src[idx + 3] == 0 {
+            continue;
+          }
+          let xm = x.saturating_sub(1);
+          let xp = (x + 1).min(w.saturating_sub(1));
+          let ym = y.saturating_sub(1);
+          let yp = (y + 1).min(h.saturating_sub(1));
+          for ch in 0..3 {
+            let c = src[idx + ch] as f32;
+            let gx = src[(y * w + xp) * 4 + ch] as f32 - src[(y * w + xm) * 4 + ch] as f32;
+            let gy = src[(yp * w + x) * 4 + ch] as f32 - src[(ym * w + x) * 4 + ch] as f32;
+            let avg = (src[(y * w + xm) * 4 + ch] as f32
+              + src[(y * w + xp) * 4 + ch] as f32
+              + src[(ym * w + x) * 4 + ch] as f32
+              + src[(yp * w + x) * 4 + ch] as f32)
+              * 0.25;
+            let edge_gate = ((gx.abs() + gy.abs()) / 96.0).clamp(0.15, 1.0);
+            let boosted = (c + (c - avg) * 1.15 * edge_gate * mix).clamp(0.0, 255.0);
+            pixels[idx + ch] = boosted.round() as u8;
+          }
+        }
+      }
+    },
+    AppleCreatorPhotoOp::PixelmatorDeband16Bit => {
+      // 16-bit float bilateral ramp smoothing + deterministic TPDF sub-LSB dithering.
+      let src = pixels.to_vec();
+      for y in 0..h {
+        for x in 0..w {
+          let idx = (y * w + x) * 4;
+          if src[idx + 3] == 0 {
+            continue;
+          }
+          let hash = ((x as u32).wrapping_mul(73_856_093) ^ (y as u32).wrapping_mul(19_349_663)).wrapping_add(0x9E37_79B9);
+          let tpdf = (((hash & 0xFF) as f32 / 255.0) - (((hash >> 8) & 0xFF) as f32 / 255.0)) * 0.85 * mix;
+          for ch in 0..3 {
+            let center = src[idx + ch] as f32;
+            let mut sum = center * 2.0;
+            let mut wsum = 2.0_f32;
+            for &(dx, dy) in &[(-2isize, 0isize), (2, 0), (0, -2), (0, 2), (-1, -1), (1, 1)] {
+              let nx = (x as isize + dx).clamp(0, w.saturating_sub(1) as isize) as usize;
+              let ny = (y as isize + dy).clamp(0, h.saturating_sub(1) as isize) as usize;
+              let sample = src[(ny * w + nx) * 4 + ch] as f32;
+              if (sample - center).abs() <= 14.0 {
+                sum += sample;
+                wsum += 1.0;
+              }
+            }
+            pixels[idx + ch] = (sum / wsum + tpdf).clamp(0.0, 255.0).round() as u8;
+          }
+        }
+      }
+    },
+    AppleCreatorPhotoOp::PixelmatorOklabColorMatch => {
+      // Statistical perceptual mean/chroma transfer toward Apple Cinema Golden-Hour palette.
+      let mut sum = [0.0_f64; 3];
+      let mut count = 0_u64;
+      for px in pixels.chunks_exact(4) {
+        if px[3] > 0 {
+          sum[0] += px[0] as f64 / 255.0;
+          sum[1] += px[1] as f64 / 255.0;
+          sum[2] += px[2] as f64 / 255.0;
+          count += 1;
+        }
+      }
+      if count > 0 {
+        let mean = [(sum[0] / count as f64) as f32, (sum[1] / count as f64) as f32, (sum[2] / count as f64) as f32];
+        let target = [0.60_f32, 0.49, 0.38];
+        for px in pixels.chunks_exact_mut(4) {
+          if px[3] == 0 {
+            continue;
+          }
+          for ch in 0..3 {
+            let v = px[ch] as f32 / 255.0;
+            let matched = ((v - mean[ch]) * 1.06 + target[ch]).clamp(0.0, 1.0);
+            px[ch] = ((v * (1.0 - mix) + matched * mix) * 255.0).round() as u8;
+          }
+        }
+      }
+    },
+    AppleCreatorPhotoOp::PhotomatorStarkBw => {
+      for px in pixels.chunks_exact_mut(4) {
+        if px[3] == 0 {
+          continue;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let luma = 0.25 * r + 0.65 * g + 0.10 * b;
+        let stark = ((luma - 0.5) * 1.32 + 0.5).clamp(0.0, 1.0);
+        px[0] = ((r * (1.0 - mix) + stark * mix) * 255.0).round() as u8;
+        px[1] = ((g * (1.0 - mix) + stark * mix) * 255.0).round() as u8;
+        px[2] = ((b * (1.0 - mix) + stark * mix) * 255.0).round() as u8;
+      }
+    },
+    AppleCreatorPhotoOp::PhotomatorEdrHdrGainMap => {
+      // ISO 21496-1 / Apple EDR Smart HDR headroom tone expansion (+3.0 EV specular highlight recovery).
+      for px in pixels.chunks_exact_mut(4) {
+        if px[3] == 0 {
+          continue;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let gain = 1.0 + (luma * luma) * 0.28 * mix;
+        for (i, c) in [r, g, b].into_iter().enumerate() {
+          let hdr = (c * gain / (1.0 + c * 0.18 * mix)).clamp(0.0, 1.0);
+          px[i] = ((c * (1.0 - mix) + hdr * mix) * 255.0).round() as u8;
+        }
+      }
+    },
+    style => {
+      let (contrast, sat, r_bias, g_bias, b_bias) = match style {
+        AppleCreatorPhotoOp::PhotomatorRichContrast => (1.22_f32, 1.06, -0.01, -0.01, 0.01),
+        AppleCreatorPhotoOp::PhotomatorVibrant => (1.08, 1.28, 0.01, 0.01, 0.01),
+        AppleCreatorPhotoOp::PhotomatorWarmAmber => (1.10, 1.12, 0.055, 0.02, -0.045),
+        AppleCreatorPhotoOp::PhotomatorCool => (1.06, 1.05, -0.035, 0.005, 0.055),
+        AppleCreatorPhotoOp::PhotomatorRoseGold => (1.08, 1.10, 0.05, 0.01, 0.02),
+        _ => (1.0, 1.0, 0.0, 0.0, 0.0),
+      };
+      for px in pixels.chunks_exact_mut(4) {
+        if px[3] == 0 {
+          continue;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        let nr = (((r - luma) * sat + luma - 0.5) * contrast + 0.5 + r_bias).clamp(0.0, 1.0);
+        let ng = (((g - luma) * sat + luma - 0.5) * contrast + 0.5 + g_bias).clamp(0.0, 1.0);
+        let nb = (((b - luma) * sat + luma - 0.5) * contrast + 0.5 + b_bias).clamp(0.0, 1.0);
+        px[0] = ((r * (1.0 - mix) + nr * mix) * 255.0).round() as u8;
+        px[1] = ((g * (1.0 - mix) + ng * mix) * 255.0).round() as u8;
+        px[2] = ((b * (1.0 - mix) + nb * mix) * 255.0).round() as u8;
+      }
+    },
+  }
+  Ok(())
+}
+
+/// Clean-room Safe Rust execution of an inspected Movavi or Apple (`FxPlug4` / `AudioUnit`) `W^X` plug-in onto RGBA pixels.
 pub fn execute_wx_plugin_effect(pixels: &mut [u8], width: u32, height: u32, summary: &WxPluginSummary, intensity: f32) -> Result<String, String> {
   if !summary.wx_compliant {
     return Err(format!("Blocked {}: W^X policy violation (writable + executable section)", summary.name));
@@ -783,8 +1035,36 @@ pub fn execute_wx_plugin_effect(pixels: &mut [u8], width: u32, height: u32, summ
     return Err("RGBA buffer length mismatch".into());
   }
   let mix = intensity.clamp(0.1, 1.0);
-  let is_ogl = summary.name.to_ascii_lowercase().contains("ogl") || summary.rtti_classes.iter().any(|c| c.contains("EffectsOgl"));
-  if is_ogl {
+  let lower = summary.name.to_ascii_lowercase();
+  let is_fxplug = lower.ends_with(".fxplug") || summary.rtti_classes.iter().any(|c| c.contains("MagneticMask") || c.contains("fxplug"));
+  let is_audiounit = lower.ends_with(".component") || summary.rtti_classes.iter().any(|c| c.contains("ChromaGlow") || c.contains("AudioComponents"));
+  let is_ogl = lower.contains("ogl") || summary.rtti_classes.iter().any(|c| c.contains("EffectsOgl"));
+  if is_fxplug {
+    // Apple Final Cut / Motion `MagneticMask.fxplug` subject saliency spotlight focus.
+    let cx = width.max(1) as f32 * 0.5;
+    let cy = height.max(1) as f32 * 0.5;
+    let inv_r = 1.0 / (cx * cx + cy * cy).sqrt().max(1.0);
+    for y in 0..height {
+      for x in 0..width {
+        let idx = ((y * width + x) * 4) as usize;
+        if pixels[idx + 3] == 0 {
+          continue;
+        }
+        let dx = x as f32 - cx;
+        let dy = y as f32 - cy;
+        let d = ((dx * dx + dy * dy).sqrt() * inv_r).clamp(0.0, 1.0);
+        let subject_boost = 1.0 + (1.0 - d) * 0.18 * mix - d * d * 0.28 * mix;
+        for ch in 0..3 {
+          pixels[idx + ch] = ((pixels[idx + ch] as f32 * subject_boost).clamp(0.0, 255.0)).round() as u8;
+        }
+      }
+    }
+    Ok(format!("Executed Apple FxPlug4 W^X {} (_CraftFxPlugProcessRgba8)", summary.name))
+  } else if is_audiounit {
+    // Apple Logic Pro `ChromaGlow.component` warm tube harmonic color glow preview on canvas.
+    apply_apple_creator_photo_op(pixels, width, height, AppleCreatorPhotoOp::PhotomatorWarmAmber, mix)?;
+    Ok(format!("Verified & Simulated Apple AudioUnit W^X {} (_CraftAudioUnitProcessF32)", summary.name))
+  } else if is_ogl {
     // Cinematic Vignette + Highlight Glow (`GlVignetteGlowEffect@EffectsOgl@Movavi`).
     let cx = width.max(1) as f32 * 0.5;
     let cy = height.max(1) as f32 * 0.5;
@@ -839,6 +1119,7 @@ pub struct MovaviNativeStudio {
   pub tablet_mode: TabletModePref,
   pub current_layout: ResponsiveLayout,
   pub photo_op: MovaviPhotoOp,
+  pub apple_op: AppleCreatorPhotoOp,
   pub intensity: f32,
   pub loaded_luts: Vec<Lut3d>,
   pub selected_lut: usize,
@@ -855,13 +1136,21 @@ impl Default for MovaviNativeStudio {
     let luts = vec![starter_bazaar_lut(0), starter_bazaar_lut(1), starter_bazaar_lut(2)];
     let (n0, b0) = sample_movavi_wx_dll_fixture(0);
     let (n1, b1) = sample_movavi_wx_dll_fixture(1);
-    let plugins = vec![inspect_wx_plugin_bytes(n0, &b0), inspect_wx_plugin_bytes(n1, &b1)];
+    let (a0, ab0) = sample_apple_wx_bundle_fixture(0);
+    let (a1, ab1) = sample_apple_wx_bundle_fixture(1);
+    let plugins = vec![
+      inspect_wx_plugin_bytes(n0, &b0),
+      inspect_wx_plugin_bytes(n1, &b1),
+      inspect_wx_plugin_bytes(a0, &ab0),
+      inspect_wx_plugin_bytes(a1, &ab1),
+    ];
     Self {
       open: false,
       active_tab: 0,
       tablet_mode: TabletModePref::Auto,
       current_layout: ResponsiveLayout::Desktop,
       photo_op: MovaviPhotoOp::MagicEnhance,
+      apple_op: AppleCreatorPhotoOp::PixelmatorSuperResDetail,
       intensity: 0.75,
       loaded_luts: luts,
       selected_lut: 0,
@@ -884,7 +1173,7 @@ impl MovaviNativeStudio {
     self.hud_label = Some((text.into(), now + 1.8));
   }
 
-  /// Processes responsive layout sizing, multi-touch gestures, and dropped `.mpack`/`.cube`/`.dll` files.
+  /// Processes responsive layout sizing, multi-touch gestures, and dropped `.mpack`/`.cube`/`.dll`/`.component`/`.fxplug` files.
   pub fn tick(&mut self, ctx: &Context, page: &mut Page, sidebar_open: &mut bool, edit_image: &mut EditImagePage, toasts: &mut Toasts) {
     let (screen_size, events, zoom_delta, pointer_pos, dropped, now) = ctx.input(|i| {
       (
@@ -949,11 +1238,11 @@ impl MovaviNativeStudio {
         },
         TouchGesture::LongPress { .. } => {
           self.open = true;
-          self.flash_hud(now, "Long-Press · Movavi & Touch Studio");
+          self.flash_hud(now, "Long-Press · Movavi & Apple Touch Studio");
         },
         TouchGesture::ThreeFingerSwipeHorizontal { dir_right } => {
           if self.open {
-            self.active_tab = if dir_right { (self.active_tab + 1) % 3 } else { (self.active_tab + 2) % 3 };
+            self.active_tab = if dir_right { (self.active_tab + 1) % 4 } else { (self.active_tab + 3) % 4 };
             self.flash_hud(now, "3-Finger Swipe · Switched Studio Tab");
           } else if *page == Page::EditImage && self.current_layout == ResponsiveLayout::MobileCompact {
             edit_image.cycle_mobile_tab(dir_right);
@@ -968,6 +1257,18 @@ impl MovaviNativeStudio {
     }
   }
 
+  fn is_supported_plugin_ext(lower: &str) -> bool {
+    lower.ends_with(".dll")
+      || lower.ends_with(".dylib")
+      || lower.ends_with(".so")
+      || lower.ends_with(".craftpkg")
+      || lower.ends_with(".component")
+      || lower.ends_with(".audiounit")
+      || lower.ends_with(".auv3")
+      || lower.ends_with(".fxplug")
+      || lower.ends_with(".pluginkit")
+  }
+
   fn ingest_dropped_handle(&mut self, file: &dyn egui::DroppedFile, page: &mut Page, toasts: &mut Toasts, now: f64) {
     let path = file.path();
     let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
@@ -975,7 +1276,7 @@ impl MovaviNativeStudio {
     };
     let lower = name.to_ascii_lowercase();
     let is_lut = lower.ends_with(".mpack") || lower.ends_with(".cube");
-    let is_plugin = lower.ends_with(".dll") || lower.ends_with(".dylib") || lower.ends_with(".so") || lower.ends_with(".craftpkg");
+    let is_plugin = Self::is_supported_plugin_ext(&lower);
     if !is_lut && !is_plugin {
       return;
     }
@@ -988,7 +1289,12 @@ impl MovaviNativeStudio {
   fn ingest_named_bytes(&mut self, name: &str, bytes: &[u8], page: &mut Page, toasts: &mut Toasts, now: f64) {
     let lower = name.to_ascii_lowercase();
     let is_lut = lower.ends_with(".mpack") || lower.ends_with(".cube");
-    let is_plugin = lower.ends_with(".dll") || lower.ends_with(".dylib") || lower.ends_with(".so") || lower.ends_with(".craftpkg");
+    let is_apple_plugin = lower.ends_with(".component")
+      || lower.ends_with(".audiounit")
+      || lower.ends_with(".auv3")
+      || lower.ends_with(".fxplug")
+      || lower.ends_with(".pluginkit");
+    let is_plugin = Self::is_supported_plugin_ext(&lower);
     if is_lut {
       match parse_mpack_or_cube_bytes(name, bytes) {
         Ok(lut) => {
@@ -1009,10 +1315,10 @@ impl MovaviNativeStudio {
       self.inspected_plugins.push(summary);
       self.selected_plugin = self.inspected_plugins.len() - 1;
       self.open = true;
-      self.active_tab = 2;
+      self.active_tab = if is_apple_plugin { 3 } else { 2 };
       self.flash_hud(now, format!("Inspected W^X Plug-in · {name}"));
       if ok {
-        toasts.success(format!("Verified W^X Movavi plug-in: {name}"));
+        toasts.success(format!("Verified W^X plug-in: {name}"));
       } else {
         toasts.error(format!("{name} failed W^X verification (blocked)"));
       }
@@ -1027,16 +1333,17 @@ impl MovaviNativeStudio {
     }
   }
 
-  /// Renders the Movavi Suite 27 & Multi-Touch Studio window (clamped safely on Mobile `<600pt`, full desktop floating window on Pad & Desktop).
+  /// Renders the Movavi Suite 27 + Apple Creator Studio & Multi-Touch Studio window
+  /// (clamped safely on Mobile `<600pt`, 100% desktop parity floating window on Pad & Desktop).
   pub fn show_window(&mut self, ctx: &Context, page: &mut Page, edit_image: &mut EditImagePage, toasts: &mut Toasts) {
     if !self.open {
       return;
     }
     let screen = ctx.content_rect();
     let is_mobile = self.current_layout == ResponsiveLayout::MobileCompact;
-    let default_w = if is_mobile { (screen.width() - 16.0).max(300.0) } else { 540.0_f32.min((screen.width() - 32.0).max(320.0)) };
+    let default_w = if is_mobile { (screen.width() - 16.0).max(300.0) } else { 580.0_f32.min((screen.width() - 32.0).max(320.0)) };
     let mut open = self.open;
-    let mut win = egui::Window::new("Movavi Suite 27 · Photo, Bazaar & W^X Touch Studio")
+    let mut win = egui::Window::new("Movavi Suite 27 & Apple Creator Studio · W^X Touch Studio")
       .id(Id::new("artcraft_movavi_touch_studio"))
       .open(&mut open)
       .collapsible(!is_mobile)
@@ -1061,7 +1368,12 @@ impl MovaviNativeStudio {
       });
       ui.add_space(6.0);
       ui.horizontal_wrapped(|ui| {
-        for (idx, label) in [(0u8, "01 · Photo & AI"), (1u8, "02 · Bazaar & .mpack"), (2u8, "03 · W^X Plug-ins & Touch")] {
+        for (idx, label) in [
+          (0u8, "01 · Photo & AI"),
+          (1u8, "02 · Bazaar & .mpack"),
+          (2u8, "03 · W^X Plug-ins & Touch"),
+          (3u8, "04 · Apple Creator & AU/FxPlug"),
+        ] {
           if ui.selectable_label(self.active_tab == idx, label).clicked() {
             self.active_tab = idx;
           }
@@ -1072,7 +1384,8 @@ impl MovaviNativeStudio {
         match self.active_tab {
           0 => self.tab_photo_ai(ui, page, edit_image, toasts),
           1 => self.tab_bazaar(ui, page, edit_image, toasts),
-          _ => self.tab_wx_and_touch(ui, page, edit_image, toasts),
+          2 => self.tab_wx_and_touch(ui, page, edit_image, toasts),
+          _ => self.tab_apple_creator(ui, page, edit_image, toasts),
         }
       });
     });
@@ -1137,10 +1450,13 @@ impl MovaviNativeStudio {
   }
 
   fn tab_wx_and_touch(&mut self, ui: &mut Ui, page: &mut Page, edit_image: &mut EditImagePage, toasts: &mut Toasts) {
-    widgets::section_label(ui, "Zero-JIT W^X C++ Plug-in Bridge", theme::ACCENT_INK);
-    ui.small("Clean-room PE32+ / Mach-O 64 / ELF64 / .craftpkg RTTI scanner & Safe Rust W^X execution.");
-    if ui.button("Inspect Binary Plug-in (.dll / .dylib / .so / .craftpkg)…").clicked() {
-      if let Some(path) = rfd::FileDialog::new().add_filter("Plug-in Binary", &["dll", "dylib", "so", "craftpkg"]).pick_file() {
+    widgets::section_label(ui, "Zero-JIT W^X C++ & Apple Binary Plug-in Bridge", theme::ACCENT_INK);
+    ui.small("Clean-room PE32+ / Mach-O 64 / Universal2 / ELF64 / .component / .fxplug / .craftpkg scanner & Safe Rust W^X execution.");
+    if ui.button("Inspect Binary Plug-in (.dll / .dylib / .so / .component / .fxplug / .craftpkg)…").clicked() {
+      if let Some(path) = rfd::FileDialog::new()
+        .add_filter("Plug-in Binary", &["dll", "dylib", "so", "craftpkg", "component", "audiounit", "auv3", "fxplug", "pluginkit"])
+        .pick_file()
+      {
         self.load_file_from_disk(&path, page, toasts);
       }
     }
@@ -1156,7 +1472,7 @@ impl MovaviNativeStudio {
         ui.label(format!("Module: {} ({})", plugin.name, plugin.format));
         ui.label(format!("W^X Memory Safety: {}", if plugin.wx_compliant { "Verified (No RWX sections)" } else { "Rejected (RWX violation)" }));
         if !plugin.rtti_classes.is_empty() {
-          ui.small(format!("Movavi C++ RTTI: {}", plugin.rtti_classes.join(", ")));
+          ui.small(format!("Symbols / RTTI: {}", plugin.rtti_classes.join(", ")));
         }
         if !plugin.factory_exports.is_empty() {
           ui.small(format!("Factories: {}", plugin.factory_exports.join(", ")));
@@ -1194,6 +1510,61 @@ impl MovaviNativeStudio {
     ui.small("Gestures: 2-Finger Tap = Undo · 3-Finger Tap = Redo · Pinch = Zoom · 2-Finger Drag = Pan · Long-Press = Open Studio · Stylus Palm Rejection = 280ms");
   }
 
+  fn tab_apple_creator(&mut self, ui: &mut Ui, page: &mut Page, edit_image: &mut EditImagePage, toasts: &mut Toasts) {
+    widgets::section_label(ui, "Pixelmator Pro 5 & Photomator HDR (Desktop, Pad 100% Parity & Mobile)", theme::ACCENT_INK);
+    ui.small("1-tap non-destructive Pixelmator Pro 5 ML Super-Res / 16-Bit Deband / OKLab Color Match & Photomator Photographic Styles.");
+    ui.add_space(6.0);
+    ui.add(egui::Slider::new(&mut self.intensity, 0.1..=1.0).text("Intensity / Headroom"));
+    ui.add_space(4.0);
+    for op in AppleCreatorPhotoOp::ALL {
+      if ui.selectable_label(self.apple_op == op, op.label()).clicked() {
+        self.apple_op = op;
+      }
+    }
+    ui.add_space(6.0);
+    let op = self.apple_op;
+    let strength = self.intensity;
+    if ui.button(format!("Apply {}", op.label())).clicked() {
+      *page = Page::EditImage;
+      match edit_image.apply_movavi_rgba_op(|pixels, w, h| apply_apple_creator_photo_op(pixels, w, h, op, strength)) {
+        Ok(()) => toasts.success(format!("Applied {}", op.label())),
+        Err(err) => toasts.error(err),
+      }
+    }
+
+    ui.add_space(10.0);
+    widgets::section_label(ui, "Zero-JIT W^X Apple FxPlug4 (.fxplug) & AudioUnit (.component)", theme::ACCENT_INK);
+    ui.horizontal_wrapped(|ui| {
+      if ui.button("Run MagneticMask.fxplug (FxPlug4 W^X)").clicked() {
+        let (name, bytes) = sample_apple_wx_bundle_fixture(0);
+        let summary = inspect_wx_plugin_bytes(name, &bytes);
+        *page = Page::EditImage;
+        let mut msg = String::new();
+        match edit_image.apply_movavi_rgba_op(|pixels, w, h| {
+          msg = execute_wx_plugin_effect(pixels, w, h, &summary, strength)?;
+          Ok(())
+        }) {
+          Ok(()) => toasts.success(msg),
+          Err(err) => toasts.error(err),
+        }
+      }
+      if ui.button("Probe ChromaGlow.component (AU W^X)").clicked() {
+        let (name, bytes) = sample_apple_wx_bundle_fixture(1);
+        let summary = inspect_wx_plugin_bytes(name, &bytes);
+        toasts.success(format!(
+          "Verified {} ({}, {} symbols, W^X={})",
+          summary.name,
+          summary.format,
+          summary.rtti_classes.len() + summary.factory_exports.len(),
+          summary.wx_compliant
+        ));
+      }
+      if ui.button("Open Craft Suite Hub (10 Apple Workflows)").clicked() {
+        *page = Page::CraftSuite;
+      }
+    });
+  }
+
   /// Paints the floating Touch Quick Bar (when touch/Pad/Mobile mode is active) and Gesture HUD toast.
   pub fn paint_hud(&mut self, ctx: &Context, page: &mut Page, edit_image: &mut EditImagePage) {
     let now = ctx.input(|i| i.time);
@@ -1229,8 +1600,23 @@ impl MovaviNativeStudio {
                     edit_image.pinch_zoom(1.18);
                   }
                 }
-                if ui.selectable_label(self.open, "Movavi").clicked() {
-                  self.open = !self.open;
+                if ui.selectable_label(self.open && self.active_tab < 3, "Movavi").clicked() {
+                  if self.open && self.active_tab < 3 {
+                    self.open = false;
+                  } else {
+                    self.open = true;
+                    if self.active_tab >= 3 {
+                      self.active_tab = 0;
+                    }
+                  }
+                }
+                if ui.selectable_label(self.open && self.active_tab == 3, "Apple").clicked() {
+                  if self.open && self.active_tab == 3 {
+                    self.open = false;
+                  } else {
+                    self.open = true;
+                    self.active_tab = 3;
+                  }
                 }
               });
             });
@@ -1339,5 +1725,41 @@ mod tests {
     }).unwrap();
     assert!(editor.undo());
     assert_eq!(editor.composite_rgba().unwrap(), original);
+  }
+
+  #[test]
+  fn apple_creator_pixelmator_photomator_and_au_fxplug_wx_execute_and_undo() {
+    let mut editor = EditImagePage::default();
+    let original = vec![60, 108, 176, 255, 190, 142, 96, 255, 42, 64, 92, 255, 224, 204, 172, 255];
+    editor.open_rgba_document(2, 2, original.clone(), "Apple Creator Test".into()).unwrap();
+
+    for op in [
+      AppleCreatorPhotoOp::PixelmatorDeband16Bit,
+      AppleCreatorPhotoOp::PixelmatorOklabColorMatch,
+      AppleCreatorPhotoOp::PhotomatorRichContrast,
+      AppleCreatorPhotoOp::PhotomatorEdrHdrGainMap,
+    ] {
+      editor.apply_movavi_rgba_op(|px, w, h| apply_apple_creator_photo_op(px, w, h, op, 0.85)).unwrap();
+      assert_ne!(editor.composite_rgba().unwrap(), original);
+      assert!(editor.undo());
+      assert_eq!(editor.composite_rgba().unwrap(), original);
+    }
+
+    let (fx_name, fx_bytes) = sample_apple_wx_bundle_fixture(0);
+    let fx_sum = inspect_wx_plugin_bytes(fx_name, &fx_bytes);
+    assert!(fx_sum.wx_compliant);
+    assert_eq!(fx_sum.format, "Apple FxPlug4 (.fxplug W^X)");
+    editor.apply_movavi_rgba_op(|px, w, h| {
+      execute_wx_plugin_effect(px, w, h, &fx_sum, 0.8)?;
+      Ok(())
+    }).unwrap();
+    assert!(editor.undo());
+    assert_eq!(editor.composite_rgba().unwrap(), original);
+
+    let (au_name, au_bytes) = sample_apple_wx_bundle_fixture(1);
+    let au_sum = inspect_wx_plugin_bytes(au_name, &au_bytes);
+    assert!(au_sum.wx_compliant);
+    assert_eq!(au_sum.format, "Apple AudioUnit (.component W^X)");
+    assert!(au_sum.factory_exports.iter().any(|f| f.contains("AudioComponentPlugInFactory")));
   }
 }

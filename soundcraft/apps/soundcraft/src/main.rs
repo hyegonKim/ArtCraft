@@ -268,17 +268,40 @@ fn main() -> eframe::Result {
                 app = app.with_control(rx);
             }
             for f in &files {
-                if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("mpack")) {
-                    if let Err(e) = app.run("audio.importMovaviPack", serde_json::json!({ "path": f.to_string_lossy() })) {
-                        log::warn!("failed to import Movavi audio pack `{}`: {e}", f.display());
+                let ext_low = f.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                match ext_low.as_str() {
+                    "mpack" => {
+                        if let Err(e) = app.run("audio.importMovaviPack", serde_json::json!({ "path": f.to_string_lossy() })) {
+                            log::warn!("failed to import Movavi audio pack `{}`: {e}", f.display());
+                        }
                     }
-                } else {
-                    dialogs::open_path(&mut app, f);
+                    "logicx" | "band" | "concert" => {
+                        if let Err(e) = app.run("logic.importProject", serde_json::json!({ "path": f.to_string_lossy() })) {
+                            log::warn!("failed to import Apple Logic/GarageBand/MainStage bundle `{}`: {e}", f.display());
+                        } else {
+                            app.ui.show_movavi_studio = true;
+                            app.ui.movavi_studio_tab = 5;
+                        }
+                    }
+                    "caf" => {
+                        if let Err(e) = app.run("logic.inspectAppleLoop", serde_json::json!({ "path": f.to_string_lossy(), "placeOnTrack": true })) {
+                            log::warn!("failed to import Apple Loop CAF `{}`: {e}", f.display());
+                        }
+                    }
+                    "component" | "audiounit" | "auv3" => {
+                        if let Err(e) = app.run("logic.inspectAudioUnit", serde_json::json!({ "path": f.to_string_lossy() })) {
+                            log::warn!("failed to inspect Apple AudioUnit `{}`: {e}", f.display());
+                        } else {
+                            app.ui.show_movavi_studio = true;
+                            app.ui.movavi_studio_tab = 5;
+                        }
+                    }
+                    _ => dialogs::open_path(&mut app, f),
                 }
             }
             if let Some(slug) = workflow.as_deref() {
                 match slug {
-                    "movavi-denoise" => {
+                    "movavi-denoise" | "audio-converter" => {
                         app.ui.show_movavi_studio = true;
                         app.ui.movavi_studio_tab = 0;
                     }
@@ -289,6 +312,10 @@ fn main() -> eframe::Result {
                     "inspect-extensions" | "movavi-mpack" | "beat-sync" => {
                         app.ui.show_movavi_studio = true;
                         app.ui.movavi_studio_tab = 2;
+                    }
+                    "logic-pro" | "mainstage-concert" | "apple-audiounit" => {
+                        app.ui.show_movavi_studio = true;
+                        app.ui.movavi_studio_tab = 5;
                     }
                     _ => log::warn!("unknown SoundCraft workflow `{slug}`"),
                 }

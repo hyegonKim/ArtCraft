@@ -203,7 +203,8 @@ fn main() -> eframe::Result {
     // A file that won't open is said in the window too: it may have been double-clicked.
     let mut failed_open = None;
     for f in &args.files {
-        if let Err(e) = session.execute("file.open", &json!({"path": f})) {
+        let cmd = if f.to_ascii_lowercase().ends_with(".freeform") { "freeform.importBoard" } else { "file.open" };
+        if let Err(e) = session.execute(cmd, &json!({"path": f})) {
             log::error!("{f}: {e}");
             let name = std::path::Path::new(f).file_name().map_or_else(|| f.into(), |n| n.to_string_lossy());
             failed_open = Some(format!("{name}: {e}"));
@@ -233,7 +234,13 @@ fn main() -> eframe::Result {
     session.live.links = figcraft_collab_net::links::system();
     session.invite_links_startup();
     let first_run = svc.prefs.is_none() && args.join.is_none();
-    if session.docs.is_empty() && opens_new_file(first_run, session.prefs.start_on_home, port.is_some()) {
+    let is_board_workflow = args
+        .workflow
+        .as_deref()
+        .is_some_and(|w| w.to_ascii_lowercase().contains("freeform") || w.to_ascii_lowercase().contains("board"));
+    if session.docs.is_empty() && is_board_workflow {
+        let _ = session.execute("file.newBoard", &json!({}));
+    } else if session.docs.is_empty() && opens_new_file(first_run, session.prefs.start_on_home, port.is_some()) {
         let _ = session.execute("file.new", &json!({}));
     }
     // The interface language from the first frame on, and for the message when the window can't

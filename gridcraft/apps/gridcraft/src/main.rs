@@ -174,8 +174,9 @@ fn services() -> Services {
         })),
         pick_open: Some(Box::new(|| {
             rfd::FileDialog::new()
-                .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "csv", "tsv", "txt", "slk", "json"])
+                .add_filter("Spreadsheets", &["xlsx", "xlsm", "xls", "xlsb", "ods", "numbers", "csv", "tsv", "txt", "slk", "json"])
                 .add_filter("Excel Workbook", &["xlsx", "xlsm"])
+                .add_filter("Apple Numbers (.numbers)", &["numbers"])
                 .add_filter("Excel 97-2003 Workbook (import)", &["xls"])
                 .add_filter("Excel Binary Workbook (data import)", &["xlsb"])
                 .add_filter("OpenDocument Spreadsheet (data import)", &["ods"])
@@ -280,9 +281,14 @@ fn main() -> eframe::Result<()> {
         println!("GridCraft {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("Usage: gridcraft [--control PORT] [--control-token TOKEN] [--sample NAME] [--workflow SLUG] [FILE...]");
+        return Ok(());
+    }
     let mut control_port: Option<u16> = std::env::var("GRIDCRAFT_CONTROL_PORT").ok().and_then(|p| p.parse().ok());
     let mut control_token: Option<String> = std::env::var("GRIDCRAFT_CONTROL_TOKEN").ok();
     let mut sample: Option<String> = None;
+    let mut workflow: Option<String> = None;
     let mut files: Vec<String> = Vec::new();
     let mut i = 0;
     while i < args.len() {
@@ -299,10 +305,23 @@ fn main() -> eframe::Result<()> {
                 i += 1;
                 sample = Some(args.get(i).cloned().unwrap_or_else(|| "sales".into()));
             }
+            "--workflow" => {
+                i += 1;
+                workflow = args.get(i).cloned().filter(|w| !w.trim().is_empty());
+            }
+            a if a.starts_with("--workflow=") => {
+                workflow = a.strip_prefix("--workflow=").map(str::to_string).filter(|w| !w.trim().is_empty());
+            }
             a if a.starts_with("-psn_") => {}
             a => files.push(a.to_string()),
         }
         i += 1;
+    }
+    let is_numbers_wf = workflow
+        .as_deref()
+        .is_some_and(|w| w.eq_ignore_ascii_case("numbers-categories") || w.to_ascii_lowercase().contains("numbers"));
+    if is_numbers_wf && sample.is_none() && files.is_empty() {
+        sample = Some("sales".into());
     }
     // The log file lives in the settings folder, next to the preferences; opened after the
     // arguments, so `--version` leaves no file behind. Records logged until now are written to it
@@ -338,7 +357,21 @@ fn main() -> eframe::Result<()> {
     // opens them: a password-protected one asks for its password, and errors are shown, not
     // only logged. Each replaces the untouched blank Book1, as a file opened from Finder does.
     for f in &files {
-        app.open_path(f);
+        if f.to_ascii_lowercase().ends_with(".numbers") {
+            if let Err(e) = app.session.execute("numbers.importBundle", json!({ "path": f })) {
+                log::warn!("{f}: {e}");
+            }
+            app.after_engine();
+        } else {
+            app.open_path(f);
+        }
+    }
+    if is_numbers_wf {
+        let _ = app.session.execute(
+            "numbers.summarizeCategories",
+            json!({ "categoryColumn": "A", "valueColumn": "B", "header": true, "writeSummarySheet": true }),
+        );
+        app.after_engine();
     }
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("GridCraft")

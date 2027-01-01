@@ -426,8 +426,10 @@ fn main() -> eframe::Result {
                     p.pending_import = files;
                     app.library_problem = Some(p);
                 } else if !files.is_empty() {
+                    let (aae_files, after_aae): (Vec<String>, Vec<String>) =
+                        files.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".aae"));
                     let (mpacks, photo_files): (Vec<String>, Vec<String>) =
-                        files.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
+                        after_aae.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
                     if !mpacks.is_empty() {
                         let _ = app.session.execute("profile.import", &serde_json::json!({ "paths": mpacks }));
                         let _ = app.session.execute("preset.import", &serde_json::json!({ "paths": mpacks }));
@@ -442,6 +444,14 @@ fn main() -> eframe::Result {
                             log::warn!("import at launch: {e}");
                         }
                         app.ui.view = lightcraft_ui_egui::state::ViewMode::PhotoGrid;
+                    }
+                    for aae_path in &aae_files {
+                        if let Err(e) = app.session.execute("apple.importAae", &serde_json::json!({ "path": aae_path })) {
+                            log::warn!("apple.importAae `{aae_path}`: {e}");
+                        }
+                        app.movavi.pack_or_plugin_path.clone_from(aae_path);
+                        app.movavi.studio_open = true;
+                        app.movavi.studio_tab = 3;
                     }
                 }
                 if let Some(slug) = workflow.as_deref() {
@@ -466,6 +476,15 @@ fn main() -> eframe::Result {
                         "bazaar" | "effects-store" => {
                             app.movavi.studio_open = true;
                             app.movavi.studio_tab = 2;
+                        }
+                        "photomator-hdr" | "photomator" | "photographic-styles" | "apple-photos" => {
+                            let _ = app.session.execute(
+                                "apple.computeHdrGainMap",
+                                &serde_json::json!({ "headroomStops": 3.0, "enableHdrDevelop": true }),
+                            );
+                            app.movavi.studio_open = true;
+                            app.movavi.studio_tab = 3;
+                            app.movavi.last_summary = "Apple Photomator & Photos: EDR HDR Gain Map, 9 Photographic Styles & .aae ready".into();
                         }
                         _ => {}
                     }

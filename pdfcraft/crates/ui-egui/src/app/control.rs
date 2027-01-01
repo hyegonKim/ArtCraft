@@ -441,6 +441,7 @@ impl PdfCraftApp {
                     "pdfchef-convert" => (Mode::Convert, Some(2)),
                     "convert" => (Mode::Convert, None),
                     "pdfchef-present" | "inspect-extensions" => (Mode::Read, Some(3)),
+                    "preview-quartz" | "preview-redact" | "macos-preview" => (Mode::Edit, Some(4)),
                     "pdfchef-read" | "read" => (Mode::Read, None),
                     "all" => (Mode::AllTools, None),
                     other => return Err(format!("unknown workflow {other}")),

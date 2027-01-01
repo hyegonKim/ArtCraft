@@ -75,7 +75,7 @@ pub fn tick_tablet_gestures(app: &mut EffectcraftApp, ctx: &egui::Context) {
             }
             TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
                 if app.movavi_ui.open {
-                    cycle_tab(&mut app.movavi_ui.active_tab, 3, dir);
+                    cycle_tab(&mut app.movavi_ui.active_tab, 4, dir);
                 } else {
                     let cmd = match dir {
                         SwipeDirection::Right => "time.stepBack",
@@ -88,7 +88,8 @@ pub fn tick_tablet_gestures(app: &mut EffectcraftApp, ctx: &egui::Context) {
     }
 }
 
-/// Intercepts in-memory Mobile/Pad/Web (`wasm32`, iPadOS, iOS, Android SAF) `.mpack` and
+/// Intercepts in-memory Mobile/Pad/Web (`wasm32`, iPadOS, iOS, Android SAF) `.mpack`,
+/// Apple Motion OZML (`.motn`/`.moti`/`.motr`/`.mott`), Apple `FxPlug4` (`.fxplug`), and
 /// `.craftpkg`/`.dll`/`.dylib`/`.so`/`.aex`/`.prm`/`.ofx`/`.frei0r`/`.wasm` drops that carry bytes
 /// without a host filesystem path.
 pub fn claim_mobile_dropped_files(app: &mut EffectcraftApp, ctx: &egui::Context) {
@@ -99,6 +100,11 @@ pub fn claim_mobile_dropped_files(app: &mut EffectcraftApp, ctx: &egui::Context)
             let name = f.path().file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
             let lower = if name.is_empty() { f.path().to_string_lossy().to_ascii_lowercase() } else { name.to_ascii_lowercase() };
             let is_movavi_or_plugin = lower.ends_with(".mpack")
+                || lower.ends_with(".motn")
+                || lower.ends_with(".moti")
+                || lower.ends_with(".motr")
+                || lower.ends_with(".mott")
+                || lower.ends_with(".fxplug")
                 || lower.ends_with(".craftpkg")
                 || lower.ends_with(".dll")
                 || lower.ends_with(".dylib")
@@ -144,6 +150,32 @@ pub fn ingest_mobile_bytes(app: &mut EffectcraftApp, file_name: &str, bytes: &[u
             }
             Err(e) => app.movavi_ui.status = e.to_string(),
         }
+    } else if lower.ends_with(".motn") || lower.ends_with(".moti") || lower.ends_with(".motr") || lower.ends_with(".mott") {
+        match app.session.execute("motion.importOzml", json!({ "base64": b64, "fileName": file_name })) {
+            Ok(v) => {
+                app.movavi_ui.status = format!(
+                    "Imported Apple Motion 7 `{}` ({} layer(s))",
+                    v["compName"].as_str().unwrap_or(file_name),
+                    v["layersCreated"].as_u64().unwrap_or(0),
+                );
+                app.movavi_ui.open = true;
+                app.movavi_ui.active_tab = 3;
+            }
+            Err(e) => app.movavi_ui.status = e.to_string(),
+        }
+    } else if lower.ends_with(".fxplug") {
+        match app.session.execute("motion.inspectFxPlug", json!({ "base64": b64, "fileName": file_name })) {
+            Ok(v) => {
+                app.movavi_ui.status = format!(
+                    "Inspected Apple FxPlug4 `{}` (Zero-JIT W^X ready)",
+                    v["bundleName"].as_str().unwrap_or(file_name),
+                );
+                app.movavi_ui.last_inspection = Some(v);
+                app.movavi_ui.open = true;
+                app.movavi_ui.active_tab = 3;
+            }
+            Err(e) => app.movavi_ui.status = e.to_string(),
+        }
     } else {
         if let Ok(info) = app.session.execute("movavi.inspectPack", json!({ "base64": b64, "fileName": file_name })) {
             app.movavi_ui.last_inspection = Some(info);
@@ -170,7 +202,7 @@ pub fn show_studio(app: &mut EffectcraftApp, ctx: &egui::Context) {
         return;
     }
     let layout = app.tablet_gestures.responsive_layout(ctx.content_rect().size());
-    let win = configure_studio_window(egui::Window::new("Movavi Effects & Plug-in Studio"), ctx, &app.tablet_gestures, 560.0);
+    let win = configure_studio_window(egui::Window::new("Movavi & Apple Motion Plug-in Studio"), ctx, &app.tablet_gestures, 580.0);
     win.open(&mut open).show(ctx, |ui| {
         let bar = touch_quick_bar(ui, &mut app.tablet_gestures, &mut app.movavi_ui.tablet_mode);
         if bar.undo {
@@ -183,7 +215,7 @@ pub fn show_studio(app: &mut EffectcraftApp, ctx: &egui::Context) {
         touch_tab_strip(
             ui,
             &mut app.movavi_ui.active_tab,
-            &["Bazaar & .mpack Store", "C++ / W^X Plug-ins", "Mobile & Pad Touch UX"],
+            &["Bazaar & .mpack Store", "C++ / W^X Plug-ins", "Mobile & Pad Touch UX", "Motion 7 & FxPlug4"],
             app.tablet_gestures.is_touch_mode_active(),
         );
         ui.separator();
@@ -191,7 +223,8 @@ pub fn show_studio(app: &mut EffectcraftApp, ctx: &egui::Context) {
         egui::ScrollArea::vertical().id_salt("ec_movavi_body").auto_shrink([false, true]).show(ui, |ui| match app.movavi_ui.active_tab {
             0 => draw_bazaar_tab(app, ui),
             1 => draw_plugins_tab(app, ui),
-            _ => draw_touch_ux_tab(app, ui, layout),
+            2 => draw_touch_ux_tab(app, ui, layout),
+            _ => draw_apple_motion_tab(app, ui),
         });
 
         if !app.movavi_ui.status.is_empty() {
@@ -333,6 +366,102 @@ fn draw_touch_ux_tab(app: &mut EffectcraftApp, ui: &mut egui::Ui, layout: Respon
     ));
 }
 
+fn draw_apple_motion_tab(app: &mut EffectcraftApp, ui: &mut egui::Ui) {
+    ui.label(egui::RichText::new("Apple Motion 7 (<ozml> .motn/.moti/.motr/.mott) & FxPlug4 (.fxplug W^X)").strong());
+    ui.horizontal(|ui| {
+        ui.label("OZML / FxPlug Path:");
+        ui.text_edit_singleline(&mut app.movavi_ui.pack_path);
+        if ui.button("Import OZML").clicked() {
+            let p = app.movavi_ui.pack_path.trim().to_string();
+            match app.session.execute("motion.importOzml", json!({ "path": p })) {
+                Ok(v) => {
+                    app.movavi_ui.status = format!(
+                        "Imported Motion 7 `{}` ({} layer(s))",
+                        v["compName"].as_str().unwrap_or("Motion Comp"),
+                        v["layersCreated"].as_u64().unwrap_or(0),
+                    );
+                }
+                Err(e) => app.movavi_ui.status = e.to_string(),
+            }
+        }
+        if ui.button("Export .moti Title").clicked() {
+            let out = app.movavi_ui.pack_path.trim().to_string();
+            let params = if out.is_empty() {
+                json!({ "templateKind": "title" })
+            } else {
+                json!({ "templateKind": "title", "outPath": out })
+            };
+            match app.session.execute("motion.exportOzml", params) {
+                Ok(v) => {
+                    app.movavi_ui.status = format!("Exported Motion 7 OZML ({} bytes)", v["byteLen"].as_u64().unwrap_or(0));
+                }
+                Err(e) => app.movavi_ui.status = e.to_string(),
+            }
+        }
+    });
+    ui.separator();
+    ui.label(egui::RichText::new("1-Click Procedural Motion Behaviors & 2D/3D Replicators").strong());
+    ui.horizontal_wrapped(|ui| {
+        for (kind, label) in [
+            ("oscillate", "Behavior: Oscillate"),
+            ("spin", "Behavior: Spin"),
+            ("spring", "Behavior: Spring"),
+            ("fade_in_fade_out", "Behavior: Fade In/Out"),
+        ] {
+            if ui.button(label).clicked() {
+                match app.session.execute("motion.applyBehavior", json!({ "kind": kind, "amplitude": 48.0, "speedHz": 1.2 })) {
+                    Ok(v) => {
+                        app.movavi_ui.status = format!(
+                            "Applied Motion 7 `{kind}` behavior ({} keyframe samples)",
+                            v["samplesBaked"].as_u64().unwrap_or(24),
+                        );
+                    }
+                    Err(e) => app.movavi_ui.status = e.to_string(),
+                }
+            }
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        for (shape, label) in [("circle", "Replicator: Circle"), ("grid", "Replicator: Grid"), ("spiral", "Replicator: Spiral")] {
+            if ui.button(label).clicked() {
+                match app.session.execute("motion.buildReplicator", json!({ "shape": shape, "columns": 4, "rows": 3, "radius": 180.0 })) {
+                    Ok(v) => {
+                        app.movavi_ui.status = format!(
+                            "Built Motion 7 `{shape}` replicator ({} cell layer(s))",
+                            v["cellsCreated"].as_u64().unwrap_or(0),
+                        );
+                    }
+                    Err(e) => app.movavi_ui.status = e.to_string(),
+                }
+            }
+        }
+        if ui.button("Publish FCP Rig Slider").clicked() {
+            match app.session.execute("motion.publishRigParam", json!({ "name": "Title Scale", "defaultValue": 100.0, "minValue": 10.0, "maxValue": 300.0 })) {
+                Ok(_) => app.movavi_ui.status = "Published Final Cut Pro Essential Rig slider `Title Scale`".into(),
+                Err(e) => app.movavi_ui.status = e.to_string(),
+            }
+        }
+    });
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(egui::RichText::new("Inspect & Render FxPlug4 (Zero-JIT W^X)").strong()).clicked() {
+            let p = app.movavi_ui.plugin_path.trim().to_string();
+            let params = if p.is_empty() { json!({ "sample": "MagneticMask.fxplug" }) } else { json!({ "path": p }) };
+            match app.session.execute("motion.inspectFxPlug", params) {
+                Ok(v) => {
+                    app.movavi_ui.status = format!(
+                        "FxPlug4 `{}` verified (SDK {}, W^X out-of-process ready)",
+                        v["bundleName"].as_str().unwrap_or("MagneticMask.fxplug"),
+                        v["sdkVersion"].as_str().unwrap_or("4.3"),
+                    );
+                    app.movavi_ui.last_inspection = Some(v);
+                }
+                Err(e) => app.movavi_ui.status = e.to_string(),
+            }
+        }
+    });
+}
+
 fn encode_base64(bytes: &[u8]) -> String {
     const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
@@ -362,7 +491,7 @@ mod tests {
         let ctx = egui::Context::default();
         for (size, mode) in [([1024.0_f32, 768.0], TabletModePref::TabletTouch), ([390.0, 844.0], TabletModePref::MobileCompact)] {
             app.movavi_ui.tablet_mode = mode;
-            for tab in 0..3 {
+            for tab in 0..4 {
                 app.movavi_ui.active_tab = tab;
                 let mut out = ctx.run_ui(
                     egui::RawInput {

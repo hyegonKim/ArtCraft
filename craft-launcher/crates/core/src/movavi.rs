@@ -578,8 +578,8 @@ pub struct BinaryPluginFormatSpec {
     pub secondary_app_ids: &'static [&'static str],
 }
 
-/// Complete catalog of all 17 binary C/C++ plug-in formats routed across the ArtCraft Suite.
-pub const BINARY_PLUGIN_FORMATS: [BinaryPluginFormatSpec; 17] = [
+/// Complete catalog of all 19 binary C/C++/ObjC/Swift plug-in formats routed across the ArtCraft Suite.
+pub const BINARY_PLUGIN_FORMATS: [BinaryPluginFormatSpec; 19] = [
     BinaryPluginFormatSpec {
         extension: ".8bf",
         format_name: "Photoshop Filter Plug-in",
@@ -699,6 +699,20 @@ pub const BINARY_PLUGIN_FORMATS: [BinaryPluginFormatSpec; 17] = [
         primary_app_id: "filmcraft",
         secondary_app_ids: &["soundcraft", "effectcraft"],
     },
+    BinaryPluginFormatSpec {
+        extension: ".component",
+        format_name: "Apple AudioUnit AUv2/AUv3 Plug-in (.component)",
+        entrypoint_abi: "AudioComponentPlugInFactory / CraftAudioUnitProcessF32",
+        primary_app_id: "soundcraft",
+        secondary_app_ids: &["filmcraft"],
+    },
+    BinaryPluginFormatSpec {
+        extension: ".fxplug",
+        format_name: "Apple Motion & Final Cut Pro FxPlug4 Plug-in (.fxplug)",
+        entrypoint_abi: "NSExtensionPrincipalClass / CraftFxPlugProcessRgba8",
+        primary_app_id: "effectcraft",
+        secondary_app_ids: &["filmcraft"],
+    },
 ];
 
 /// Classification of a file routed by [`route_universal_file`].
@@ -706,6 +720,7 @@ pub const BINARY_PLUGIN_FORMATS: [BinaryPluginFormatSpec; 17] = [
 pub enum RoutedFileKind {
     MovaviProject,
     MovaviEffectPack,
+    AppleCreatorBundle,
     BinaryCppPlugin,
     ExtensionPackage,
     CreativeProjectOrMedia,
@@ -716,6 +731,7 @@ impl RoutedFileKind {
         match self {
             Self::MovaviProject => "MOVAVI PROJECT",
             Self::MovaviEffectPack => "MOVAVI .MPACK",
+            Self::AppleCreatorBundle => "APPLE BUNDLE",
             Self::BinaryCppPlugin => "C/C++ PLUG-IN",
             Self::ExtensionPackage => "EXTENSION PACK",
             Self::CreativeProjectOrMedia => "CREATIVE FILE",
@@ -851,12 +867,22 @@ fn classify_extension(ext: &str) -> (RoutedFileKind, &'static str) {
     match ext {
         "mepx" | "mepb" | "mepj" => (RoutedFileKind::MovaviProject, "Movavi Video Editor Project"),
         "mpack" => (RoutedFileKind::MovaviEffectPack, "Movavi Effects Store Package (.mpack)"),
+        "fcpxmld" => (RoutedFileKind::AppleCreatorBundle, "Final Cut Pro 13 Project Bundle (.fcpxmld)"),
+        "motn" | "moti" | "motr" | "mott" => (RoutedFileKind::AppleCreatorBundle, "Apple Motion 7 OZML Project / Template"),
+        "logicx" | "band" | "concert" => (RoutedFileKind::AppleCreatorBundle, "Logic Pro / GarageBand / MainStage Bundle"),
+        "caf" => (RoutedFileKind::AppleCreatorBundle, "Apple Core Audio / Apple Loop (.caf)"),
+        "pxd" => (RoutedFileKind::AppleCreatorBundle, "Pixelmator Pro 5 Layered Document (.pxd)"),
+        "aae" => (RoutedFileKind::AppleCreatorBundle, "Apple Photos / Photomator Sidecar (.aae)"),
+        "key" | "pages" | "numbers" => (RoutedFileKind::AppleCreatorBundle, "Apple iWork 16 Snappy .iwa Bundle"),
+        "freeform" => (RoutedFileKind::AppleCreatorBundle, "Apple Freeform Infinite Board (.freeform)"),
         "zxp" | "ccx" => (RoutedFileKind::ExtensionPackage, "Creative Extension Archive"),
         _ => {
             let dot_ext = match ext {
                 "8ba" | "8li" | "8bx" => ".8bf",
                 "rpln" | "pln" => ".apln",
                 "crx" | "dbx" => ".arx",
+                "audiounit" | "auv3" => ".component",
+                "pluginkit" => ".fxplug",
                 _ => "",
             };
             if let Some(spec) =
@@ -871,12 +897,13 @@ fn classify_extension(ext: &str) -> (RoutedFileKind, &'static str) {
 
 fn suggest_actions_for_extension(ext: &str, primary_id: &str) -> Vec<&'static QuickActionSpec> {
     let ids: &[&str] = match ext {
-        "mepx" | "mepb" | "mepj" => &[
+        "mepx" | "mepb" | "mepj" | "fcpxmld" => &[
             "create-video-project",
             "templates-blocks-builder",
             "auto-subtitles-karaoke",
             "quick-montage-wizard",
         ],
+        "motn" | "moti" | "motr" | "mott" | "fxplug" | "pluginkit" => &["templates-blocks-builder", "inspect-mpack-plugins", "create-video-project"],
         "mpack" | "zxp" | "ccx" => &["inspect-mpack-plugins", "templates-blocks-builder", "create-video-project"],
         "mp4" | "mov" | "mkv" | "webm" | "avi" | "mxf" | "ts" | "m4v" | "dv" => &[
             "create-video-project",
@@ -885,13 +912,15 @@ fn suggest_actions_for_extension(ext: &str, primary_id: &str) -> Vec<&'static Qu
             "split-movie-lossless",
         ],
         "pdf" | "xfdf" => &["pdfchef-merge-edit-sign"],
-        "pptx" | "ppt" => &["slideshow-deck-maker", "quick-montage-wizard"],
-        "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" => &["photo-manager-organizer", "magic-photo-enhance"],
-        "png" | "jpg" | "jpeg" | "webp" | "avif" | "heic" | "tiff" | "tif" | "bmp" | "psd" | "psb" | "pcraft" => {
+        "pptx" | "ppt" | "key" => &["slideshow-deck-maker", "quick-montage-wizard"],
+        "dng" | "cr2" | "cr3" | "nef" | "arw" | "raf" | "orf" | "rw2" | "aae" => &["photo-manager-organizer", "magic-photo-enhance"],
+        "png" | "jpg" | "jpeg" | "webp" | "avif" | "heic" | "tiff" | "tif" | "bmp" | "psd" | "psb" | "pcraft" | "pxd" => {
             &["magic-photo-enhance", "restore-old-photo", "photo-batch-processor"]
         }
-        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "aac" | "opus" | "wma" | "sesx" | "scraft" => &["remove-audio-noise", "voice-changer-beat-sync"],
-        "clap" | "vst3" | "ladspa" | "amio" => &["remove-audio-noise", "inspect-mpack-plugins"],
+        "wav" | "flac" | "mp3" | "ogg" | "m4a" | "aac" | "opus" | "wma" | "sesx" | "scraft" | "logicx" | "band" | "concert" | "caf" => {
+            &["remove-audio-noise", "voice-changer-beat-sync"]
+        }
+        "clap" | "vst3" | "ladspa" | "amio" | "component" | "audiounit" | "auv3" => &["remove-audio-noise", "inspect-mpack-plugins"],
         "prm" | "aex" | "ofx" | "frei0r" | "vpydll" => &["create-video-project", "inspect-mpack-plugins"],
         _ => match primary_id {
             "filmcraft" | "effectcraft" => &["create-video-project", "templates-blocks-builder"],
@@ -1046,13 +1075,29 @@ mod tests {
     }
 
     #[test]
-    fn universal_router_handles_movavi_projects_mpack_pdfchef_and_all_17_binary_plugin_formats() {
-        assert_eq!(BINARY_PLUGIN_FORMATS.len(), 17);
+    fn universal_router_handles_movavi_projects_mpack_pdfchef_apple_bundles_and_all_19_binary_plugin_formats() {
+        assert_eq!(BINARY_PLUGIN_FORMATS.len(), 19);
         for fmt_spec in &BINARY_PLUGIN_FORMATS {
             let sample = if fmt_spec.extension == ".dll" { "FiltersDenoise.dll".to_string() } else { format!("SamplePlugin{}", fmt_spec.extension) };
             let route = route_universal_file(&sample).unwrap_or_else(|| panic!("unrouted {sample}"));
             assert_eq!(route.kind, RoutedFileKind::BinaryCppPlugin, "{sample}");
             assert_eq!(route.primary_app.id, fmt_spec.primary_app_id, "{sample}");
+        }
+
+        for (apple_file, expected_app) in [
+            ("Reel.fcpxmld", "filmcraft"),
+            ("LowerThird.moti", "effectcraft"),
+            ("Session.logicx", "soundcraft"),
+            ("Poster.pxd", "photocraft"),
+            ("IMG_001.aae", "lightcraft"),
+            ("Pitch.key", "deckcraft"),
+            ("Book.pages", "wordcraft"),
+            ("Forecast.numbers", "gridcraft"),
+            ("Ideas.freeform", "figcraft"),
+        ] {
+            let r = route_universal_file(apple_file).unwrap();
+            assert_eq!(r.kind, RoutedFileKind::AppleCreatorBundle, "{apple_file}");
+            assert_eq!(r.primary_app.id, expected_app, "{apple_file}");
         }
 
         let speex = route_universal_file(r"C:\Program Files\Movavi\FiltersSpeex.dll").unwrap();

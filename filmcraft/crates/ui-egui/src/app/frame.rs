@@ -40,7 +40,7 @@ impl FilmcraftApp {
                 }
                 crate::tablet_host::TabletGestureAction::ThreeFingerSwipe { dir, .. } => {
                     if self.ui.movavi.studio_open {
-                        crate::tablet_host::cycle_tab(&mut self.ui.movavi.studio_tab, 5, dir);
+                        crate::tablet_host::cycle_tab(&mut self.ui.movavi.studio_tab, 6, dir);
                     } else {
                         let cur_sec = self.session.playhead().seconds();
                         let next_sec = match dir {

@@ -769,11 +769,18 @@ fn main() -> eframe::Result {
             app.services.right_button_down = tablet::right_button_service();
             app.services.pen_end = tablet::pen_end_service();
             app.services.pen_screen_px = tablet::pen_screen_service();
-            // Paths on the command line (Linux/Windows file associations, `photocraft a.psd` or `.mpack`).
+            // Paths on the command line (Linux/Windows/macOS file associations, `photocraft a.psd`, `.pxd`, or `.mpack`).
+            let (pxd_files, after_pxd): (Vec<String>, Vec<String>) =
+                files.iter().cloned().partition(|p| p.to_ascii_lowercase().ends_with(".pxd"));
             let (mpacks, regular_files): (Vec<String>, Vec<String>) =
-                files.iter().cloned().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
+                after_pxd.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
             if !regular_files.is_empty() {
                 app.open_paths(&regular_files);
+            }
+            for pxd in &pxd_files {
+                if let Err(e) = app.run("pixelmator.importPxd", serde_json::json!({ "path": pxd })) {
+                    log::warn!("failed to import Pixelmator Pro `.pxd` `{pxd}`: {e}");
+                }
             }
             for pack in &mpacks {
                 if let Err(e) = app.run("photo.importMovaviPack", serde_json::json!({ "path": pack })) {

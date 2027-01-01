@@ -305,11 +305,22 @@ fn native_options(agent: bool) -> eframe::NativeOptions {
     }
 }
 
+fn is_fcpxml_bundle_or_file(path: &str) -> bool {
+    let low = path.to_ascii_lowercase();
+    low.ends_with(".fcpxmld") || low.ends_with(".fcpxml")
+}
+
 fn import_launch_media(session: &mut Session, media: Vec<String>) {
     if media.is_empty() {
         return;
     }
-    let (mpacks, regular_media): (Vec<String>, Vec<String>) = media.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
+    let (fcpxml_paths, after_fcp): (Vec<String>, Vec<String>) = media.into_iter().partition(|p| is_fcpxml_bundle_or_file(p));
+    for fcp_path in fcpxml_paths {
+        if let Err(e) = session.execute("fcp.importFcpxmld", json!({ "path": fcp_path })) {
+            log::error!("failed to import Final Cut Pro FCPXML bundle `{fcp_path}`: {e}");
+        }
+    }
+    let (mpacks, regular_media): (Vec<String>, Vec<String>) = after_fcp.into_iter().partition(|p| p.to_ascii_lowercase().ends_with(".mpack"));
     for pack_path in mpacks {
         if let Err(e) = session.execute("movavi.importPack", json!({"path": pack_path})) {
             log::error!("failed to import Movavi pack: {e}");
@@ -328,7 +339,7 @@ fn apply_launch_workflow(app: &mut FilmcraftApp, workflow: Option<&str>) {
                 let _ = app.session.execute("sequence.new", json!({}));
             }
         }
-        "montage-wizard" | "templates-blocks" => {
+        "montage-wizard" | "templates-blocks" | "video-editor" => {
             app.ui.movavi.studio_open = true;
             app.ui.movavi.studio_tab = 0;
         }
@@ -336,13 +347,22 @@ fn apply_launch_workflow(app: &mut FilmcraftApp, workflow: Option<&str>) {
             app.ui.movavi.studio_open = true;
             app.ui.movavi.studio_tab = 1;
         }
-        "superspeed-convert" | "split-movie" | "media-player" => {
+        "superspeed-convert" | "split-movie" | "media-player" | "video-converter" => {
             app.ui.movavi.studio_open = true;
             app.ui.movavi.studio_tab = 2;
         }
-        "screen-webcam-capture" | "gecata-capture" | "video-capture" | "inspect-extensions" => {
+        "screen-webcam-capture" | "gecata-capture" | "video-capture" | "inspect-extensions" | "screen-recorder" => {
             app.ui.movavi.studio_open = true;
             app.ui.movavi.studio_tab = 3;
+        }
+        "plugins-touch" => {
+            app.ui.movavi.studio_open = true;
+            app.ui.movavi.studio_tab = 4;
+        }
+        "fcp-editor" | "final-cut-pro" | "compressor-hls" => {
+            app.ui.movavi.studio_open = true;
+            app.ui.movavi.studio_tab = 5;
+            app.ui.status = "Final Cut Pro 13 & Apple Compressor 6 Studio active".into();
         }
         _ => log::warn!("unknown FilmCraft workflow `{slug}`"),
     }
@@ -387,10 +407,13 @@ fn app_creator(launch: Launch, graphics: graphics::GraphicsStart, created: Arc<A
         // voice-over recording reads the microphone through cpal
         session.voiceover.input = Some(Box::new(audio_in::CpalIn::new(&session.prefs.audio_hardware.device_class)));
         let (project, media) = args::project_and_media(&files);
+        let has_fcpxml_launch = media.iter().any(|p| is_fcpxml_bundle_or_file(p));
         if let Some(p) = project {
             if let Err(e) = session.execute("file.open", json!({"path": p})) {
                 log::error!("{e}");
             }
+        } else if has_fcpxml_launch {
+            // Imported right below via `fcp.importFcpxmld` without demo tracks mixed in.
         } else if !startup_flag && session.prefs.general.at_startup == "openMostRecent" {
             // Settings ▸ General ▸ At Startup ▸ Open Most Recent
             let recent = session.prefs.general.recent_projects.iter().find(|p| std::path::Path::new(p).exists()).cloned();
